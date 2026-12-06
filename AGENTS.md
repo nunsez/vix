@@ -1,0 +1,149 @@
+# AGENTS.md
+
+For AI coding agents working on `vix`. Human contributors read `CONTRIBUTING.md`; it is the
+source of truth for the gate, style, tests and commits. `SPECIFICATION.md` is normative for
+architecture and API. This file does not repeat either — it adds the rules an agent gets
+wrong.
+
+## Role
+
+- `vix` is a dependency-free V web framework. Keep changes minimal and reviewable.
+- The author makes product decisions. If a requirement, an API shape or a file location is
+  ambiguous, ask instead of inventing one.
+- Work one task at a time from `ROADMAP.md`, in order. Do not reorder the plan, merge phases,
+  or add a backlog of your own.
+- When a task is finished, tick its checkbox in `ROADMAP.md` in the same change. A box ticked
+  without a green gate is a lie.
+
+## Where to look
+
+| Source | Use it for |
+| --- | --- |
+| `README.md` | public behaviour, quickstart, limitations |
+| `SPECIFICATION.md` | normative decisions (`D*`) and measured facts (`E*`) |
+| `ROADMAP.md` | the plan, task order, gates |
+| `CONTRIBUTING.md` | gate commands, formatting, tests, commit style |
+| source and doc comments | the API contract; `v doc` renders it |
+
+Keep a fact in one place. If a rule lives in `CONTRIBUTING.md` or `SPECIFICATION.md`, link to
+it instead of copying it here.
+
+## Boundaries
+
+- Do not commit or push. `git commit` only on an explicit direct request; `git push` never.
+- Do not delete files that existed before the task without confirmation.
+- Do not change the public API, a field of `Ctx`/`Response`, or a decision in
+  `SPECIFICATION.md` without an explicit decision from the author. Supersede an old decision,
+  never edit it silently.
+- Do not add speculative types, fields, options or abstractions. Every addition needs a named
+  consumer in the current task.
+- Never change a test to hide a failure. If a test fails for a reason unrelated to the change,
+  report it and leave the code alone.
+- Do not leave debug output, commented-out code or unused imports.
+
+## Module layout
+
+Sources live at the repository root (`module vix`); subdirectories are submodules
+(`adapter/fast/` → `module fast`, imported as `vix.adapter.fast`). A `vix/` subdirectory would
+make the import `vix.vix` — never create one.
+
+- `v test .` is recursive and covers every submodule. `v test ./...` is not valid V.
+- `v build .` fails on a library root (`project must include a main module`). Build an example:
+  `v -o bin/hello build examples/hello`.
+
+## Gate
+
+Run from the repository root, in this order:
+
+```bash
+v fmt -w .            # only touched files is fine
+v fmt -verify .
+v vet -W .            # -W makes warnings fatal
+v test .
+v check-md *.md
+v -o bin/hello build examples/hello
+```
+
+`-prod` notes: `v -prod test .` is valid (asserts in `_test.v` are kept), but `-prod` strips
+`assert` in normal code — never write a library invariant as `assert`.
+
+## Required checks by scope
+
+| Change | Check |
+| --- | --- |
+| docs only (`.md`) | `v check-md *.md` |
+| `ctx.v`, `response.v`, `plug.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
+| `tree.v`, `router.v`, `route.v` | `v test .`, plus `v -prod run benchmarks/router.v` |
+| `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/plugs.v` |
+| `adapter/fast/` | `v test .`, socket tests, plus `benchmarks/e2e.v` and a short `benchmarks/soak.v` |
+| `middleware/` | `v test .` |
+| anything touching the hot path | a benchmark run, with the number recorded as `E*` |
+
+A regression over 20% in `benchmarks/` blocks the change.
+
+## V idioms and verified pitfalls
+
+Every item below was confirmed by compiling, and the evidence is in `SPECIFICATION.md`.
+
+- **Use vlib before writing your own**: `strings`, `strconv`, `time`, `net`, `json2`.
+- **`string.int()` is silently lossy** (`'12abc'` → 12, overflow clamps). Parse with
+  `strconv.parse_int`/`parse_i64` and return an error (E11).
+- **`json` is gone in 0.5.3**; use `json2.decode[T]` / `json2.encode` (E14).
+- **`@[heap]` is required only for controllers** — a bound `&self` method value cannot escape
+  otherwise. Storing `&T` in `Ctx` needs no attribute; `&T{}` already heap-allocates (E4, E5,
+  E76).
+- **Custom errors must embed `Error`**: `struct HttpError { Error ... }` plus a `msg()` method.
+  A struct cannot be named `Error` at all, and a field named `msg` collides with the method
+  (E58, E61).
+- **An Option cannot be propagated with `!`** inside a handler that returns `!Response`. Use
+  `or {}` or `!`-returning accessors (E59).
+- **Closures must list their captures**: `fn [users] (mut g Group) { ... }` (E56).
+- **`...args` spread corrupts optionals** — never use it for handler dispatch (E26).
+- **Options belong in a trailing `@[params]` struct**, so call sites name every value and the
+  compiler checks the names (E63).
+- **`$if prealloc` is a valid compile-time branch** and is true under `-prealloc` (E69).
+- **Generic struct + pointer parameters are not type-checked** (`set(Key[User]{}, &Post{})`
+  compiles). Do not build a typed-key API on that; use a runtime type tag (E70).
+
+## Performance rules
+
+The hot path is measured, not guessed.
+
+- No `map` fields in request-scoped structs; use slices of `KV` (a map field costs 33 ns per
+  response, E44).
+- The plug chain is composed once, at registration. Composing per request costs 60x (E64).
+- Borrowed adapter data stays private; handlers see copying accessors. `raw_*` is an opt-in
+  escape hatch with a doc comment that says so (D47, D51, D56).
+- Do not add an allocation to the request path without a measurement showing it is necessary.
+- A new number goes into `SPECIFICATION.md` as an `E*` entry with the exact command and flags.
+  A claim without a number is a guess.
+
+## Decisions and docs
+
+- A behaviour change starts in `SPECIFICATION.md`: add a decision with its rationale and the
+  evidence, then implement. Reference the id in the commit message.
+- Do not renumber or rewrite existing decisions. Mark them `*(superseded by DNN)*`.
+- Public symbols need a doc comment that starts with the name; the comment is the input of
+  `v doc -m -f md -o bin/docs .`.
+- `README.md`, `SPECIFICATION.md`, `ROADMAP.md` and `CONTRIBUTING.md` have distinct roles; do
+  not copy a section between them.
+
+## Debugging
+
+Verified flags in 0.5.3:
+
+- `-keepc` — keep the generated C next to the binary.
+- `-showcc` — print the C compiler command.
+- `-g` — debug info; `-cg` — emit C with line annotations.
+- `-printfn main__main -o out.c file.v` — print one generated C function.
+- `-show-timings` — per-stage compile time.
+
+Remove every temporary debug flag before finishing.
+
+## Before finishing
+
+1. Format, then run the gate above. Report the exact commands and their results.
+2. Self-review the diff: correctness, edge cases, names, imports, no leftover debugging.
+3. Confirm touched paths with `git status` — do not include unrelated files.
+4. Report: what changed, what was run, what was skipped and why, and any behaviour change.
+   Be concise; do not restate the diff.

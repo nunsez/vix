@@ -1,0 +1,1058 @@
+# vix — Roadmap
+
+Sequential plan from an empty repository to `v0.1.0`.
+
+Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFICATION.md`.
+
+## Progress
+
+**54 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
+update it in the same commit that completes the work — a box ticked without a green gate is a
+lie.
+
+| milestone | phases | tasks | what it unlocks |
+| --- | --- | --- | --- |
+| M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
+| M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
+| M3 Serving | 4–6 | 17 | `App`, limits, test client, real HTTP over fasthttp |
+| M4 Product | 7–9 | 11 | middleware, examples, docs, benchmarks, release |
+
+## How to read this file
+
+Every phase has the same shape:
+
+- **Why now** — what breaks or stays unverifiable if this phase is skipped or moved.
+- **Depends on** — the phase that must be green first.
+- **Tasks** — numbered `N.M`. Each task states **what to build**, the **details that decide
+  the shape of the code** (edge cases, error handling, why this way), and **done when** — a
+  check that can be run, not an opinion.
+- **Public API** — everything that becomes `pub` in this phase. Reviewed before the gate.
+- **Gate** — commands that must pass. A red gate blocks the next phase.
+- **Size** — expected line count, to notice scope creep early.
+
+Global rules:
+
+- `v test .` passes at every commit (it is recursive) and every example builds; no
+  phase leaves the tree red.
+- `v fmt -verify .` is part of the gate; no exceptions for "just this file".
+- No new dependency without a `SPECIFICATION.md` decision.
+- Benchmarks run from phase 2 onwards; a regression over 20% blocks the gate.
+- `v doc` builds clean; every `pub fn` and `pub struct` has a doc comment.
+- Anything discovered that contradicts `SPECIFICATION.md` is recorded there first, then implemented.
+
+---
+
+## At a glance
+
+| phase | milestone | goal | tasks | gate signal | main risk |
+| --- | --- | --- | --- | --- | --- |
+| 0 | M1 | scaffold, make the root a module | 5 | `v test .` + example builds | module layout |
+| 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 10 | `sizeof(Ctx) <= 256` | R2 reuse contract |
+| 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
+| 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 13 ns | chain composed twice |
+| 4 | M3 | App, options, limits, Server interface | 6 | `v test .` | G1 shutdown semantics |
+| 5 | M3 | in-process test client | 3 | 10k requests, no leak | R2 |
+| 6 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
+| 7 | M4 | middleware (static, logger, cors, ...) | 4 | `v test .` | scope (R4) |
+| 8 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
+| 9 | M4 | release 0.1.0 | 3 | API review, tag | — |
+
+Total: roughly 4.4k lines of code and 3.6k lines of tests. No phase rewrites another: each
+one only adds files, except phase 3 (group API) and phase 6 (adapter registration).
+
+## Milestone M1 — Foundations (phases 0–1)
+
+### Phase 0 — Scaffold
+
+**Why now.** The repository cannot be built (`main.v` and `t3.v` both define `main`), and the
+root is not yet a V module. Sources live at the **repository root** — the directory is named
+`vix`, so `v.mod name: 'vix'` and `module vix` in root files resolve to `import vix` for
+anyone who clones the repo. Subdirectories are submodules (`adapter/fast/` → `module fast`,
+imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
+
+**Depends on:** nothing.
+
+**Tasks**
+
+- [ ] **0.1 Make the root a library module**
+
+  - Remove `t3.v` — a leftover closure experiment. *Needs owner confirmation.*
+  - Move `main.v` to `examples/hello/main.v` (`module main`). A directory cannot hold two
+    modules, and the root becomes `module vix`.
+  - Drop the `/vix` line from `.gitignore`. It was meant for a binary, but a library never
+    produces one; all build output goes to `bin/`, which stays ignored.
+
+  **Done when:**
+  ```
+  v test .                              # no tests yet, but the module resolves
+  v -o bin/hello build examples/hello   # builds and runs
+  git check-ignore -v vix.v             # prints nothing
+  ```
+
+- [ ] **0.2 `v.mod`**
+
+  `name: 'vix'`, `version: '0.0.1'`, `license: 'Apache-2.0'`, `description` filled in,
+  `min_v_version: 0.5.3`. Keep `dependencies: []` — the core has none.
+
+  **Done when:** `v doctor` reports no problem with the module file.
+
+- [ ] **0.3 Directory tree**
+
+  ```
+  vix.v            module vix: version const, re-exports
+  kv.v ctx.v state.v response.v error.v plug.v
+  tree.v router.v route.v group.v pipeline.v
+  app.v options.v server.v limits.v test_client.v
+  adapter/fast/    module fast  -> import vix.adapter.fast
+  middleware/      module middleware -> import vix.middleware
+  examples/        hello, api, static, plugs (each module main)
+  benchmarks/      router, plugs, ctx, e2e, soak
+  tools/           gen_routes.v
+  bin/             build output, git-ignored
+  ```
+
+  Dependency direction is always inward: adapter → core, middleware → core, never the reverse
+  (D45). Submodules cannot import each other through the root without a cycle, so anything
+  shared lives in the root module.
+
+  **Done when:** `v test .` walks the tree and finds the module;
+  `v -o bin/hello build examples/hello` works.
+
+- [ ] **0.4 Repo furniture**
+
+  `README.md` (pitch, links to `SPECIFICATION.md`, `ROADMAP.md`, `CONTRIBUTING.md`),
+  `CHANGELOG.md` with an `Unreleased` section. `LICENSE`, `CONTRIBUTING.md` and `AGENTS.md`
+  already exist; they document the exact gate below, keep all three in sync.
+
+- [ ] **0.5 CI**
+
+  `.github/workflows/ci.yml`, matrix `ubuntu-latest` + `macos-latest`, V pinned to 0.5.3.
+  Steps: `v fmt -verify .`, `v vet -W .`, `v test .`, `v check-md *.md`,
+  `v -o bin/hello build examples/hello`.
+  No `-prod` yet — it doubles CI time and phases 1–5 do not need it.
+
+  Note: `v test .` is **recursive** and already covers submodules; `v test ./...` is not a
+  valid V invocation. `v build .` fails on a library root by design (`project must include a
+  main module`), so the gate builds an example instead.
+
+  **Done when:** the workflow is green on the first push of the scaffold.
+
+**Gate**
+
+```
+v fmt -verify . && v vet -W . && v test . && v check-md *.md && v -o bin/hello build examples/hello
+```
+
+**Size:** ~50 lines of code, mostly configuration.
+
+---
+
+### Phase 1 — Core types
+
+**Why now.** Everything else is built on these types: the router returns handlers that take
+`Ctx`, middleware wraps `Handler`, the adapter fills `Ctx` and serializes `Response`. If the
+shape of `Ctx` is wrong, every later phase inherits the mistake. This phase is also where the
+performance budget is set: `Ctx` allocation, response construction and plug composition are
+decided here and cannot be fixed later without breaking the API.
+
+**Depends on:** phase 0.
+
+**Files:** `kv.v`, `ctx.v`, `state.v`, `response.v`, `error.v`,
+`plug.v` plus `_test.v` for each.
+
+- [ ] **1.1 `kv.v` — the three value types**
+  `HeaderKV{key, value}`, `ParamKV{key, value}`, `StateKV{key, val voidptr, typ string}`.
+
+  Why slices and not maps: a map field in `Response` costs 33 ns per response and a slice
+  costs 0 (E44). The same reasoning applies to params and headers — maps also allocate on
+  every insert, which is exactly what `-prealloc` cannot tolerate (E19).
+
+  `StateKV` carries `typ` because the type parameter at the call site is not linked to the
+  string key: without the tag, `get[Post]('user')` on a value stored as `User` reads a foreign
+  struct silently (E70). This is not optional.
+
+  **Done when:** `sizeof` of each type is asserted in a test (`HeaderKV` = 2 strings,
+  `StateKV` = 2 strings + pointer) so an accidental field addition is caught.
+
+- [ ] **1.2 `ctx.v` — the `Ctx` struct**
+  Target: `sizeof(Ctx) <= 256` (E46: 224 B costs 59 ns to allocate, 2808 B costs 318 ns).
+
+  ```v
+  pub struct Ctx {
+  pub mut:
+  	params  []ParamKV       // copied strings, filled by the router
+  	headers []HeaderKV      // lazily materialized on first header() call
+  	state   []StateKV       // lazily allocated, cleared by reset()
+  	app_raw voidptr         // the user's App, see 1.6
+  mut:
+  	raw_method []u8         // borrowed from the adapter, private (D47)
+  	raw_path   []u8         // matched by the router before Ctx exists
+  	raw_query  []u8
+  	raw_body   []u8
+  	cached_path string      // one copy per request, not per call (D51)
+  	cached_body string
+  	path_ready  bool
+  	body_ready  bool
+  	headers_ready bool
+  	expired     bool        // guards raw_* after the request (D56)
+  }
+  ```
+
+  Budget: 4 raw slices (96 B) + 2 cached strings (48 B) + 3 slices (72 B) + `voidptr`
+  (8 B) + 5 flags ≈ 230 B, under the 256 B limit. `query_string()` is not cached — it is read
+  rarely and copying it per call is cheaper than 24 B of struct on every request.
+
+  Rules that must not be broken:
+
+  - **No `http.Request` inside** (E46: 2808 B, 318 ns per request).
+  - **Borrowed data is private** (D47). A `[]u8` that outlives the request is a use-after-free
+    that V cannot express; the only safe surface is a copying accessor.
+  - The two `cached_*` strings exist so an accessor copies once, not per call (D51).
+
+  **Done when:** a test asserts `sizeof(Ctx) <= 256`, and `v -prod test .` still passes
+  after the struct grows — the budget is a test, not a comment.
+
+- [ ] **1.3 Accessors**
+  `param(name) string`, `param_i64(name) !i64`, `param_int(name) !int`, `query(name) string`,
+  `query_int(name) !int`, `header(name) string`, `cookie(name) string`, `body_str() string`,
+  `path() string`, `query_string() string`.
+
+  Details:
+
+  - **Strict parsing only.** `strconv.parse_int` / `parse_i64`, never `string.int()` — it is
+    silently lossy (`'12abc'.int() == 12`, overflow clamps, E11). A bad value returns an
+    error, the handler decides whether that is a 400.
+  - **Percent-decoding is lazy and per-value**, never at match time (D10, E20). The router
+    matches the raw encoded path; `param()` decodes when called.
+  - `header()` is case-insensitive on lookup, but the adapter must not build a header map
+    (E43: the stdlib allocates a cookies map and validates every header per request). Headers
+    are materialized into `[]HeaderKV` on the first `header()` call and reused afterwards.
+
+  **Done when:** table tests cover `%2F` in a param, a missing param, `'12abc'` (must be an
+  error, not 12), a repeated header (first value wins, documented), and a header looked up in
+  different cases.
+
+- [ ] **1.4 Copy-on-access and the raw escape hatch**
+  `path()`, `query_string()`, `body_str()` return `raw_*.bytestr()` cached in `cached_*`
+  (E74: `bytestr()` copies; `buf.str()` returns `[104, 101, ...]`, which is not the text).
+
+  `raw_body() []u8` and `raw_header(name) []u8` return the borrowed slice, documented as
+  "valid only inside this handler" and guarded by `expired`: after the request ends, the
+  accessor panics with a clear message (D56, E75).
+
+  Honest limitation to write in the doc comment: the guard catches a retained `&Ctx`, **not** a
+  retained `[]u8`. A handler that stores the slice and reads it later gets silently changed
+  bytes; that is the price of the escape hatch and the reason it is not the default.
+
+  Cost of the default path: 15 ns for a 25–120 B value, 85 ns for a 1 KB body (E77).
+
+  **Done when:** a test proves that a handler which never touches the body performs zero body
+  copies (counter or allocation measurement), and that `raw_body()` after the request panics.
+
+- [ ] **1.5 `reset()`**
+  Clears `params`, `state`, `headers`, all `cached_*`, `expired`; keeps the backing arrays so
+  the next request reuses capacity (E32: per-request allocation leaks under `-prealloc`).
+  `app_raw` is **not** cleared — it is per-process, not per-request.
+
+  `reset()` is part of the public API because the adapter calls it and tests must be able to
+  call it too (D18).
+
+  **Done when:** a test calls `reset()` 100k times in a loop and asserts the process RSS does
+  not grow (the only reliable way to prove "no reallocation").
+
+- [ ] **1.6 `state.v` — request state and dependencies**
+
+  ```v
+  pub fn (mut c Ctx) set[T](key string, v &T)
+  pub fn (c &Ctx) get[T](key string) !&T
+  pub fn (c &Ctx) try_get[T](key string) ?&T
+  pub fn (c &Ctx) app[T]() &T
+  ```
+
+  - `set` stores `typeof[T].name` in `StateKV.typ`; `get` compares it and returns
+    an error like "state key `x` holds User, requested Post" on mismatch (D53, E70).
+  - `get` returns `!&T` and not `?&T`: an Option cannot be propagated with `!` inside a handler
+    that returns `!Response` (E59).
+  - `app[T]()` is a plain cast of `app_raw` — 0 ns (E33). No map lookup, no string key.
+  - Key convention: module-level `const key_user = 'users.user'` — namespaced to avoid
+    collisions between third-party middleware.
+  - `&T{}` already heap-allocates, so no `@[heap]` is needed on stored types (E76). `@[heap]`
+    is required only for controllers (phase 3).
+
+  **Done when:** tests cover set/get, missing key, wrong type (clear error, not garbage),
+  `try_get` returning none, and `app[T]()` returning the same pointer that was passed to
+  `vix.new` (phase 4).
+
+- [ ] **1.7 `response.v` — `Response` and `Body`**
+
+  ```v
+  pub type Body = Text | File | Stream
+
+  pub struct Response {
+  pub mut:
+  	status  int = 200
+  	body    Body
+  	headers []HeaderKV
+  }
+  ```
+
+  - 56 bytes with a slice field; a map field would cost 33 ns per response (E44). `Body` as a
+    sumtype is 40 B and free (E45).
+  - `Text{value string}`, `File{path string, ...}`, `Stream{...}` (the `Stream` variant is
+    designed in phase 6, when the adapter knows what it needs).
+  - Builders: `vix.json(200, x)`, `vix.text(s)`, `vix.html(s)`, `vix.redirect(url)`,
+    `vix.no_content()`, `vix.file(path)`, `vix.stream(...)`.
+  - Chainable on the value: `.header(k, v)`, `.cookie(name, value, opts)`, `.status(code)`
+    (D13).
+  - Method sugar on `Ctx` that just returns a `Response`: `ctx.json(status, x)`, `ctx.text(s)`,
+    `ctx.html(s)`, `ctx.redirect(url)` (D31, D34). These are convenience, not a second API.
+
+  **Done when:** JSON encoding goes through `json2` (E14: the `json` module no longer exists),
+  `Response` stays ≤ 64 bytes in a test, and `.header()` does not allocate a map.
+
+- [ ] **1.8 `error.v` — errors**
+
+  ```v
+  pub struct HttpError {
+  	Error              // must embed the builtin Error (E58)
+  	status  int
+  	code    string
+  	kind    string
+  	message string
+  }
+
+  pub fn (e HttpError) msg() string { return e.message }
+  pub fn fail(status int, code string, message string) HttpError
+  ```
+
+  - A struct cannot be named `Error` at all (`cannot register struct 'Error'`, E61), and
+    `builtin.Error` cannot be qualified — hence `HttpError` embedding it.
+  - The field must not be named `msg`: it collides with the `msg()` method (E58).
+  - `render(err IError, accept string) Response` — `application/problem+json` for APIs, an
+    HTML page for browsers, plain text otherwise (D14).
+  - Dev mode shows the message; prod shows only `code` (an unknown error becomes
+    `500 internal`).
+  - Anything that is not an `HttpError` becomes a 500 and is logged with the stack.
+
+  **Done when:** tests cover `fail(404, ...)` rendering as JSON/HTML/text, an arbitrary error
+  becoming 500, and prod mode hiding the message.
+
+- [ ] **1.9 `plug.v` — `Handler`, `Plug`, `before`, `compose`**
+
+  ```v
+  pub type Handler = fn (mut c Ctx) !Response
+  pub type Plug = fn (Handler) Handler
+
+  pub fn before(f fn (mut c Ctx) !) Plug
+  pub fn compose(chain []Plug, h Handler) Handler
+  ```
+
+  - `compose` is the **only** place that builds a chain, and it is called at registration
+    only. Composing per request costs 780 ns vs 12.9 ns for a pre-composed chain — 60x (E64).
+  - `before` is one layer; `after` is deliberately absent (D57: it cannot see handler errors,
+    and a plug that swallows them breaks outer middleware such as transactions).
+  - Post-processing is an ordinary `Plug`; it sees the error via `or` and can rewrite it.
+
+  **Done when:** a test shows `compose` is called once for N requests (call counter), a plug
+  can short-circuit without calling `next`, and a plug sees the handler error while a `before`
+  hook does not.
+
+- [ ] **1.10 Tests and benchmarks**
+  `ctx_test.v`, `state_test.v`, `response_test.v`, `error_test.v`,
+  `plug_test.v`; `benchmarks/ctx.v` measuring allocation per request, `reset()` cost
+  and accessor cost.
+
+**Public API:** `Ctx`, `Response`, `Body`, `HttpError`, `Handler`, `Plug`, `before`,
+`json`, `text`, `html`, `redirect`, `no_content`, `file`, `stream`, `fail`.
+
+**Gate**
+
+```
+v test . && v -prod test .
+v -prod run benchmarks/ctx.v
+```
+
+**Risks:** R2 (`reset()` must be provably complete), R3 (`voidptr`), A2 (borrowed data).
+
+**Size:** ~800 lines + ~500 lines of tests.
+
+---
+
+## Milestone M2 — Routing (phases 2–3)
+
+### Phase 2 — Router
+
+**Why now.** The router is what turns a `Ctx` into a handler call, and it defines the URL
+contract users cannot change later (param syntax, trailing slash, priority, 405 behaviour).
+It is also the phase where named routes appear, because retrofitting names onto an existing
+route table is an API break.
+
+**Depends on:** phase 1.
+
+**Files:** `tree.v`, `router.v`, `route.v`, `tools/gen_routes.v` (late),
+`benchmarks/router.v`.
+
+- [ ] **2.1 `tree.v` — segment trie**
+  Node: static children, one param child, one wildcard child, one handler index per method.
+
+  - Children are stored in a `map[string]int` for now. The flat-edge-list variant saves memory
+    at 10k+ routes but is 7x slower at a 1000-way fanout without a hybrid (E72), so it is
+    deferred (D50) — but access goes through `fn (t &Trie) child(idx int, seg []u8) int` so the
+    switch touches one function.
+  - One param child per node is enough: two different param names in the same position is a
+    registration error (`/users/{id}` and `/users/{name}` conflict).
+
+  **Done when:** nodes can be inserted and looked up, and `child()` is the only access path.
+
+- [ ] **2.2 Matching**
+  `match(method []u8, path []u8) MatchResult` where `MatchResult` is either a handler index,
+  `not_found`, or `method_not_allowed{allowed []string}`.
+
+  - Iterate segments by index over `[]u8`; never `split('/')` — it allocates per request.
+  - Priority is **static > param > wildcard**, independent of registration order (D10).
+  - Backtracking: if the static branch fails, the param branch must still be tried
+    (`/users/me` registered as static must win, but `/users/{id}` must still match `/users/42`).
+    This is the one place where a naive trie gets it wrong; the test table must include a
+    static route that shadows a param route and a path that only the param route can match.
+  - 405 collects the allowed methods while matching, and the response carries `Allow` (D10).
+  - Trailing slash is strict: `/x` ≠ `/x/` (D10). A redirect plug is opt-in, not default.
+  - Case-sensitive. Wildcard `{*path}` matches the rest including slashes and may be empty.
+
+  **Done when:** the table test covers priority, backtracking, 405 + `Allow`, `%2F` inside a
+  segment, empty wildcard, double slashes, and a 1-segment vs 4-segment path.
+
+- [ ] **2.3 `router.v` — registration API**
+
+  ```v
+  fn (mut r Router) get[T](target T, h Handler, opts Opts) !void
+  fn (mut r Router) post[T](...), put[T], patch[T], delete[T], head[T], options[T]
+  fn (mut r Router) handle(method string, path string, h Handler, opts Opts) !void
+  ```
+
+  - `get` is generic over the target so one function accepts both a path string and an enum
+    member (D36, E51: `$if T is string { } $else { }` inside a generic method).
+  - `Opts` is `@[params]` so call sites read `r.get('/x', h, name: 'x', plugs: [...])`
+    (E63: named arguments require `@[params]`).
+  - Registration returns an error, not a panic: duplicate path+method, empty segment, a param
+    name repeated in one pattern, and a path that does not start with `/` are all startup
+    errors.
+
+  **Done when:** `r.get('/health', h)` and `r.get(Route.user, h)` both register a working
+  route, and every invalid registration returns an error in a table test.
+
+- [ ] **2.4 `route.v` — typed names**
+
+  ```v
+  @[attribute]
+  pub struct Path { value string }
+
+  pub enum Route {
+  	@[Path('/users/{id}')]
+  	user
+  	@[Path('/users')]
+  	users
+  }
+  ```
+
+  - `$for e in T.values` yields `EnumData{name, value, attrs, attributes}` — use `e.name`,
+    not `e.str()` (E48). Enum values carry typed attributes (E49).
+  - Paths inside enums are **relative to the mount point**; an absolute path doubles under a
+    group prefix (`/api/v1/api/v1/users`, E57). Registration applies the prefix.
+  - Names are keyed by `typeof[T].name + '.' + e.name`, so two modules can both have
+    `Route.user` (D40).
+  - Enum members may be ordinary words; V keywords need a suffix (`type_`, `in_`) (E50).
+
+  **Done when:** an enum-declared route registers with the same path as the string form, and a
+  group prefix produces `/api/v1/users`, not `/api/v1/api/v1/users`.
+
+- [ ] **2.5 `url_for`, `route_names`, `check_names`**
+
+  ```v
+  pub fn (r &Router) url_for[T](name T, params map[string]string) !string
+  pub fn (r &Router) route_names() []string
+  pub fn (r &Router) check_names[T]() !void
+  ```
+
+  - `url_for` must use a **prebuilt map**, not a comptime enum scan: the scan is O(n) per call
+    (32 ns at 10 members, 490 ns at 1000, 12.7 µs at 5000 — E55).
+  - `url_for` returns an absolute URL and fills `{id}`/`{*rest}` from the map; a missing
+    parameter is an error, not an empty string.
+  - `check_names[T]()` is called once at startup and fails if an enum member has no
+    corresponding route — this is what makes "renamed the route, forgot the enum" a startup
+    error instead of a 404 in production.
+
+  **Done when:** tests cover a path with one param, a wildcard, a missing param (error), and
+  `check_names` failing for an enum member that was never registered.
+
+- [ ] **2.6 `tools/gen_routes.v` — only for large apps**
+  For an app with ≥ ~1000 routes, hand-writing an enum costs two lines per route plus an O(n)
+  comptime scan at startup (E54: 20 000 registrations in 0.17 s — fine; E55: the scan is the
+  problem, not the enum). The generator reads the route files, emits `enum Route` with
+  `@[Path]` attributes, and a CI test fails when the generated file is stale.
+
+  This is opt-in: the small-app path (hand-written enum, D38) must never depend on it.
+
+  **Done when:** running the generator on `examples/api` reproduces the checked-in file byte
+  for byte.
+
+- [ ] **2.7 Benchmark**
+  `benchmarks/router.v`: 10 / 1 000 / 10 000 routes, hit and miss, matching only (no
+  handler), reporting ns/op and node count.
+
+  Reference numbers to stay within 20%: 10 routes ≈ 113 ns, 1 000 ≈ 100 ns, 10 000 ≈ 118 ns
+  (E52).
+
+**Public API:** `Router`, `Group` (phase 3), `Path`, `url_for`, `check_names`,
+`route_names`, `RouteEntry`, `Opts`.
+
+**Gate**
+
+```
+v test .
+v -prod run benchmarks/router.v
+```
+
+**Risks:** R6 (value-registered routes carry no metadata — accepted).
+
+**Size:** ~700 lines + ~600 lines of tests.
+
+---
+
+### Phase 3 — Groups, pipelines, controllers
+
+**Why now.** This is where the four plug levels (D26) and the controller style (D27) become
+real. It must come after the router because groups are prefix + plug accumulation over the
+same registration path, and before the adapter because plug order is testable without a
+socket.
+
+**Depends on:** phase 2.
+
+**Files:** `group.v`, `pipeline.v`, tests.
+
+- [ ] **3.1 `group.v`**
+
+  ```v
+  pub struct Group {
+  mut:
+  	router   &Router
+  	prefix   string
+  	plugs    []Plug
+  	pipes    []string
+  }
+  ```
+
+  - `g.group('/v1', fn [users] (mut g Group) { ... })` nests to arbitrary depth. Closures must
+    list captures explicitly (`fn [users]`, E56) — document this in the README, it is the most
+    common first error.
+  - `g.use(plug)` adds a group plug; `g.pipe('api')` attaches a named pipeline.
+  - `g.get/post/...` mirror the router and accept the same generic target.
+
+  **Done when:** three-level nesting produces `/a/b/c/x` and the plug order in 3.3.
+
+- [ ] **3.2 Chain assembly**
+  Order is fixed: **global → pipelines → groups (outer→inner) → route plugs → handler**.
+  The chain is composed **once**, at registration, and the resulting `Handler` is stored in
+  `RouteEntry` (D43, E64).
+
+  - An unknown pipeline name is a startup error.
+  - `compose` is called from exactly one place; a test asserts the composition count does not
+    grow with request count.
+
+  **Done when:** the order test prints the expected sequence for 3 nested groups + 2 pipelines
+  + 1 route plug, and the composition counter stays at 1 after 1 000 requests.
+
+- [ ] **3.3 Controllers**
+
+  ```v
+  @[heap]
+  pub struct Users {
+  mut:
+  	db &Database
+  }
+
+  pub fn (u &Users) show(mut c Ctx) !Response { ... }
+
+  // routes file
+  users := &Users{db: app.db}
+  r.get(Route.user, users.show)!
+  ```
+
+  - `@[heap]` is required **exactly here**: a bound `&self` method value cannot escape a
+    function otherwise (`error: method 'Users.show' cannot be used as a variable outside
+    'unsafe' blocks`, E5/E76). It is a type-level annotation with zero runtime cost.
+  - Alternative without the attribute:
+    ```v
+    r.get('/users', fn [users] (mut c Ctx) !Response { return users.show(mut c) })
+    ```
+    A normal call inside a closure, verified to compile. Document it as a workaround, not as
+    the recommended style.
+  - No auto-registration, no attributes on methods, no base class (D27).
+
+  **Done when:** a controller with mutable state is registered, two requests see the state
+  change, and the no-`@[heap]` workaround is covered by a test too.
+
+- [ ] **3.4 Short-circuit and unwinding**
+  A plug that does not call `next` short-circuits the rest of the chain. An around plug sees
+  the error returned by inner plugs and can rewrite it.
+
+  **Done when:** tests cover: a `before` plug returning 401 stops the handler; an around plug
+  observing a 500 from the handler; a plug that rewrites the status of a stream response
+  before it starts.
+
+**Public API:** `Group`, `Router.pipeline`, `Router.group`, `Opts`.
+
+**Gate**
+
+```
+v test . && v -prod test .
+v -prod run benchmarks/plugs.v    # 3 plugs ≈ 13 ns (E64)
+```
+
+**Size:** ~300 lines + ~400 lines of tests.
+
+---
+
+## Milestone M3 — Serving (phases 4–6)
+
+### Phase 4 — App, options, limits, server interface
+
+**Why now.** Everything above is a library; this phase makes it an application. The `Server`
+interface must exist before the adapter so the adapter has a contract to implement, and the
+test client (phase 5) needs an `App` to drive.
+
+**Depends on:** phase 3.
+
+**Files:** `app.v`, `options.v`, `server.v`, `limits.v`, `fake_adapter.v`
+(test-only), tests.
+
+- [ ] **4.1 `app.v`**
+
+  ```v
+  pub fn new[A](app &A) &App
+  pub fn (mut a App) routes(f fn (mut r Router))
+  pub fn (mut a App) listen(addr string) &App
+  pub fn (mut a App) run() !
+  ```
+
+  - `new[A]` stores the user's app in `App.app_raw` **and** anchors it with a closure
+    (`keepalive: fn [a] [A] () {}`) so the GC cannot collect it (D49, E71). The generic list
+    `[A]` on the anonymous function is required inside a generic function (E2).
+  - `ctx.app[T]()` returns that pointer (phase 1).
+  - `App` holds: router, options, error handler, status hooks, server instance.
+
+  **Done when:** `vix.new(&App{db: db})`, one route, and a fake adapter can serve a request.
+
+- [ ] **4.2 `options.v`**
+  `Options{addr, env, workers, reuse_ctx, shutdown_timeout, limits}` with env overrides
+  `VIX_ADDR`, `VIX_ENV`, `VIX_WORKERS`, `VIX_REUSE_CTX`, `VIX_SHUTDOWN_TIMEOUT`. Code values
+  win over env (D19). No config file, no TLS variables (D54).
+
+  **Done when:** a test sets the env vars and asserts they are picked up only when the code
+  did not specify a value.
+
+- [ ] **4.3 `server.v`**
+
+  ```v
+  pub interface Server {
+  mut:
+  	run(app &App, opts Options) !
+  	shutdown() !
+  }
+
+  pub fn register_adapter(name string, factory fn () Server)
+  ```
+
+  One adapter is enough for v0.1; the registry exists so `nethttp` can be added in v0.2
+  without touching the app (D2).
+
+  **Done when:** the fake adapter registers under `'fake'` and `App.run()` dispatches to it.
+
+- [ ] **4.4 `limits.v` — limits and timeouts**
+  All on by default, all configurable, each violation a typed `HttpError` (not a dropped
+  socket):
+
+  | limit | status | note |
+  | --- | --- | --- |
+  | body size | 413 | checked before reading, not after |
+  | header count/size | 431 | |
+  | request deadline | 504 | deadline propagated via `Ctx` |
+  | concurrent requests | 503 | a semaphore, not a queue |
+
+  This is correctness, not a feature: without a body limit one request can exhaust memory.
+
+  **Done when:** each limit has a test that trips it and asserts the status and the error
+  shape.
+
+- [ ] **4.5 Graceful shutdown**
+  Stop accepting new connections, let in-flight requests finish, close streams, then exit;
+  bounded by `shutdown_timeout` (G1). `SIGTERM`/`SIGINT` handled in `run()`.
+
+  **Done when:** a fake adapter test starts a slow handler, triggers shutdown, and asserts the
+  handler completes and no new request is accepted.
+
+- [ ] **4.6 Panic recovery and hooks**
+  `app.error_handler(fn (c &Ctx, err IError) Response)` and
+  `app.on_status(fn (c &Ctx, resp Response) Response)` (D14). A panic before headers is a
+  500; a panic inside a started `Stream` closes the connection (G4).
+
+  **Done when:** a panicking handler returns 500 with a logged stack, and a panic during a
+  stream closes the connection without corrupting the response.
+
+**Public API:** `App`, `new`, `Options`, `Server`, `register_adapter`, `Limits`.
+
+**Gate**
+
+```
+v test .
+```
+
+**Size:** ~400 lines + ~300 lines of tests.
+
+---
+
+### Phase 5 — Test client
+
+**Why now.** Every later phase (adapter, middleware, examples) needs to make requests. In
+process, a request costs 0.37 µs; over loopback, 113 µs (E18) — 309x. Building the client
+before the adapter also forces `reset()` to be correct early (R2).
+
+**Depends on:** phase 4.
+
+**Files:** `test_client.v`, `test_client_test.v`.
+
+- [ ] **5.1 Client**
+
+  ```v
+  pub fn test.new(app &App) &Client
+  pub fn (mut c Client) get(path string) &TestResponse
+  pub fn (mut c Client) post(path string) &TestResponse
+  pub fn (mut c Client) header(k string, v string) &Client
+  pub fn (mut c Client) json[T](body T) &Client
+  pub fn (mut c Client) form(fields map[string]string) &Client
+  pub fn (mut c Client) cookie(k string, v string) &Client
+  ```
+
+  The client builds a `Ctx` directly (no HTTP parsing), runs the composed chain, and wraps the
+  result.
+
+- [ ] **5.2 Assertions**
+  `status() int`, `text() string`, `json[T]() !T`, `header(k string) string`, `body() []u8`,
+  `has_header(k) bool`.
+
+- [ ] **5.3 Reuse proof**
+  The client reuses one `Ctx` and calls `reset()` between requests. A test runs 10 000 requests
+  through it and asserts the heap does not grow — this is the practical proof that `reset()` is
+  complete (R2).
+
+**Public API:** `vix.test.new`, `Client`, `TestResponse`.
+
+**Gate**
+
+```
+v test . && v -prod test .
+```
+
+**Size:** ~250 lines + ~300 lines of tests.
+
+---
+
+### Phase 6 — fasthttp adapter
+
+**Why now.** Last, because it is the riskiest and slowest part, and because everything else
+must be verifiable without a socket. It is also the only phase that can prove or kill the
+performance claims.
+
+**Depends on:** phase 5.
+
+**Files:** `adapter/fast/{fast.v,write.v,stream.v}`, tests, `benchmarks/{e2e.v,soak.v}`.
+
+- [ ] **6.1 Map the request into `Ctx`**
+  From `fasthttp.RequestCtx`: method, raw path, raw query, body, headers — as borrowed slices,
+  no copies, no `http.parse_request` (E42: ~2 µs per request).
+
+  - `raw_path` is the raw percent-encoded target (E20).
+  - Headers are materialized on the first `header()` call into `[]HeaderKV` (E43).
+  - The `Ctx` is filled, not allocated, when `reuse_ctx` is on (D18).
+
+  **Done when:** a socket test asserts that a request with 20 headers performs zero header
+  copies when the handler reads none.
+
+- [ ] **6.2 Own serializer**
+  Write status line, headers, `Content-Length` and body into the adapter's output buffer.
+  Target < 100 ns; the stdlib `write_to` is 220 ns for a one-header response (E41) and
+  `net.http.Response` is 4896 B with a 52.6 ns return cost (E40).
+
+  **Done when:** a benchmark shows the serializer under 100 ns and a byte-level test compares
+  the output to a hand-written expected response (CRLF, header order, no duplicate
+  `Content-Length`).
+
+- [ ] **6.3 `File`, `Stream`, SSE**
+  - `Body.File` → sendfile (`file_path` in fasthttp, E23).
+  - `Body.Stream` and SSE → `takeover_conn`, write chunks as they are produced, handle client
+    disconnect without leaking the goroutine.
+  - `HEAD` strips the body but keeps `Content-Length` (G5).
+  - A panic inside a started stream closes the connection (G4).
+
+  **Done when:** tests cover a 1 MB file served with the right `Content-Length`, an SSE stream
+  that delivers 3 events and then closes, a client disconnect mid-stream, and `HEAD`.
+
+- [ ] **6.4 Worker state**
+  `make_state fn () voidptr` exposed as `ctx.worker_state()` — per-worker storage with no
+  locks, documented as the only lock-free place (D30). This is what makes per-worker buffers
+  and caches possible.
+
+  **Done when:** a test asserts two workers get different state and the same worker gets the
+  same pointer across requests.
+
+- [ ] **6.5 `reuse_ctx` and `-prealloc`**
+  `reuse_ctx` defaults to off; under `-prealloc` it is forced on with `$if prealloc` (D46,
+  E69), because a fresh `Ctx` per request under `-prealloc` leaks unbounded (E19).
+
+  **Done when:** both builds are tested and neither grows RSS over 10k requests.
+
+- [ ] **6.6 Protocol details**
+  405 with `Allow`, `OPTIONS` (G6), keep-alive, chunked request bodies, graceful shutdown
+  wired to the adapter.
+
+  **Done when:** socket tests cover each of them.
+
+- [ ] **6.7 Socket tests**
+  `adapter/fast/fast_test.v`: keep-alive, chunked body, 405, HEAD, range request, SSE,
+  client disconnect, 10k-request soak.
+
+- [ ] **6.8 GC soak and e2e benchmark**
+  `benchmarks/soak.v`: 60 s at fixed RPS, sampling `gc_heap_usage()` every 1 000 requests,
+  recording a latency histogram. Gate: `heap_size` flat after warmup, p99 stable,
+  `bytes_since_gc` not growing. Run twice — default GC and `-prealloc` (D48, E73).
+
+  `benchmarks/e2e.v`: hello world, JSON, 5 plugs, 1 param. Record the numbers in
+  `SPECIFICATION.md` as new `E*` entries.
+
+**Public API:** `adapter.fast.new(opts)`.
+
+**Gate**
+
+```
+v test .
+v -prod -o bin/hello build examples/hello && ./bin/hello & sleep 1 && curl -sf localhost:8080/ && kill %1
+v -prod run benchmarks/e2e.v
+v -prod run benchmarks/soak.v -- --seconds 60
+```
+
+**Risks:** R1 (no TLS — out of scope, D54), R2 (`reuse_ctx`), R3 (`voidptr` under GC stress,
+D49), A3 (GC pauses).
+
+**Size:** ~700 lines + ~500 lines of tests.
+
+---
+
+## Milestone M4 — Product (phases 7–9)
+
+### Phase 7 — Middleware
+
+**Why now.** Only after the core and the adapter are stable. Middleware is the easiest layer
+to cut if time runs short (R4), and the easiest to write against a frozen API.
+
+**Depends on:** phase 6.
+
+**Files:** one file per concern in `middleware/`.
+
+- [ ] **7.1 `static.v`**
+  Mime by extension, `ETag` (size + mtime), `Last-Modified`, `If-None-Match` → 304, `Range` →
+  206, traversal guard (reject `..` after decoding, resolve symlinks), gzip (and zstd only if
+  a dependency already exists), `max_age` (D15).
+
+  **Done when:** tests cover a normal file, 304, 206 with a byte range, a traversal attempt
+  (`../../etc/passwd`), and an unknown extension.
+
+- [ ] **7.2 `logger.v`**
+  Method, path, status, duration, request id; pluggable sink (a function, not an interface).
+  Uses `route_id` = the route **pattern** (`/api/v1/users/{id}`), never the concrete path — no
+  route name needed (D39).
+
+- [ ] **7.3 `recover.v`**
+  Turns a panic into a 500 and logs the stack (G4). Distinct from the app-level handler: this
+  one is opt-in per group.
+
+- [ ] **7.4 `cors.v`, `request_id.v`, `timeout.v`**
+  Each a factory returning `vix.Plug`, configured through an `@[params]` struct (E63):
+  `pub fn cors(opts CorsOpts) vix.Plug`.
+
+  **Done when:** each has a test, and `cors` covers a preflight `OPTIONS`.
+
+**Gate**
+
+```
+v test .
+```
+
+**Size:** ~600 lines + ~500 lines of tests.
+
+---
+
+### Phase 8 — Examples, docs, benchmarks, CI
+
+**Why now.** D21 defines "done" as code + tests + README + examples + `v doc` + benchmarks +
+CI. This phase produces the artifacts an outside user actually sees.
+
+**Depends on:** phase 7.
+
+- [ ] **8.1 Examples**
+  - `examples/hello` — 15 lines, one route, no enum, no controller.
+  - `examples/api` — controllers, per-module route enums, pipelines, `url_for`,
+    `ctx.app[App]()`, error rendering.
+  - `examples/static` — static middleware + a file response.
+  - `examples/plugs` — a third-party-style middleware module (`acme/middleware/`) configured at
+    all four levels (D42).
+
+  Each example is a separate `main.v` that builds with `-prod`.
+
+- [ ] **8.2 README**
+  Pitch, install, 20-line quickstart, then the three things that bite people:
+
+  1. closure captures must be listed (`fn [users]`, E56);
+  2. controllers need `@[heap]` (E76);
+  3. no TLS in 0.1 — run behind a proxy (D54).
+
+  Plus links to `SPECIFICATION.md` and `ROADMAP.md`.
+
+- [ ] **8.3 Benchmarks**
+  `benchmarks/` — router, plugs, ctx, e2e, soak; a `make bench` script; numbers copied
+  into `SPECIFICATION.md`.
+
+- [ ] **8.4 CI**
+  linux + macos; `v fmt -verify`, `v vet -W`, `v check-md`, `-prod` build of every
+  example, `v -prod test .`,
+  the soak test with a short duration.
+
+**Gate**
+
+```
+v fmt -verify . && v vet -W . && v test . && v check-md *.md && \
+for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
+```
+
+**Size:** ~600 lines of examples and docs.
+
+---
+
+### Phase 9 — Release 0.1.0
+
+**Why now.** Freezing the API is a one-way door; it happens after the whole surface exists
+and has been exercised by examples.
+
+- [ ] **9.1 API review**
+  Every `pub` symbol in the root module and its submodules is intentional, documented
+and covered by a test. Remove what
+  leaked from the implementation (D5).
+
+- [ ] **9.2 Changelog and spec**
+  Full 0.1.0 entry; append every `E*` measured during the build; close R1–R8 with the final
+  state.
+
+- [ ] **9.3 Tag and publish**
+  `git tag -a v0.1.0`, publish to VPM.
+
+---
+
+## Order rationale
+
+- **Test client before the adapter** (5 before 6): the adapter is the riskiest and slowest
+  part; everything else must be verifiable without it. It also forces `reset()` to be correct
+  early (R2).
+- **Router before groups**: groups are prefix + plug accumulation over the same registration
+  path.
+- **Middleware last**: the only layer writable against a stable core, and the easiest to cut
+  (R4).
+- **Limits in phase 4, not phase 7**: a server without a body limit is a liability, not a
+  feature.
+
+## v0.2 backlog
+
+| item | source |
+| --- | --- |
+| `nethttp` adapter (in-process TLS, HTTP/2) | D24, D54 |
+| `validate` — attribute schemas on DTOs | D32, D33 |
+| OpenAPI typed builder | D35 |
+| `plugin/ws` — WebSocket | D20 |
+| named routes: template helpers, `url_for` in HTML | D36 |
+| session, CSRF, auth helpers | deferred |
+| router memory: flat edge list with a linear→map hybrid | D50, E72 |
+| per-worker state as a public feature | D30 |
+
+## Risk checkpoints
+
+| phase | check |
+| --- | --- |
+| 1 | `sizeof(Ctx) <= 256`, `reset()` allocation-free, state type mismatch errors |
+| 2 | 1000 routes within 20% of 10 routes |
+| 3 | chain composed once; 3 plugs ≈ 13 ns |
+| 5 | `reset()` complete after 10k client requests |
+| 6 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
+| 8 | every example builds with `-prod` on linux and macos |
+
+## Appendix — decision coverage
+
+Every decision in `SPECIFICATION.md` and the phase that implements it. A decision with no phase is a
+gap; a phase with no decision is scope creep.
+
+| decision | phase |
+| --- | --- |
+| D0 language is V | — (context) |
+| D1 composable core | 0, 7 |
+| D2 server adapters | 4.3, 6 |
+| D3 centralized routing | 2, 3 |
+| D4 handler returns response | 1.9 |
+| D5 v0.1 = core only | 9.1 |
+| D6 audience | — (context) |
+| D7 plug model | 1.9 |
+| D8 two tiers of state | 1.6 |
+| D9 module layout | 0.3 |
+| D10 router semantics | 2.2 |
+| D11 no veb dependency | 0.2 |
+| D12 extractors (superseded) | — |
+| D13 response API | 1.7 |
+| D14 errors | 1.8, 4.6 |
+| D15 static | 7.1 |
+| D16 testing | 5 |
+| D17 concurrency contract | 1.2, 4.1 |
+| D18 Ctx lifecycle | 1.5, 6.5 |
+| D19 bootstrap + env | 4.2 |
+| D20 SSE + files, no WS | 6.3 |
+| D21 definition of done | 8, 9 |
+| D22 handler signature | 1.9 |
+| D23 Response/Body | 1.7 |
+| D24 fasthttp first | 6 |
+| D25 manual parsing | 1.3 |
+| D26 four plug levels | 3.1, 3.2 |
+| D27 controllers | 3.3 |
+| D28 before/after sugar (partly superseded) | 1.9 |
+| D29 dependencies via App | 1.6, 4.1 |
+| D30 global state in App | 4.1, 6.4 |
+| D31 no conn-in/conn-out | 1.7 |
+| D32 attributes for validation | — (v0.2) |
+| D33 validate deferred | — (v0.2) |
+| D34 response sugar on Ctx | 1.7 |
+| D35 no OpenAPI | — (v0.2) |
+| D36 named routes | 2.4, 2.5 |
+| D37 small Ctx | 1.2 |
+| D38 naming strategy by scale | 2.4, 2.6 |
+| D39 partial naming, route_id | 7.2 |
+| D40 per-module enums | 2.4 |
+| D41 relative enum paths | 2.4 |
+| D42 third-party middleware | 7.4, 8.1 |
+| D43 chain composed once | 1.9, 3.2 |
+| D44 coupling to vix types | 1.9 |
+| D45 one core module | 0.3 |
+| D46 prealloc forces reuse | 6.5 |
+| D47 private borrowed data | 1.2 |
+| D48 GC as a test target | 6.8 |
+| D49 app keep-alive anchor | 4.1 |
+| D50 router memory deferred | 2.1, backlog |
+| D51 copy-by-default | 1.4 |
+| D52 Response by value | 1.7 (documented) |
+| D53 state type tag | 1.6 |
+| D54 TLS out of scope | 4.2, 8.2 |
+| D55 around is primary | 1.9, 3.4 |
+| D56 raw escape hatch | 1.4 |
+| D57 `after` removed | 1.9 |

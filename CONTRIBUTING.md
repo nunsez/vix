@@ -1,0 +1,153 @@
+# Contributing to vix
+
+vix is a small, dependency-free V web framework. The process is deliberately lightweight:
+there is no CLA, no issue template and no review board — just a gate that must be green and a
+spec that must stay true.
+
+Read `SPECIFICATION.md` before changing behaviour. It is the normative document: every
+non-obvious choice has a decision id (`D*`) and every measured fact has a fact id (`E*`).
+`ROADMAP.md` is the plan; this file is the process.
+
+## Requirements
+
+- V 0.5.3 or newer (`v version`).
+- No dependencies. The root module imports only the V standard library; `adapter/fast`
+  imports `fasthttp` and nothing else. A new dependency needs a decision in
+  `SPECIFICATION.md` first.
+
+## Before you send a change
+
+Run the gate from the repository root:
+
+```bash
+v fmt -w .          # formatting is mandatory
+v fmt -verify .     # what CI runs
+v vet -W .          # warnings are errors
+v test .            # recursive: covers the root module and every submodule
+v check-md *.md     # code blocks and line lengths in markdown
+v -o bin/hello build examples/hello
+```
+
+`v test .` is recursive and already covers `adapter/`, `middleware/`, `examples/` and
+`benchmarks/`. Do not write `v test ./...` — V does not accept it.
+
+`v build .` fails on a library root by design (`project must include a main module`); build
+an example instead.
+
+## Module layout
+
+Sources live at the **repository root**, because the directory is named `vix`: `v.mod` says
+`name: 'vix'` and root files say `module vix`, so a clone resolves as `import vix`. A `vix/`
+subdirectory would make the import `vix.vix`.
+
+Subdirectories are submodules and must declare their own module name:
+
+| path | module | import |
+| --- | --- | --- |
+| `ctx.v`, `router.v`, … | `module vix` | `import vix` |
+| `adapter/fast/` | `module fast` | `import vix.adapter.fast` |
+| `middleware/` | `module middleware` | `import vix.middleware` |
+| `examples/hello/` | `module main` | — |
+
+Dependency direction is always inward: adapter → core, middleware → core, never the reverse.
+Submodules cannot reach each other through the root without a cycle, so anything shared lives
+in the root module.
+
+## Formatting
+
+- `v fmt -w` on every `.v` file; tabs, LF endings, no manual alignment.
+- Markdown: lines at 100 characters or fewer (`v check-md` enforces it for prose; long table
+  rows in `SPECIFICATION.md` are tolerated as warnings).
+
+## Public API
+
+- Every `pub fn`, `pub struct`, `pub const` and `pub enum` needs a doc comment that starts
+  with its name. Doc comments are the input of `v doc -m -f md -o bin/docs .`.
+- A doc comment explains the contract and its invariants, not the plan. Two sentences unless
+  the contract is genuinely complex.
+- Anything that becomes `pub` is listed under *Public API* in the phase that adds it in
+  `ROADMAP.md` and reviewed before the phase gate.
+
+## Errors, panics and asserts
+
+- Library calls return `!` or `?`; they never panic on user input. A bad parameter, a bad
+  body or a missing route is an error the caller decides how to render.
+- Panics are reserved for programming errors: a `Ctx` used after the request ended, a nil
+  app, a misused `raw_*` accessor.
+- **`assert` is stripped in `-prod` builds of normal code** — a library invariant written as
+  `assert` disappears in production. Use an explicit check and return an error.
+  Tests are the exception: `v -prod test .` keeps the asserts in `_test.v` files, so it is a
+  valid gate.
+
+## Concurrency
+
+- No global mutable state. Per-process state lives in the user's `App` struct (D30); per
+  request state lives in `Ctx`.
+- `Ctx` is per request and never shared. It may be reused across requests only through
+  `Ctx.reset()`, which must clear every request-scoped field. Correctness must not depend on
+  whether reuse is on.
+- Per-worker storage exists only through the adapter's `worker_state()` and must be
+  documented as the single lock-free place.
+
+## Performance rules
+
+The hot path is measured, not guessed. Before touching it:
+
+- No `map` fields in request-scoped structs; use slices of `KV` (a map field costs 33 ns per
+  response, E44).
+- The plug chain is composed once, at registration (composing per request costs 60x, E64).
+- Borrowed adapter data stays private; handlers see copying accessors (D47/D51).
+- A performance claim needs a number. Run the benchmark, and if the number is new, record it
+  in `SPECIFICATION.md` as an `E*` entry with the exact command and flags.
+- A regression over 20% in `benchmarks/` blocks a phase gate.
+
+## Tests
+
+- New behaviour needs a test; a test must assert something meaningful.
+- Table tests use a named struct with `input` / `expected` fields and a `const` array of
+  cases — anonymous `[]struct{ ... }` literals do not compile in V.
+- Tag table tests with `@[assert_continues]` so one run reports every broken row.
+- Assert messages read `'<case>: expected X, got Y'`: the case first, then `expected` before
+  `got`.
+- Handler-level tests go through the in-process client (`test.new(app)`), not a socket. Socket
+  tests exist only for adapter and wire behaviour.
+- A test that proves absence (no allocation, no copy, chain composed once) needs a counter or
+  a measurement, not a comment.
+
+## Decisions and the spec
+
+- A change to public API, router semantics, error shape or the performance contract starts in
+  `SPECIFICATION.md`: add a dated decision with its rationale and the evidence, then
+  implement.
+- Never edit an existing decision silently. Supersede it (`*(superseded by D57)*`) so the
+  history of the reasoning survives.
+- Keep a fact in one place and link to it. `README.md` is the user-facing guide,
+  `SPECIFICATION.md` is normative, `ROADMAP.md` is the plan. Do not copy a section between
+  them.
+
+## Generated files
+
+There are none yet. `tools/gen_routes.v` will generate route enums for large applications;
+its output carries a `Code generated ... DO NOT EDIT.` header and CI fails when it is stale.
+Never edit such a file by hand — change the generator.
+
+## Commits
+
+- One commit = one logical change.
+- Message style: `area: short imperative summary`, for example
+  `router: reject duplicate param names at registration`.
+- Reference the decision id when the commit implements one: `plugs: compose once at
+  registration (D43)`.
+- Do not commit binaries (`bin/`), editor metadata or `.env` files.
+- Do not push to `main` directly; open a branch and a pull request.
+
+## Checklist
+
+- [ ] `v fmt -verify .` passes
+- [ ] `v vet -W .` passes
+- [ ] `v test .` passes
+- [ ] `v check-md *.md` passes
+- [ ] every example builds with `v -o bin/<name> build examples/<name>`
+- [ ] new public symbols have doc comments and are listed in `ROADMAP.md`
+- [ ] a behaviour change has a decision in `SPECIFICATION.md`
+- [ ] a performance claim has a measured `E*` entry
