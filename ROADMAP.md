@@ -802,7 +802,9 @@ performance claims.
   without the arena. `reuse_ctx` defaults to off and is a performance knob, not a correctness
   requirement (E19 was measured without an arena).
 
-  **Done when:** both builds are tested and neither grows RSS over 10k requests.
+  **Done when:** both builds are tested, neither grows RSS over 10k requests, and the adapter's
+  prealloc tests carry `// vtest vflags: -prealloc` and are green. The whole suite is never run
+  with `-prealloc`: heap measurements are meaningless there (E85).
 
 - [ ] **6.6 Protocol details**
   405 with `Allow`, `OPTIONS` (G6), keep-alive, chunked request bodies, graceful shutdown
@@ -828,7 +830,6 @@ performance claims.
 
 ```
 v test .
-v -prealloc test .
 v -prod -o bin/hello build examples/hello && ./bin/hello & sleep 1 && curl -sf localhost:8080/ && kill %1
 v -prod run benchmarks/e2e.v
 v -prod run benchmarks/soak.v -- --seconds 60
@@ -1033,6 +1034,7 @@ gap; a phase with no decision is scope creep.
 | D37 small Ctx (partly superseded by D58) | 1.2 |
 | D58 raw request behind one pointer | 1.2 |
 | D63 response value shapes | 1.7 |
+| D64 per-request prealloc arena in the adapter | 6.5 |
 | D38 naming strategy by scale | 2.4, 2.6 |
 | D39 partial naming, route_id | 7.2 |
 | D40 per-module enums | 2.4 |
@@ -1041,7 +1043,7 @@ gap; a phase with no decision is scope creep.
 | D43 chain composed once | 1.9, 3.2 |
 | D44 coupling to vix types | 1.9 |
 | D45 one core module | 1–3 |
-| D46 prealloc forces reuse | 6.5 |
+| D46 prealloc forces reuse | 6.5 (superseded in part by D64) |
 | D47 private borrowed data | 1.2 |
 | D48 GC as a test target | 6.8 |
 | D49 app keep-alive anchor | 4.1 |
