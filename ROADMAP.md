@@ -272,7 +272,7 @@ decided here and cannot be fixed later without breaking the API.
   `get_opt` returning none, and `app[T]()` returning the same pointer that was passed to
   `vix.new` (phase 4).
 
-- [ ] **1.7 `response.v` — `Response` and `Body`**
+- [x] **1.7 `response.v` — `Response` and `Body`**
 
   ```v
   pub type Body = Text | File | Stream
@@ -285,19 +285,20 @@ decided here and cannot be fixed later without breaking the API.
   }
   ```
 
-  - 56 bytes with a slice field; a map field would cost 33 ns per response (E44). `Body` as a
-    sumtype is 40 B and free (E45).
-  - `Text{value string}`, `File{path string, ...}`, `Stream{...}` (the `Stream` variant is
-    designed in phase 6, when the adapter knows what it needs).
+  - 88 bytes with a slice field; a map field would cost 33 ns per response (E44). `Body` as a
+    sumtype is 32 B (E83) — the original 64 B target was arithmetically impossible.
+  - `Text{value string}`, `File{path string}`, `Stream` — no variant carries a content type
+    (D63). The `Stream` variant carries no producer yet; the adapter designs it in phase 6.
   - Builders: `vix.json(200, x)`, `vix.text(s)`, `vix.html(s)`, `vix.redirect(url)`,
-    `vix.no_content()`, `vix.file(path)`, `vix.stream(...)`.
-  - Chainable on the value: `.header(k, v)`, `.cookie(name, value, opts)`, `.status(code)`
-    (D13).
+    `vix.no_content()`, `vix.file(path)`. `vix.stream(...)` lands with the adapter, where it
+    gets a consumer.
+  - Chainable on the value: `.header(k, v)`, `.cookie(name, value, opts CookieOpts)`,
+    `.status(code)` (D13); each returns a modified copy (D52).
   - Method sugar on `Ctx` that just returns a `Response`: `ctx.json(status, x)`, `ctx.text(s)`,
     `ctx.html(s)`, `ctx.redirect(url)` (D31, D34). These are convenience, not a second API.
 
   **Done when:** JSON encoding goes through `json2` (E14: the `json` module no longer exists),
-  `Response` stays ≤ 64 bytes in a test, and `.header()` does not allocate a map.
+  `sizeof(Response)` is pinned by a test (88 B, E83), and the headers are a slice, not a map.
 
 - [ ] **1.8 `error.v` — errors**
 
@@ -351,8 +352,9 @@ decided here and cannot be fixed later without breaking the API.
   `plug_test.v`; `benchmarks/ctx.v` measuring allocation per request, `reset()` cost
   and accessor cost.
 
-**Public API:** `Ctx`, `Response`, `Body`, `HttpError`, `Handler`, `Plug`, `before`,
-`json`, `text`, `html`, `redirect`, `no_content`, `file`, `stream`, `fail`.
+**Public API:** `Ctx`, `Response`, `Body`, `Text`, `File`, `Stream`, `CookieOpts`, `SameSite`,
+`HttpError`, `Handler`, `Plug`, `before`, `json`, `text`, `html`, `redirect`, `no_content`,
+`file`, `fail`.
 
 **Gate**
 
@@ -793,9 +795,12 @@ performance claims.
   **Done when:** a test asserts two workers get different state and the same worker gets the
   same pointer across requests.
 
-- [ ] **6.5 `reuse_ctx` and `-prealloc`**
-  `reuse_ctx` defaults to off; under `-prealloc` it is forced on with `$if prealloc` (D46,
-  E69), because a fresh `Ctx` per request under `-prealloc` leaks unbounded (E19).
+- [ ] **6.5 `reuse_ctx`, `-prealloc` and the request arena**
+  The adapter opens a per-request `prealloc_scope_*` arena under `$if prealloc` (D64, E84): leave
+  it before serializing, clone what the adapter reads after the handler returns, free it after
+  the response is written, abandon it on a panic. A default-GC build compiles the same code
+  without the arena. `reuse_ctx` defaults to off and is a performance knob, not a correctness
+  requirement (E19 was measured without an arena).
 
   **Done when:** both builds are tested and neither grows RSS over 10k requests.
 
@@ -823,6 +828,7 @@ performance claims.
 
 ```
 v test .
+v -prealloc test .
 v -prod -o bin/hello build examples/hello && ./bin/hello & sleep 1 && curl -sf localhost:8080/ && kill %1
 v -prod run benchmarks/e2e.v
 v -prod run benchmarks/soak.v -- --seconds 60
@@ -1026,6 +1032,7 @@ gap; a phase with no decision is scope creep.
 | D36 named routes | 2.4, 2.5 |
 | D37 small Ctx (partly superseded by D58) | 1.2 |
 | D58 raw request behind one pointer | 1.2 |
+| D63 response value shapes | 1.7 |
 | D38 naming strategy by scale | 2.4, 2.6 |
 | D39 partial naming, route_id | 7.2 |
 | D40 per-module enums | 2.4 |
