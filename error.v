@@ -110,30 +110,38 @@ fn render(err IError, opts RenderOpts) Response {
 		}
 	}
 	message := if opts.env == .dev { e.message } else { '' }
-	if accepts_media(opts.accept, 'text/html') {
-		return render_html(e, message)
+	return match error_format(opts.accept) {
+		.html { render_html(e, message) }
+		.problem { render_problem(e, message) }
+		.text { render_text(e, message) }
 	}
-	if accepts_media(opts.accept, 'application/json')
-		|| accepts_media(opts.accept, 'application/problem+json') {
-		return render_problem(e, message)
-	}
-	return render_text(e, message)
 }
 
-// accepts_media reports whether the `Accept` header lists the media type. It
-// ignores parameters, so a `q` value or a `charset` does not change the answer,
-// and it does not rank media ranges: the caller decides the precedence.
-fn accepts_media(accept string, media string) bool {
+// ErrorFormat is the body shape chosen from the `Accept` header.
+enum ErrorFormat {
+	html
+	problem
+	text
+}
+
+// error_format picks the body shape from `Accept`. The precedence is fixed —
+// HTML, then JSON, then text — and the header is lowercased once and searched
+// for each type instead of being split into media ranges, so a long browser
+// header costs three substring scans and one copy. Parameters are ignored,
+// including `q`: a `q=0` does not veto a type, and a type that appears only
+// inside a parameter would be honoured.
+fn error_format(accept string) ErrorFormat {
 	if accept == '' {
-		return false
+		return .text
 	}
-	for part in accept.split(',') {
-		range := part.all_before(';').trim_space()
-		if range == media {
-			return true
-		}
+	lower := accept.to_lower()
+	if lower.contains('text/html') {
+		return .html
 	}
-	return false
+	if lower.contains('application/json') || lower.contains('application/problem+json') {
+		return .problem
+	}
+	return .text
 }
 
 // render_problem writes the API body: a JSON object, with the message only in
@@ -142,7 +150,7 @@ fn render_problem(e HttpError, message string) Response {
 	return Response{
 		status:  e.status
 		body:    Text{
-			value: json2.encode[Problem](Problem{
+			value: json2.encode(Problem{
 				status:  e.status
 				code:    e.code
 				kind:    e.kind

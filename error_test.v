@@ -87,6 +87,18 @@ const render_cases = [
 		input:    'application/json;q=0.9,text/html;q=0.1'
 		expected: content_type_html
 	},
+	RenderCase{
+		input:    'TEXT/HTML'
+		expected: content_type_html
+	},
+	RenderCase{
+		input:    'application/xhtml+xml'
+		expected: content_type_text
+	},
+	RenderCase{
+		input:    'text/html;q=0'
+		expected: content_type_html
+	},
 ]
 
 @[assert_continues]
