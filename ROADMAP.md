@@ -518,12 +518,21 @@ route table is an API break.
   **Done when:** running the generator on `examples/api` reproduces the checked-in file byte
   for byte.
 
-- [ ] **2.7 Benchmark**
-  `benchmarks/router.v`: 10 / 1 000 / 10 000 routes, hit and miss, matching only (no
-  handler), reporting ns/op and node count.
+- [x] **2.7 Benchmark**
+  `router_bench_test.v` (root module, gated by `VIX_BENCH`): 10 / 100 / 1 000 / 10 000 routes,
+  hit and miss on a fixed 4-segment path, matching only (no handler), reporting ns/op and node
+  count.
 
-  Reference numbers to stay within 20%: 10 routes ≈ 113 ns, 1 000 ≈ 100 ns, 10 000 ≈ 118 ns
-  (E52).
+  It cannot live in `benchmarks/`: that directory is `module main` while `Trie`, `Router.trie`
+  and `match` are private, so a benchmark there can only measure a public dispatch entry
+  point, and that arrives with the adapter. A root-module file measures the matcher without
+  widening the public API; `query_bench_test.v` and `error_bench_test.v` already work that way.
+
+  Reference numbers to stay within 20%: hit 59–81 ns, miss 14–19 ns, flat from 10 to 10 000
+  routes (E93).
+
+  **Done when:** `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` prints one row per
+  size and every row stays within 20% of E93.
 
 **Public API:** `Router`, `Group` (phase 3), `Path`, `url_for`, `check_names`,
 `route_names`, `RouteEntry`, `Opts`.
@@ -532,7 +541,7 @@ route table is an API break.
 
 ```
 v test .
-v -prod run benchmarks/router.v
+env VIX_BENCH=1 v -prod -stats test router_bench_test.v
 ```
 
 **Risks:** R6 (value-registered routes carry no metadata — accepted).
@@ -1017,7 +1026,7 @@ and covered by a test. Remove what
 | phase | check |
 | --- | --- |
 | 1 | `sizeof(Ctx) <= 256`, `reset()` allocation-free, state type mismatch errors |
-| 2 | 1000 routes within 20% of 10 routes |
+| 2 | 1000 routes within 20% of 10 routes (E93) |
 | 3 | chain composed once; 3 plugs ≈ 13 ns |
 | 5 | `reset()` complete after 10k client requests |
 | 6 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
