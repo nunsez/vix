@@ -7,10 +7,10 @@ module vix
 //
 // The closure must list what it captures, or the compiler rejects it:
 //
-//	r.group('/api/v1', fn [users] (mut g Group) {
+//	r.group('/api/v1', fn [users] (mut g Group) ! {
 //		g.use(auth)
 //		g.get(Route.users, users.index)!
-//	})
+//	})!
 //
 // A captured pointer is listed without `mut` (`fn [log]`, not `fn [mut log]`).
 // A `mut` capture of a pointer variable holds the address of the variable, which
@@ -36,18 +36,27 @@ struct RouteChain {
 
 // group mounts routes under `prefix` and passes a group to `f`. Every route
 // registered on the group carries its prefix, plugs and pipelines.
-pub fn (mut r Router) group(prefix string, f fn (mut g Group)) {
+//
+// The closure returns an error, so a bad registration inside it — a duplicate
+// route, a path without a leading slash, an unknown pipeline — is reported by the
+// caller instead of panicking:
+//
+//	r.group('/api/v1', fn (mut g Group) ! {
+//		g.get('/users', index)!
+//	})!
+pub fn (mut r Router) group(prefix string, f fn (mut g Group) !) !void {
 	f(mut Group{
 		router: r
 		prefix: join_prefix('', prefix)
-	})
+	})!
 }
 
 // group registers routes under `prefix` with the plugs and pipelines of `g`.
 // Groups nest to any depth and the prefixes concatenate: a group mounted at
-// `/a` that mounts `/b` produces `/a/b/...`.
-pub fn (mut g Group) group(prefix string, f fn (mut g Group)) {
-	f(mut g.child(prefix))
+// `/a` that mounts `/b` produces `/a/b/...`. Like `Router.group`, the closure
+// returns an error so a bad registration is reported by the caller.
+pub fn (mut g Group) group(prefix string, f fn (mut g Group) !) !void {
+	f(mut g.child(prefix))!
 }
 
 // use adds `plug` to every route registered in this group and in the groups
@@ -58,9 +67,13 @@ pub fn (mut g Group) use(plug Plug) {
 }
 
 // pipe attaches the named pipeline to every route registered in this group and in
-// the groups nested inside it. The name is resolved at registration, so an
-// unknown pipeline fails there instead of being ignored.
-pub fn (mut g Group) pipe(name string) {
+// the groups nested inside it. The name is checked against `Router.pipeline`
+// here, so a misspelled name fails at the call instead of at the first route of
+// the group, or never for a group that registers none.
+pub fn (mut g Group) pipe(name string) !void {
+	if name !in g.router.pipelines {
+		return error('unknown pipeline `${name}`; register it with r.pipeline() first')
+	}
 	g.pipes << name
 }
 

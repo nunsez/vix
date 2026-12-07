@@ -46,13 +46,13 @@ fn group_counting_plug(log &GroupLog) Plug {
 
 fn test_three_level_nesting_produces_the_joined_path() {
 	mut r := new_router()
-	r.group('/a', fn (mut a Group) {
-		a.group('/b', fn (mut b Group) {
-			b.group('/c', fn (mut c Group) {
+	r.group('/a', fn (mut a Group) ! {
+		a.group('/b', fn (mut b Group) ! {
+			b.group('/c', fn (mut c Group) ! {
 				c.get('/x', group_ok_handler)!
-			})
-		})
-	})
+			})!
+		})!
+	})!
 	assert r.routes.len == 1
 	assert r.routes[0].path == '/a/b/c/x', r.routes[0].path
 	assert r.trie.match(.get, '/a/b/c/x'.bytes()).kind == .hit
@@ -61,26 +61,26 @@ fn test_three_level_nesting_produces_the_joined_path() {
 
 fn test_a_trailing_slash_on_the_mount_point_does_not_double() {
 	mut r := new_router()
-	r.group('/api/', fn (mut g Group) {
+	r.group('/api/', fn (mut g Group) ! {
 		g.get('/users', group_ok_handler)!
-	})
+	})!
 	assert r.routes[0].path == '/api/users', r.routes[0].path
 }
 
 fn test_the_root_mount_point_adds_nothing() {
 	mut r := new_router()
-	r.group('/', fn (mut g Group) {
+	r.group('/', fn (mut g Group) ! {
 		g.get('/users', group_ok_handler)!
-	})
+	})!
 	assert r.routes[0].path == '/users', r.routes[0].path
 }
 
 fn test_an_enum_route_is_relative_to_the_mount_point() {
 	mut r := new_router()
-	r.group('/api/v1', fn (mut g Group) {
+	r.group('/api/v1', fn (mut g Group) ! {
 		g.get(GroupRoute.users, group_ok_handler)!
 		g.get(GroupRoute.user, group_ok_handler)!
-	})
+	})!
 	assert r.routes[0].path == '/api/v1/users', r.routes[0].path
 	assert r.routes[1].path == '/api/v1/users/{id}', r.routes[1].path
 	assert r.routes[0].name == 'vix.GroupRoute.users', r.routes[0].name
@@ -90,9 +90,9 @@ fn test_an_enum_route_is_relative_to_the_mount_point() {
 
 fn test_url_for_returns_the_mounted_path() {
 	mut r := new_router()
-	r.group('/api/v1', fn (mut g Group) {
+	r.group('/api/v1', fn (mut g Group) ! {
 		g.get(GroupRoute.user, group_ok_handler)!
-	})
+	})!
 	url := r.url_for(GroupRoute.user, {
 		'id': '42'
 	})!
@@ -104,14 +104,14 @@ fn test_plug_order_is_global_pipeline_group_route_handler() {
 	mut r := new_router()
 	r.use(group_tracing_plug(log, 'global'))
 	r.pipeline('api', [group_tracing_plug(log, 'pipe')])!
-	r.group('/v1', fn [log] (mut outer Group) {
+	r.group('/v1', fn [log] (mut outer Group) ! {
 		outer.use(group_tracing_plug(log, 'outer'))
-		outer.pipe('api')
-		outer.group('/users', fn [log] (mut inner Group) {
+		outer.pipe('api')!
+		outer.group('/users', fn [log] (mut inner Group) ! {
 			inner.use(group_tracing_plug(log, 'inner'))
 			inner.get('/x', group_ok_handler, plugs: [group_tracing_plug(log, 'route')])!
-		})
-	})
+		})!
+	})!
 
 	h := r.routes[0].handler
 	h(mut Ctx{})!
@@ -138,11 +138,11 @@ fn test_the_chain_is_composed_once_for_many_requests() {
 	mut r := new_router()
 	r.use(group_counting_plug(log))
 	r.pipeline('api', [group_counting_plug(log)])!
-	r.group('/v1', fn [log] (mut g Group) {
+	r.group('/v1', fn [log] (mut g Group) ! {
 		g.use(group_counting_plug(log))
-		g.pipe('api')
+		g.pipe('api')!
 		g.get('/x', group_ok_handler, plugs: [group_counting_plug(log)])!
-	})
+	})!
 	assert log.entries.len == 4, 'expected 4 factories, got ${log.entries.len}'
 	h := r.routes[0].handler
 	for _ in 0 .. 1000 {
@@ -151,32 +151,31 @@ fn test_the_chain_is_composed_once_for_many_requests() {
 	assert log.entries.len == 4, 'the chain must be composed once, got ${log.entries.len} factories'
 }
 
-fn test_an_unknown_pipeline_fails_at_registration() {
+fn test_an_unknown_pipeline_fails_at_the_pipe_call() {
 	mut r := new_router()
-	r.group('/v1', fn (mut g Group) {
-		g.pipe('nope')
-		g.get('/x', group_ok_handler) or {
+	r.group('/v1', fn (mut g Group) ! {
+		g.pipe('nope') or {
 			assert err.msg().contains('unknown pipeline `nope`'), err.msg()
 			return
 		}
-		assert false, 'an unknown pipeline must be a registration error'
-	})
+		assert false, 'an unknown pipeline must be an error'
+	})!
 	assert r.routes.len == 0, 'a failed registration must not add a route'
 }
 
 fn test_a_nested_group_does_not_leak_into_its_parent_or_a_sibling() {
 	log := &GroupLog{}
 	mut r := new_router()
-	r.group('/root', fn [log] (mut g Group) {
+	r.group('/root', fn [log] (mut g Group) ! {
 		g.get('/plain', group_ok_handler)!
-		g.group('/left', fn [log] (mut left Group) {
+		g.group('/left', fn [log] (mut left Group) ! {
 			left.use(group_tracing_plug(log, 'left'))
 			left.get('/x', group_ok_handler)!
-		})
-		g.group('/right', fn (mut right Group) {
+		})!
+		g.group('/right', fn (mut right Group) ! {
 			right.get('/x', group_ok_handler)!
-		})
-	})
+		})!
+	})!
 	assert r.routes.len == 3
 	assert r.routes[0].path == '/root/plain'
 	assert r.routes[1].path == '/root/left/x'
@@ -219,11 +218,38 @@ fn test_a_global_plug_reaches_routes_registered_after_it() {
 
 fn test_a_group_route_path_must_start_with_a_slash() {
 	mut r := new_router()
-	r.group('/api', fn (mut g Group) {
+	r.group('/api', fn (mut g Group) ! {
 		g.get('users', group_ok_handler) or {
 			assert err.msg().contains('must start with /'), err.msg()
 			return
 		}
 		assert false, 'a relative path without a leading slash must be an error'
-	})
+	})!
+}
+
+fn test_a_bad_registration_inside_a_group_returns_an_error() {
+	mut r := new_router()
+	r.group('/v1', fn (mut g Group) ! {
+		g.get('/x', group_ok_handler)!
+		g.get('/x', group_ok_handler)!
+	}) or {
+		assert err.msg().contains('already has a GET handler'), err.msg()
+		assert r.routes.len == 1, 'the first route stays registered'
+		return
+	}
+	assert false, 'a duplicate route inside a group must be an error, not a panic'
+}
+
+fn test_a_nested_group_reports_its_error_to_the_outer_group() {
+	mut r := new_router()
+	r.group('/v1', fn (mut outer Group) ! {
+		outer.group('/inner', fn (mut inner Group) ! {
+			inner.get('/x', group_ok_handler)!
+			inner.get('/x', group_ok_handler)!
+		})!
+	}) or {
+		assert err.msg().contains('already has a GET handler'), err.msg()
+		return
+	}
+	assert false, 'a nested group error must reach the caller'
 }
