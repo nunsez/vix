@@ -1,5 +1,11 @@
 module vix
 
+import os
+
+// app[T]() panics on a context that never had an app, so it is proven in a
+// subprocess: the test binary re-runs itself with a probe argument.
+const app_probe = '--vtest-app-without-an-app'
+
 struct StateUser {
 	name string
 }
@@ -21,6 +27,14 @@ fn type_tag[T]() string {
 
 fn state_fixture() Ctx {
 	return Ctx{}
+}
+
+fn testsuite_begin() {
+	if os.args.len == 2 && os.args[1] == app_probe {
+		c := Ctx{}
+		println(c.app[StateUser]().name)
+		exit(0)
+	}
 }
 
 fn test_set_and_get() {
@@ -85,7 +99,8 @@ fn test_app() {
 	assert c.app[StateUser]() == app
 }
 
-fn test_app_without_a_stored_app() {
-	c := state_fixture()
-	assert isnil(c.app[StateUser]())
+fn test_app_panics_without_an_app() {
+	result := os.exec([os.executable(), app_probe])
+	assert result.exit_code != 0
+	assert result.output.contains('vix: app[vix.StateUser]() called on a context with no app'), result.output
 }

@@ -54,8 +54,13 @@ pub fn (c &Ctx) get_opt[T](key string) ?&T {
 
 // app returns the application struct passed to `vix.new`. It is a plain cast of
 // the stored pointer, not a lookup: `T` must be the type the app was created
-// with, and no type tag guards it.
+// with, and no type tag guards it. A context that was not created by an app has
+// no application, so it panics instead of returning a nil pointer that fails
+// later at the first field access.
 pub fn (c &Ctx) app[T]() &T {
+	if isnil(c.app_raw) {
+		panic('vix: app[${typeof[T]().name}]() called on a context with no app; the context must come from vix.new(app)')
+	}
 	return unsafe { &T(c.app_raw) }
 }
 
