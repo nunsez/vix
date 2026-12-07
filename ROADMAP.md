@@ -49,7 +49,7 @@ Global rules:
 | 0 | M1 | scaffold, make the root a module | 4 | `v test .` + example builds | module layout |
 | 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 11 | `sizeof(Ctx) <= 256` | R2 reuse contract |
 | 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
-| 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 13 ns | chain composed twice |
+| 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 9 ns | chain composed twice |
 | 4 | M3 | App, options, limits, Server interface | 6 | `v test .` | G1 shutdown semantics |
 | 5 | M3 | in-process test client | 3 | 10k requests, no leak | R2 |
 | 6 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
@@ -411,7 +411,7 @@ route table is an API break.
 **Depends on:** phase 1.
 
 **Files:** `tree.v`, `router.v`, `route.v`, `tools/gen_routes.v` (late),
-`benchmarks/router.v`.
+`router_bench_test.v`.
 
 - [x] **2.1 `tree.v` — segment trie**
   Node: static children, one param child, one wildcard child, one handler index per method.
@@ -560,9 +560,9 @@ socket.
 
 **Depends on:** phase 2.
 
-**Files:** `group.v`, `pipeline.v`, tests.
+**Files:** `group.v`, `pipeline.v`, `group_test.v`, `benchmarks/plugs.v`.
 
-- [ ] **3.1 `group.v`**
+- [x] **3.1 `group.v`**
 
   ```v
   pub struct Group {
@@ -583,7 +583,12 @@ socket.
   **Done when:** three-level nesting produces `/a/b/c/x`, the plug order in 3.2 holds, and an
   enum route mounted under `/api/v1` produces `/api/v1/users`, not `/api/v1/api/v1/users`.
 
-- [ ] **3.2 Chain assembly**
+  A string target inside a group is relative to the mount point too, and it must still start
+  with `/`: `/api` + `/users` is `/api/users`, while `users` is a registration error. A captured
+  pointer is listed in the closure without `mut` — a `mut` capture holds the address of the
+  variable, which dies with the closure that created the plug (E94).
+
+- [x] **3.2 Chain assembly**
   Order is fixed: **global → pipelines → groups (outer→inner) → route plugs → handler**.
   The chain is composed **once**, at registration, and the resulting `Handler` is stored in
   `RouteEntry` (D43, E64).
@@ -594,6 +599,10 @@ socket.
 
   **Done when:** the order test prints the expected sequence for 3 nested groups + 2 pipelines
   + 1 route plug, and the composition counter stays at 1 after 1 000 requests.
+
+  The pipeline registry and the single assembly function live in `pipeline.v`; `Router.use`
+  stays in `router.v`. The order test attaches one pipeline, because the order is defined per
+  name and a second name would only repeat it.
 
 - [ ] **3.3 Controllers**
 
@@ -639,7 +648,7 @@ socket.
 
 ```
 v test . && v -prod test .
-v -prod run benchmarks/plugs.v    # 3 plugs ≈ 13 ns (E64)
+v -prod run benchmarks/plugs.v    # 3 plugs ≈ 9 ns (E95)
 ```
 
 **Size:** ~300 lines + ~400 lines of tests.
@@ -958,8 +967,10 @@ CI. This phase produces the artifacts an outside user actually sees.
   Plus links to `SPECIFICATION.md` and `ROADMAP.md`.
 
 - [ ] **8.3 Benchmarks**
-  `benchmarks/` — router, plugs, ctx, e2e, soak; a `make bench` script; numbers copied
-  into `SPECIFICATION.md`.
+  `benchmarks/` — ctx, plugs, e2e, soak; the router bench stays a root-module
+  `router_bench_test.v` because the matcher is private (2.7); a `make bench` script; numbers
+  copied into `SPECIFICATION.md`. Which home a benchmark gets is decided by what it must
+  reach, never by widening the API — see *Benchmarks* in `CONTRIBUTING.md`.
 
 - [ ] **8.4 CI**
   linux + macos; `v fmt -verify`, `v vet -W`, `v check-md`, `-prod` build of every
@@ -1028,7 +1039,7 @@ and covered by a test. Remove what
 | --- | --- |
 | 1 | `sizeof(Ctx) <= 256`, `reset()` allocation-free, state type mismatch errors |
 | 2 | 1000 routes within 20% of 10 routes (E93) |
-| 3 | chain composed once; 3 plugs ≈ 13 ns |
+| 3 | chain composed once; 3 plugs ≈ 9 ns |
 | 5 | `reset()` complete after 10k client requests |
 | 6 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
 | 6 | `worker_state` is leased per request, never thread-local (D65) |

@@ -40,78 +40,93 @@ struct RouteEntry {
 // error for every malformed or duplicate route instead of panicking.
 pub struct Router {
 mut:
-	trie   Trie
-	routes []RouteEntry
-	names  map[string]int
+	trie      Trie
+	routes    []RouteEntry
+	names     map[string]int
+	global    []Plug
+	pipelines map[string][]Plug
 }
 
 // new_router returns an empty router.
 pub fn new_router() Router {
 	return Router{
-		trie:  new_trie()
-		names: map[string]int{}
+		trie:      new_trie()
+		names:     map[string]int{}
+		pipelines: map[string][]Plug{}
 	}
+}
+
+// use adds `plug` to every route registered after the call, outermost in the
+// chain. The chain is composed at registration, so a plug added after a route was
+// registered does not reach that route: add global plugs before routes.
+pub fn (mut r Router) use(plug Plug) {
+	r.global << plug
 }
 
 // handle registers `h` for `method` and a literal `path`. The method name is
 // case-insensitive and must be one of the seven the router supports; anything
 // else is an error.
 pub fn (mut r Router) handle(method string, path string, h Handler, opts Opts) !void {
-	return r.register(method_from(method)!, path, h, opts)
+	return r.register(method_from(method)!, path, h, opts, RouteChain{})
 }
 
 // get registers a GET route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
 pub fn (mut r Router) get[T](target T, h Handler, opts Opts) !void {
-	return r.register(.get, target, h, opts)
+	return r.register(.get, target, h, opts, RouteChain{})
 }
 
 // post registers a POST route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
 pub fn (mut r Router) post[T](target T, h Handler, opts Opts) !void {
-	return r.register(.post, target, h, opts)
+	return r.register(.post, target, h, opts, RouteChain{})
 }
 
 // put registers a PUT route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
 pub fn (mut r Router) put[T](target T, h Handler, opts Opts) !void {
-	return r.register(.put, target, h, opts)
+	return r.register(.put, target, h, opts, RouteChain{})
 }
 
 // patch registers a PATCH route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
 pub fn (mut r Router) patch[T](target T, h Handler, opts Opts) !void {
-	return r.register(.patch, target, h, opts)
+	return r.register(.patch, target, h, opts, RouteChain{})
 }
 
 // delete registers a DELETE route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
 pub fn (mut r Router) delete[T](target T, h Handler, opts Opts) !void {
-	return r.register(.delete, target, h, opts)
+	return r.register(.delete, target, h, opts, RouteChain{})
 }
 
 // head registers a HEAD route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
 pub fn (mut r Router) head[T](target T, h Handler, opts Opts) !void {
-	return r.register(.head, target, h, opts)
+	return r.register(.head, target, h, opts, RouteChain{})
 }
 
 // options registers an OPTIONS route. The target is either a path or a member
 // of a route-name enum carrying a `@[Path]` attribute.
 pub fn (mut r Router) options[T](target T, h Handler, opts Opts) !void {
-	return r.register(.options, target, h, opts)
+	return r.register(.options, target, h, opts, RouteChain{})
 }
 
 // register is the single registration path behind every verb. It resolves the
 // target, rejects a duplicate name before touching the trie — so a failed
 // registration leaves the router unchanged — and stores the handler with the
-// route plugs already composed around it.
-fn (mut r Router) register[T](method Method, target T, h Handler, opts Opts) !void {
+// whole chain already composed around it: global plugs, the pipelines the group
+// named, the group plugs from the outermost inward, then the route plugs.
+fn (mut r Router) register[T](method Method, target T, h Handler, opts Opts, chain RouteChain) !void {
 	resolved := resolve_target[T](target)!
+	if resolved.path.len == 0 || resolved.path[0] != `/` {
+		return error('route path `${resolved.path}` must start with /')
+	}
+	path := join_prefix(chain.prefix, resolved.path)
 	mut name := opts.name
 	if resolved.name != '' {
 		if name != '' {
-			return error('route `${resolved.path}` is named by its enum member `${resolved.name}` and cannot also take the name `${name}`')
+			return error('route `${path}` is named by its enum member `${resolved.name}` and cannot also take the name `${name}`')
 		}
 		name = resolved.name
 	}
@@ -121,11 +136,12 @@ fn (mut r Router) register[T](method Method, target T, h Handler, opts Opts) !vo
 			return error('route name `${name}` is already registered by `${r.routes[existing].path}`')
 		}
 	}
-	r.trie.insert(method, resolved.path, r.routes.len)!
+	composed := r.compose_route(chain, opts.plugs, h)!
+	r.trie.insert(method, path, r.routes.len)!
 	r.routes << RouteEntry{
-		path:    resolved.path
+		path:    path
 		name:    name
-		handler: compose(opts.plugs, h)
+		handler: composed
 	}
 	if name != '' {
 		r.names[name] = r.routes.len - 1
