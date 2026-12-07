@@ -1,12 +1,205 @@
 module vix
 
+import encoding.html
+import json2
+import strings
+
 // err_prefix starts every message vix produces, errors and panics alike, so the
 // library name is written once.
 const err_prefix = 'vix: '
+
+// content_type_problem is the error media type; the body is a JSON object with
+// `status`, `code`, `kind` and, outside prod, `message`.
+const content_type_problem = 'application/problem+json; charset=utf-8'
 
 // vix_error builds a library error: a plain `error` carrying the module prefix.
 // It is for programming and configuration mistakes, not for a failure a handler
 // renders; those use HttpError.
 fn vix_error(msg string) IError {
 	return error(err_prefix + msg)
+}
+
+// Env is the run mode that decides how much of an error reaches the client.
+// `dev` shows the message, `prod` keeps only the status and the code.
+pub enum Env {
+	dev
+	prod
+}
+
+// HttpError is a failure a handler returns to be rendered: an HTTP status, a
+// machine-readable code, the status class and a human message. It implements
+// `IError` through `msg()` and `code()`, so it propagates with `!` like any
+// other error and is recoverable with `err is HttpError`.
+pub struct HttpError implements IError {
+pub:
+	status  int
+	code    string
+	kind    string
+	message string
+}
+
+// msg returns the human message; it is the `IError` method.
+pub fn (e HttpError) msg() string {
+	return e.message
+}
+
+// code returns the HTTP status as the `IError` code, because the interface
+// requires it. The machine-readable code is the `code` field.
+pub fn (e HttpError) code() int {
+	return e.status
+}
+
+// FailOpts is the argument set of fail. Every field is named at the call site,
+// so a status, a code and a message cannot be swapped by position.
+@[params]
+pub struct FailOpts {
+pub:
+	status  int = 500
+	code    string
+	message string
+}
+
+// fail builds an error for a handler to return. `kind` is derived from the
+// status class: `client` below 500, `server` from 500. An omitted status is a
+// 500, so a forgotten value never renders a response with status 0.
+pub fn fail(opts FailOpts) HttpError {
+	return HttpError{
+		status:  opts.status
+		code:    opts.code
+		kind:    status_kind(opts.status)
+		message: opts.message
+	}
+}
+
+// status_kind names the status class an error belongs to.
+fn status_kind(status int) string {
+	return if status >= 500 { 'server' } else { 'client' }
+}
+
+// RenderOpts configures render: the request's `Accept` header and the run mode.
+@[params]
+struct RenderOpts {
+pub:
+	accept string
+	env    Env
+}
+
+// Problem is the `application/problem+json` body. `message` is omitted in prod.
+struct Problem {
+	status  int
+	code    string
+	kind    string
+	message string @[omitempty]
+}
+
+// render turns any handler error into a response. An `HttpError` keeps its
+// status; anything else becomes a 500 and is logged. The body follows the
+// `Accept` header: an HTML page for browsers, `application/problem+json` for
+// APIs, plain text otherwise. In prod the message is dropped.
+fn render(err IError, opts RenderOpts) Response {
+	mut e := HttpError{}
+	if err is HttpError {
+		e = err
+	} else {
+		eprintln('${err_prefix}unhandled: ${err.msg()}')
+		e = HttpError{
+			status:  500
+			code:    'internal'
+			kind:    status_kind(500)
+			message: err.msg()
+		}
+	}
+	message := if opts.env == .dev { e.message } else { '' }
+	if accepts_media(opts.accept, 'text/html') {
+		return render_html(e, message)
+	}
+	if accepts_media(opts.accept, 'application/json')
+		|| accepts_media(opts.accept, 'application/problem+json') {
+		return render_problem(e, message)
+	}
+	return render_text(e, message)
+}
+
+// accepts_media reports whether the `Accept` header lists the media type. It
+// ignores parameters, so a `q` value or a `charset` does not change the answer,
+// and it does not rank media ranges: the caller decides the precedence.
+fn accepts_media(accept string, media string) bool {
+	if accept == '' {
+		return false
+	}
+	for part in accept.split(',') {
+		range := part.all_before(';').trim_space()
+		if range == media {
+			return true
+		}
+	}
+	return false
+}
+
+// render_problem writes the API body: a JSON object, with the message only in
+// dev.
+fn render_problem(e HttpError, message string) Response {
+	return Response{
+		status:  e.status
+		body:    Text{
+			value: json2.encode[Problem](Problem{
+				status:  e.status
+				code:    e.code
+				kind:    e.kind
+				message: message
+			})
+		}
+		headers: [HeaderKV{
+			key:   'Content-Type'
+			value: content_type_problem
+		}]
+	}
+}
+
+// render_text writes the body for a client that asked for neither HTML nor
+// JSON. Nothing is escaped: a plain-text body needs no escaping.
+fn render_text(e HttpError, message string) Response {
+	value := if message == '' {
+		'${e.status} ${e.code}'
+	} else {
+		'${e.status} ${e.code}: ${message}'
+	}
+	return Response{
+		status:  e.status
+		body:    Text{
+			value: value
+		}
+		headers: [HeaderKV{
+			key:   'Content-Type'
+			value: content_type_text
+		}]
+	}
+}
+
+// render_html writes a minimal error page. The code and the message are escaped
+// because both can come from user input, and in prod the message is empty so
+// the page says only that the request failed.
+fn render_html(e HttpError, message string) Response {
+	mut sb := strings.new_builder(256)
+	sb.write_string('<!doctype html>\n<html><head><meta charset="utf-8"><title>')
+	sb.write_string('${e.status} ${html.escape(e.code)}')
+	sb.write_string('</title></head><body><h1>')
+	sb.write_string('${e.status} ${html.escape(e.code)}')
+	sb.write_string('</h1>')
+	if message != '' {
+		sb.write_string('<p>')
+		sb.write_string(html.escape(message))
+		sb.write_string('</p>')
+	}
+	sb.write_string('</body></html>\n')
+	return Response{
+		status:  e.status
+		body:    Text{
+			value: sb.str()
+		}
+		headers: [HeaderKV{
+			key:   'Content-Type'
+			value: content_type_html
+		}]
+	}
 }

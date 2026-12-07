@@ -1,0 +1,156 @@
+module vix
+
+// response_text returns the text of a response body. Test files are separate
+// binaries, so a helper cannot be shared with response_test.v.
+fn response_text(r Response) string {
+	return if r.body is Text { r.body.value } else { '' }
+}
+
+// content_type returns the `Content-Type` of a response, or `''` when it has
+// none.
+fn content_type(r Response) string {
+	for h in r.headers {
+		if h.key == 'Content-Type' {
+			return h.value
+		}
+	}
+	return ''
+}
+
+fn test_fail_fills_kind_from_status() {
+	e := fail(status: 404, code: 'not_found', message: 'user 7 does not exist')
+	assert e.status == 404
+	assert e.code == 'not_found'
+	assert e.kind == 'client'
+	assert e.message == 'user 7 does not exist'
+	assert fail(status: 503, code: 'unavailable', message: 'down').kind == 'server'
+}
+
+fn test_fail_defaults_status_to_500() {
+	e := fail(code: 'internal', message: 'boom')
+	assert e.status == 500, 'expected 500, got ${e.status}'
+	assert e.kind == 'server'
+}
+
+fn test_http_error_is_ierror() {
+	boom() or {
+		assert err.msg() == 'user 7 does not exist'
+		assert err.code() == 404
+		if err is HttpError {
+			assert err.status == 404
+			assert err.code == 'not_found'
+		} else {
+			assert false, 'expected HttpError, got ${typeof(err).name}'
+		}
+		return
+	}
+	assert false, 'boom() must fail'
+}
+
+// boom returns an HttpError through a `!` signature, which is the only way to
+// prove the struct satisfies IError without embedding Error.
+fn boom() !int {
+	return fail(status: 404, code: 'not_found', message: 'user 7 does not exist')
+}
+
+struct RenderCase {
+	input    string
+	expected string
+}
+
+const render_cases = [
+	RenderCase{
+		input:    'application/json'
+		expected: content_type_problem
+	},
+	RenderCase{
+		input:    'application/problem+json'
+		expected: content_type_problem
+	},
+	RenderCase{
+		input:    'text/html,application/xhtml+xml,*/*;q=0.8'
+		expected: content_type_html
+	},
+	RenderCase{
+		input:    'text/plain'
+		expected: content_type_text
+	},
+	RenderCase{
+		input:    '*/*'
+		expected: content_type_text
+	},
+	RenderCase{
+		input:    ''
+		expected: content_type_text
+	},
+	RenderCase{
+		input:    'application/json;q=0.9,text/html;q=0.1'
+		expected: content_type_html
+	},
+]
+
+@[assert_continues]
+fn test_render_negotiates_on_accept() {
+	for case in render_cases {
+		r := render(fail(status: 404, code: 'not_found', message: 'gone'),
+			accept: case.input
+			env:    .dev
+		)
+		assert content_type(r) == case.expected, '${case.input}: expected ${case.expected}, got ${content_type(r)}'
+		assert r.status == 404, '${case.input}: expected 404, got ${r.status}'
+	}
+}
+
+fn test_render_problem_body_in_dev() {
+	// dev and prod differ only in the message; the rest of the body is pinned.
+	r := render(fail(status: 404, code: 'not_found', message: 'user 7 does not exist'),
+		accept: 'application/json'
+		env:    .dev
+	)
+	assert response_text(r) == '{"status":404,"code":"not_found","kind":"client","message":"user 7 does not exist"}'
+}
+
+fn test_render_problem_body_in_prod_hides_message() {
+	r := render(fail(status: 404, code: 'not_found', message: 'user 7 does not exist'),
+		accept: 'application/json'
+		env:    .prod
+	)
+	assert response_text(r) == '{"status":404,"code":"not_found","kind":"client"}'
+}
+
+fn test_render_text_body() {
+	dev := render(fail(status: 404, code: 'not_found', message: 'gone'), accept: '*/*', env: .dev)
+	assert response_text(dev) == '404 not_found: gone'
+	prod := render(fail(status: 404, code: 'not_found', message: 'gone'), accept: '*/*', env: .prod)
+	assert response_text(prod) == '404 not_found'
+}
+
+fn test_render_html_escapes_message() {
+	r := render(fail(status: 400, code: 'bad_request', message: '<script>alert(1)</script>'),
+		accept: 'text/html'
+		env:    .dev
+	)
+	value := response_text(r)
+	assert value.contains('400 bad_request')
+	assert value.contains('&lt;script&gt;alert(1)&lt;/script&gt;')
+	assert !value.contains('<script>')
+}
+
+fn test_render_html_in_prod_hides_message() {
+	r := render(fail(status: 500, code: 'internal', message: 'secret detail'),
+		accept: 'text/html'
+		env:    .prod
+	)
+	value := response_text(r)
+	assert !value.contains('secret detail')
+	assert value.contains('500 internal')
+}
+
+fn test_render_unknown_error_becomes_500() {
+	r := render(error('boom'), accept: 'application/json', env: .dev)
+	assert r.status == 500
+	assert response_text(r) == '{"status":500,"code":"internal","kind":"server","message":"boom"}'
+	prod := render(error('boom'), accept: 'application/json', env: .prod)
+	assert prod.status == 500
+	assert !response_text(prod).contains('boom')
+}
