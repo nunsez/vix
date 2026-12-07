@@ -14,7 +14,7 @@ const key_post = 'posts.post'
 
 // type_tag mirrors the tag the generic state functions store: inside a generic
 // function `typeof[T].name` is module-qualified (`vix.StateUser`), while outside
-// one it is not (`StateUser`, E82).
+// one it is not (`StateUser`).
 fn type_tag[T]() string {
 	return typeof[T]().name
 }

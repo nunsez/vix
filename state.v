@@ -1,9 +1,9 @@
 module vix
 
-// state.v holds the request-scoped values (D8). A value is a `&T` tagged with
+// state.v holds the request-scoped values. A value is a `&T` tagged with
 // the runtime type name, so a wrong `get[T]` is an error instead of
 // reinterpreted memory: the type parameter is not linked to the string key at
-// compile time (E70).
+// compile time.
 
 // set stores `v` under `key` for the rest of the request. A key that already
 // holds a value is overwritten in place, so `get` never returns a stale entry.

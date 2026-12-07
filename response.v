@@ -4,7 +4,7 @@ import json2
 import strings
 
 // Response is what a handler returns: a status, a body and the response
-// headers. It is passed by value on purpose — a reference buys nothing (E44) —
+// headers. It is passed by value on purpose — a reference buys nothing —
 // and a chainable method returns a modified copy, so an intermediate value is
 // still usable.
 pub struct Response {
