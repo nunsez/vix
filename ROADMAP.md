@@ -6,13 +6,13 @@ Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFIC
 
 ## Progress
 
-**53 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
+**54 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
 update it in the same commit that completes the work — a box ticked without a green gate is a
 lie.
 
 | milestone | phases | tasks | what it unlocks |
 | --- | --- | --- | --- |
-| M1 Foundations | 0–1 | 14 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
+| M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
 | M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
 | M3 Serving | 4–6 | 17 | `App`, limits, test client, real HTTP over fasthttp |
 | M4 Product | 7–9 | 11 | middleware, examples, docs, benchmarks, release |
@@ -47,7 +47,7 @@ Global rules:
 | phase | milestone | goal | tasks | gate signal | main risk |
 | --- | --- | --- | --- | --- | --- |
 | 0 | M1 | scaffold, make the root a module | 4 | `v test .` + example builds | module layout |
-| 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 10 | `sizeof(Ctx) <= 256` | R2 reuse contract |
+| 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 11 | `sizeof(Ctx) <= 256` | R2 reuse contract |
 | 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
 | 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 13 ns | chain composed twice |
 | 4 | M3 | App, options, limits, Server interface | 6 | `v test .` | G1 shutdown semantics |
@@ -363,9 +363,28 @@ decided here and cannot be fixed later without breaking the API.
   `plug_test.v`; `benchmarks/ctx.v` measuring allocation per request, `reset()` cost
   and accessor cost.
 
+- [x] **1.11 `HeaderName` — named headers**
+
+  ```v
+  pub enum HeaderName { accept, authorization, cache_control, ... }
+  pub fn (h HeaderName) str() string
+  ```
+
+  - `Ctx.header(HeaderName)` and `Response.header(HeaderName, value)` for the known names;
+    `header_custom(string)` for the rest, and `raw_header` stays string-only (D67).
+  - `str()` is the canonical spelling, so the enum form fixes the casing a hand-written
+    string gets wrong (`.etag` → `ETag`).
+  - Every `Response` builder stays infallible: name and value validation belongs to the
+    adapter's serializer, the one place where a `\r\n` becomes response splitting (D67).
+  - `net.http.CommonHeader` is not reused — importing `net.http` costs 0.65 s per build
+    (E67).
+
+  **Done when:** a test pins the canonical spelling of every value, and `header(.x)` is
+  proven equal to `header_custom('X')`.
+
 **Public API:** `Ctx`, `Response`, `Body`, `Text`, `File`, `Stream`, `CookieOpts`, `SameSite`,
-`HttpError`, `Env`, `FailOpts`, `Handler`, `Plug`, `before`, `json`, `text`, `html`,
-`redirect`, `no_content`, `file`, `fail`.
+`HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Plug`, `before`, `json`, `text`,
+`html`, `redirect`, `no_content`, `file`, `fail`.
 
 **Gate**
 
