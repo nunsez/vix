@@ -78,6 +78,18 @@ in the root module.
   there with `nil is only allowed in unsafe code`. That is the one place the project needs
   `unsafe` today.
 
+## Closures
+
+- **A captured pointer is listed without `mut`.** `fn [log]` on `log &Log`, not
+  `fn [mut log]`. A `mut` capture stores the address of the variable that holds the pointer, so
+  a plug created inside another closure — a group closure, for instance — keeps a reference to
+  a frame that is gone by the time the handler runs (E94).
+- `mut` is for value state: `fn [mut limiter]` on `mut limiter Limiter` is owned by the closure
+  context and survives the function that created it.
+- A captured pointer still mutates its target: a `mut` method on a `&T` is callable from a value
+  capture. A field write (`counter.n++`) is not — give the type an `inc()` method instead.
+- Every closure lists its captures explicitly (`fn [users]`); V rejects the implicit form.
+
 ## Public API
 
 - Every `pub fn`, `pub struct`, `pub const` and `pub enum` needs a doc comment that starts
@@ -131,7 +143,21 @@ The hot path is measured, not guessed. Before touching it:
   allocates the interpolated string first; `sb.write_string2(a, ' ')` does not.
 - A performance claim needs a number. Run the benchmark, and if the number is new, record it
   in `SPECIFICATION.md` as an `E*` entry with the exact command and flags.
-- A regression over 20% in `benchmarks/` blocks a phase gate.
+- A regression over 20% blocks a phase gate.
+
+## Benchmarks
+
+A benchmark lives in one of two places, and which one is decided by what it needs to reach:
+
+- **Private internals** — a `*_bench_test.v` in the root module, gated by `VIX_BENCH`, so that
+  `v test .` compiles it and returns without measuring:
+  `env VIX_BENCH=1 v -prod -stats test router_bench_test.v`. A benchmark is never a reason to
+  make a symbol `pub`.
+- **Public API only** — a program under `benchmarks/` (`module main`), run with
+  `v -prod run benchmarks/<name>.v`, which is the command an `E*` entry cites.
+
+A benchmark measures its table twice and reports the second pass: the first pass pays for the
+CPU frequency ramp, which is worth 2x on a row that costs nanoseconds (E93).
 
 ## Tests
 

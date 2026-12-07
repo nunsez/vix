@@ -58,13 +58,14 @@ do not restate the commands or their caveats here.
 | --- | --- |
 | docs only (`.md`) | `v check-md .` |
 | `ctx.v`, `response.v`, `plug.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
-| `tree.v`, `router.v`, `route.v` | `v test .`, plus `v -prod run benchmarks/router.v` |
+| `tree.v`, `router.v`, `route.v` | `v test .`, plus `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` |
 | `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/plugs.v` |
 | `adapter/fast/` | `v test .`, socket tests, plus `benchmarks/e2e.v` and a short `benchmarks/soak.v` |
 | `middleware/` | `v test .` |
 | anything touching the hot path | a benchmark run, with the number recorded as `E*` |
 
-A regression over 20% in `benchmarks/` blocks the change.
+A regression over 20% in a benchmark blocks the change. Where a benchmark lives is decided by
+what it must reach — see *Benchmarks* in `CONTRIBUTING.md`; never widen the API for one.
 
 ## V idioms and verified pitfalls
 
