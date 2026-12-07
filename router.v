@@ -3,12 +3,15 @@ module vix
 // Path is the route pattern attached to a member of a route-name enum:
 //
 //	enum Route {
-//		@[Path('/users/{id}')]
+//		@[vix.Path('/users/{id}')]
 //		user
 //	}
 //
-// The pattern is relative to the mount point, so the same enum can be mounted
-// under different prefixes.
+// The name must be qualified with the module, even when `vix` is imported
+// selectively: an attribute declared in another module is resolved only as
+// `vix.Path`, and the bare `@[Path(...)]` form is left untyped. The pattern is
+// relative to the mount point, so the same enum can be mounted under different
+// prefixes.
 @[attribute]
 pub struct Path {
 	value string
@@ -150,6 +153,20 @@ fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts
 	}
 }
 
+// has_untyped_path reports whether an enum member carries a `@[Path]` attribute
+// that V left unresolved. An attribute declared in another module only resolves
+// when it is written `@[vix.Path(...)]`; the bare form lands in the untyped list
+// and V only warns about it, so registration would otherwise fail with
+// "has no @[Path] attribute" and no hint.
+fn has_untyped_path(attrs []string) bool {
+	for a in attrs {
+		if a == 'Path' || a.starts_with('Path:') {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolvedTarget is a registration target reduced to the two strings the router
 // needs: the pattern and the name, empty for an anonymous route.
 struct ResolvedTarget {
@@ -169,6 +186,7 @@ fn resolve_target[T](target T) !ResolvedTarget {
 		mut path := ''
 		mut member := ''
 		mut found := false
+		mut unqualified := false
 		$for e in T.values {
 			if e.value == int(target) {
 				found = true
@@ -178,10 +196,16 @@ fn resolve_target[T](target T) !ResolvedTarget {
 						path = a.value
 					}
 				}
+				if has_untyped_path(e.attrs) {
+					unqualified = true
+				}
 			}
 		}
 		if !found {
 			return error('unknown route name `${target}`')
+		}
+		if path == '' && unqualified {
+			return error("enum member `${typeof[T]().name}.${member}` has an unresolved @[Path] attribute; an attribute from another module must be qualified: `@[vix.Path('/users')]`")
 		}
 		if path == '' {
 			return error('enum member `${typeof[T]().name}.${member}` has no @[Path] attribute')

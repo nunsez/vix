@@ -270,3 +270,12 @@ fn test_router_handle_takes_an_enum_target() {
 	assert r.routes[0].name == 'vix.GroupRoute.users', r.routes[0].name
 	assert r.trie.match(.get, '/users'.bytes()).kind == .hit
 }
+
+fn test_an_unqualified_path_attribute_is_reported() {
+	// V leaves an attribute from another module untyped; the router recognises
+	// the shape and names the fix instead of saying the attribute is missing.
+	assert has_untyped_path(["Path: '/users'"])
+	assert has_untyped_path(['Path'])
+	assert !has_untyped_path([])
+	assert !has_untyped_path(["Other: '/users'"])
+}
