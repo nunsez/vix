@@ -62,11 +62,13 @@ fn single_header(name HeaderName, value string) []HeaderKV {
 	}]
 }
 
-// json returns a JSON response encoded with `json2`. The builder never fails: a
-// value the encoder cannot represent is written as `null`.
-pub fn json[T](status int, v T) Response {
+// json returns a 200 JSON response encoded with `json2`. The builder never
+// fails: a value the encoder cannot represent is written as `null`. Every builder
+// starts at 200, so another status is `.status(code)`:
+//
+//	vix.json(user).status(201)
+pub fn json[T](v T) Response {
 	return Response{
-		status:  status
 		body:    Text{
 			value: json2.encode[T](v)
 		}
@@ -209,10 +211,10 @@ fn cookie_header(name string, value string, opts CookieOpts) string {
 	return sb.str()
 }
 
-// json returns a JSON response; it is the method form of the builder, for
-// handlers that read better as `ctx.json(200, v)`.
-pub fn (_ &Ctx) json[T](status int, v T) Response {
-	return json[T](status, v)
+// json returns a 200 JSON response; it is the method form of the builder, for
+// handlers that read better as `ctx.json(v).status(201)`.
+pub fn (_ &Ctx) json[T](v T) Response {
+	return json[T](v)
 }
 
 // text returns a plain-text response; it is the method form of the builder.

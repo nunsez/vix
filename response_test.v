@@ -42,16 +42,16 @@ fn test_html_builder() {
 }
 
 fn test_json_builder_uses_json2() {
-	r := json(201, {
+	r := json({
 		'ok': true
-	})
+	}).status(201)
 	assert r.status == 201
 	assert body_text(r) == '{"ok":true}'
 	assert r.headers[0].value == 'application/json; charset=utf-8'
 }
 
 fn test_json_builder_encodes_structs() {
-	r := json(200, HeaderKV{
+	r := json(HeaderKV{
 		key:   'a'
 		value: 'b'
 	})
@@ -120,7 +120,7 @@ fn test_header_chain_does_not_share_storage() {
 }
 
 fn test_status_is_chainable() {
-	r := json(200, 1).status(500)
+	r := json(1).status(500)
 	assert r.status == 500
 	assert body_text(r) == '1'
 }
@@ -179,12 +179,12 @@ fn test_ctx_sugar_matches_builders() {
 	assert c.html('<b>') == html('<b>')
 	assert c.redirect('/x') == redirect('/x')
 	// Response holds a slice, so two responses are compared field by field.
-	got := c.json(201, {
+	got := c.json({
 		'a': 1
-	})
-	want := json(201, {
+	}).status(201)
+	want := json({
 		'a': 1
-	})
+	}).status(201)
 	assert got.status == want.status
 	assert body_text(got) == body_text(want)
 	assert got.headers == want.headers
