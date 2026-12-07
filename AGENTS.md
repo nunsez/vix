@@ -47,25 +47,10 @@ Sources live at the repository root (`module vix`); subdirectories are submodule
 (`adapter/fast/` → `module fast`, imported as `vix.adapter.fast`). A `vix/` subdirectory would
 make the import `vix.vix` — never create one.
 
-- `v test .` is recursive and covers every submodule. `v test ./...` is not valid V.
-- `v build .` fails on a library root (`project must include a main module`). Build an example:
-  `v -o bin/hello build examples/hello`.
-
 ## Gate
 
-Run from the repository root, in this order:
-
-```bash
-v fmt -w .            # only touched files is fine
-v fmt -verify .
-v vet -W .            # -W makes warnings fatal
-v test .
-v check-md .
-v -o bin/hello build examples/hello
-```
-
-`-prod` notes: `v -prod test .` is valid (asserts in `_test.v` are kept), but `-prod` strips
-`assert` in normal code — never write a library invariant as `assert`.
+The gate is `v make.vsh check` plus the example build, both described in `CONTRIBUTING.md`;
+do not restate the commands or their caveats here.
 
 ## Required checks by scope
 

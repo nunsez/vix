@@ -26,11 +26,17 @@ v make.vsh check
 `make.vsh` runs `check-md`, `fmt -verify`, `vet -W` and `test` in that order. The flows are
 listed by `v make.vsh help`.
 
+A test that needs a compilation mode declares it on the file, as V's own suite does: a
+`// vtest vflags: -prealloc` line makes the runner add the flag for that file only. The gate
+does not run the suite in other modes. A test that measures allocations asks the heap whether
+it is accounted at all: `-gc none` and `-prealloc` report 0 bytes (E85), so the measurement
+would be a false pass and the test skips instead.
+
 `v test .` is recursive and already covers `adapter/`, `middleware/`, `examples/` and
 `benchmarks/`. Do not write `v test ./...` — V does not accept it.
 
 `v build .` fails on a library root by design (`project must include a main module`); build
-an example instead.
+an example instead: `v -o bin/hello build examples/hello`.
 
 ## Module layout
 
