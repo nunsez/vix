@@ -1,0 +1,176 @@
+module vix
+
+// Path is the route pattern attached to a member of a route-name enum:
+//
+//	enum Route {
+//		@[Path('/users/{id}')]
+//		user
+//	}
+//
+// The pattern is relative to the mount point, so the same enum can be mounted
+// under different prefixes.
+@[attribute]
+pub struct Path {
+	value string
+}
+
+// Opts configures one registration. Both fields are optional, and the named
+// arguments of a `@[params]` struct are checked by the compiler:
+//
+//	r.get('/health', h)
+//	r.get('/users', h, name: 'users', plugs: [auth])
+@[params]
+pub struct Opts {
+pub:
+	name  string
+	plugs []Plug
+}
+
+// RouteEntry is one registered route: the pattern, the composed handler and the
+// name it can be looked up by, empty for an anonymous route. The handler
+// already includes the route plugs, which are composed at registration.
+struct RouteEntry {
+	path    string
+	name    string
+	handler Handler = unsafe { nil }
+}
+
+// Router holds the route trie, the registered routes and the name index. It must
+// be created with `new_router`; registration is a startup step and returns an
+// error for every malformed or duplicate route instead of panicking.
+pub struct Router {
+mut:
+	trie   Trie
+	routes []RouteEntry
+	names  map[string]int
+}
+
+// new_router returns an empty router.
+pub fn new_router() Router {
+	return Router{
+		trie:  new_trie()
+		names: map[string]int{}
+	}
+}
+
+// handle registers `h` for `method` and a literal `path`. The method name is
+// case-insensitive and must be one of the seven the router supports; anything
+// else is an error.
+pub fn (mut r Router) handle(method string, path string, h Handler, opts Opts) !void {
+	return r.register(method_from(method)!, path, h, opts)
+}
+
+// get registers a GET route. The target is either a path or a member of a
+// route-name enum carrying a `@[Path]` attribute.
+pub fn (mut r Router) get[T](target T, h Handler, opts Opts) !void {
+	return r.register(.get, target, h, opts)
+}
+
+// post registers a POST route. The target is either a path or a member of a
+// route-name enum carrying a `@[Path]` attribute.
+pub fn (mut r Router) post[T](target T, h Handler, opts Opts) !void {
+	return r.register(.post, target, h, opts)
+}
+
+// put registers a PUT route. The target is either a path or a member of a
+// route-name enum carrying a `@[Path]` attribute.
+pub fn (mut r Router) put[T](target T, h Handler, opts Opts) !void {
+	return r.register(.put, target, h, opts)
+}
+
+// patch registers a PATCH route. The target is either a path or a member of a
+// route-name enum carrying a `@[Path]` attribute.
+pub fn (mut r Router) patch[T](target T, h Handler, opts Opts) !void {
+	return r.register(.patch, target, h, opts)
+}
+
+// delete registers a DELETE route. The target is either a path or a member of a
+// route-name enum carrying a `@[Path]` attribute.
+pub fn (mut r Router) delete[T](target T, h Handler, opts Opts) !void {
+	return r.register(.delete, target, h, opts)
+}
+
+// head registers a HEAD route. The target is either a path or a member of a
+// route-name enum carrying a `@[Path]` attribute.
+pub fn (mut r Router) head[T](target T, h Handler, opts Opts) !void {
+	return r.register(.head, target, h, opts)
+}
+
+// options registers an OPTIONS route. The target is either a path or a member
+// of a route-name enum carrying a `@[Path]` attribute.
+pub fn (mut r Router) options[T](target T, h Handler, opts Opts) !void {
+	return r.register(.options, target, h, opts)
+}
+
+// register is the single registration path behind every verb. It resolves the
+// target, rejects a duplicate name before touching the trie — so a failed
+// registration leaves the router unchanged — and stores the handler with the
+// route plugs already composed around it.
+fn (mut r Router) register[T](method Method, target T, h Handler, opts Opts) !void {
+	resolved := resolve_target[T](target)!
+	mut name := opts.name
+	if resolved.name != '' {
+		if name != '' {
+			return error('route `${resolved.path}` is named by its enum member `${resolved.name}` and cannot also take the name `${name}`')
+		}
+		name = resolved.name
+	}
+	if name != '' {
+		existing := r.names[name] or { -1 }
+		if existing >= 0 {
+			return error('route name `${name}` is already registered by `${r.routes[existing].path}`')
+		}
+	}
+	r.trie.insert(method, resolved.path, r.routes.len)!
+	r.routes << RouteEntry{
+		path:    resolved.path
+		name:    name
+		handler: compose(opts.plugs, h)
+	}
+	if name != '' {
+		r.names[name] = r.routes.len - 1
+	}
+}
+
+// ResolvedTarget is a registration target reduced to the two strings the router
+// needs: the pattern and the name, empty for an anonymous route.
+struct ResolvedTarget {
+	path string
+	name string
+}
+
+// resolve_target accepts a path string or an enum member. A string carries no
+// name; an enum member carries its `@[Path]` pattern and the name
+// `Type.member`, which keeps two modules that both declare `user` apart.
+fn resolve_target[T](target T) !ResolvedTarget {
+	$if T is string {
+		return ResolvedTarget{
+			path: target
+		}
+	} $else {
+		mut path := ''
+		mut member := ''
+		mut found := false
+		$for e in T.values {
+			if e.value == int(target) {
+				found = true
+				member = e.name
+				$for a in e.attributes {
+					$if a is Path {
+						path = a.value
+					}
+				}
+			}
+		}
+		if !found {
+			return error('unknown route name `${target}`')
+		}
+		if path == '' {
+			return error('enum member `${typeof[T]().name}.${member}` has no @[Path] attribute')
+		}
+		return ResolvedTarget{
+			path: path
+			name: '${typeof[T]().name}.${member}'
+		}
+	}
+}

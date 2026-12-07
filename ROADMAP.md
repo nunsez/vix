@@ -443,7 +443,7 @@ route table is an API break.
   **Done when:** the table test covers priority, backtracking, 405 + `Allow`, `%2F` inside a
   segment, empty wildcard, double slashes, and a 1-segment vs 4-segment path.
 
-- [ ] **2.3 `router.v` — registration API**
+- [x] **2.3 `router.v` — registration API**
 
   ```v
   fn (mut r Router) get[T](target T, h Handler, opts Opts) !void
