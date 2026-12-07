@@ -1,0 +1,108 @@
+module vix
+
+import net.urllib
+import os
+import time
+
+// Micro-benchmark for the accessors on the request path. It is gated behind
+// VIX_BENCH so that `v test .` stays fast:
+//
+//	env VIX_BENCH=1 v -prod test query_bench_test.v
+const bench_query = 'a=1&b=two%20words&c=3&d=%2Fpath&e=hello'
+
+const bench_headers = 'Host: example.com\r\nAccept: text/html\r\nCookie: a=1; b=2\r\nX-Token: t\r\n'
+
+fn bench_fixture() Ctx {
+	raw := &RawRequest{
+		method:  'GET'.bytes()
+		path:    '/a/b/c'.bytes()
+		query:   bench_query.bytes()
+		headers: bench_headers.bytes()
+		body:    'hello world'.bytes()
+	}
+	return Ctx{
+		raw: raw
+	}
+}
+
+fn bench_iters() int {
+	return 1_000_000
+}
+
+fn report(name string, total_ns i64, n int) {
+	println('${name}: ${f64(total_ns) / f64(n):.1f} ns/op')
+}
+
+// bench_run returns a checksum so that the measured loop is not optimized away.
+fn bench_run(name string, f fn (mut Ctx) int) int {
+	n := bench_iters()
+	mut c := bench_fixture()
+	mut sink := 0
+	sw := time.new_stopwatch()
+	for _ in 0 .. n {
+		sink += f(mut c)
+	}
+	report(name, sw.elapsed().nanoseconds(), n)
+	return sink
+}
+
+// bench_materialize is the rejected design: split the whole query into
+// []ParamKV on every request.
+fn bench_materialize(raw []u8) []ParamKV {
+	mut out := []ParamKV{cap: 8}
+	mut i := 0
+	for i < raw.len {
+		start := i
+		mut eq := -1
+		for i < raw.len && raw[i] != `&` {
+			if raw[i] == `=` && eq < 0 {
+				eq = i
+			}
+			i++
+		}
+		key_end := if eq < 0 { i } else { eq }
+		if key_end > start {
+			out << ParamKV{
+				key:   raw[start..key_end].bytestr()
+				value: if eq < 0 { '' } else { raw[eq + 1..i].bytestr() }
+			}
+		}
+		if i < raw.len {
+			i++
+		}
+	}
+	return out
+}
+
+fn test_query_bench() {
+	if os.getenv('VIX_BENCH') == '' {
+		return
+	}
+	mut checksum := 0
+	checksum += bench_run('query hit (3rd of 5 pairs)', fn (mut c Ctx) int {
+		return c.query('c').len
+	})
+	checksum += bench_run('query miss (5 pairs)', fn (mut c Ctx) int {
+		return c.query('zz').len
+	})
+	checksum += bench_run('query_string', fn (mut c Ctx) int {
+		return c.query_string().len
+	})
+	checksum += bench_run('header hit (materialized)', fn (mut c Ctx) int {
+		return c.header('x-token').len
+	})
+	checksum += bench_run('path cached', fn (mut c Ctx) int {
+		return c.path().len
+	})
+	checksum += bench_run('body_str cached', fn (mut c Ctx) int {
+		return c.body_str().len
+	})
+	checksum += bench_run('REJECTED materialize []ParamKV', fn (mut c Ctx) int {
+		return bench_materialize(c.raw.query).len
+	})
+	checksum += bench_run('REJECTED urllib.parse_query', fn (mut c Ctx) int {
+		v := urllib.parse_query(c.raw.query.bytestr()) or { return 0 }
+		return v.len
+	})
+	println('checksum: ${checksum}')
+}
