@@ -48,11 +48,15 @@ fn (mut a App) dispatch(raw &RawRequest) Response {
 			RenderOpts{})
 	}
 	c.method = method
+	c.params.clear()
 	result := a.router.trie.match(method, raw.path)
 	match result.kind {
 		.hit {
 			entry := a.router.routes[result.handler]
 			c.route = entry.path
+			if entry.has_params {
+				extract_params(entry.segments, raw.path, mut c.params)
+			}
 			return entry.handler(mut c) or { render(err, RenderOpts{}) }
 		}
 		.method_not_allowed {

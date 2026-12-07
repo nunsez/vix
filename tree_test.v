@@ -321,6 +321,61 @@ fn test_method_slots_cover_the_enum() {
 	}
 }
 
+fn test_extract_params_copies_the_values() {
+	segments := parse_pattern('/users/{id}/posts/{post}')!
+	mut params := []ParamKV{}
+	extract_params(segments, '/users/42/posts/7'.bytes(), mut params)
+	assert params.len == 2, 'expected 2 params, got ${params.len}'
+	assert params[0].key == 'id' && params[0].value == '42', params.str()
+	assert params[1].key == 'post' && params[1].value == '7', params.str()
+}
+
+fn test_extract_params_skips_a_static_tail() {
+	segments := parse_pattern('/users/{id}/edit')!
+	mut params := []ParamKV{}
+	extract_params(segments, '/users/42/edit'.bytes(), mut params)
+	assert params.len == 1, 'expected 1 param, got ${params.str()}'
+	assert params[0].key == 'id' && params[0].value == '42', params.str()
+}
+
+fn test_extract_params_copies_a_wildcard() {
+	segments := parse_pattern('/files/{*path}')!
+	mut params := []ParamKV{}
+	extract_params(segments, '/files/a/b/c'.bytes(), mut params)
+	assert params.len == 1, 'expected 1 param, got ${params.len}'
+	assert params[0].key == 'path' && params[0].value == 'a/b/c', params.str()
+	// A wildcard may match an empty value at the end of the path.
+	params.clear()
+	extract_params(segments, '/files/'.bytes(), mut params)
+	assert params.len == 1 && params[0].value == '', params.str()
+}
+
+fn test_extract_params_keeps_the_value_encoded() {
+	segments := parse_pattern('/users/{id}')!
+	mut params := []ParamKV{}
+	extract_params(segments, '/users/a%2Fb'.bytes(), mut params)
+	assert params[0].value == 'a%2Fb', 'the value must stay encoded until it is read'
+}
+
+fn test_extract_params_reuses_the_caller_slice() {
+	segments := parse_pattern('/users/{id}/posts/{post}')!
+	mut params := []ParamKV{cap: 8}
+	extract_params(segments, '/users/42/posts/7'.bytes(), mut params)
+	backing := params.data
+	for _ in 0 .. 1_000 {
+		params.clear()
+		extract_params(segments, '/users/42/posts/7'.bytes(), mut params)
+	}
+	assert params.len == 2
+	assert params.data == backing, 'extraction must not grow the caller slice'
+}
+
+fn test_has_params_sees_a_param_and_a_wildcard() {
+	assert !has_params(parse_pattern('/users/me')!)
+	assert has_params(parse_pattern('/users/{id}')!)
+	assert has_params(parse_pattern('/files/{*path}')!)
+}
+
 fn test_matching_an_empty_trie() {
 	t := new_trie()
 	got := t.match(.get, '/'.bytes())

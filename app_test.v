@@ -114,6 +114,23 @@ fn test_an_unsupported_method_is_rejected_without_a_handler() {
 	assert db.hits == 0, 'the handler must not run for an unsupported method'
 }
 
+fn test_a_path_parameter_reaches_the_handler() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/users/{id}', fn (mut c Ctx) !Response {
+			return text(c.param('id'))
+		})!
+	})!
+	resp := app.dispatch(raw_request('GET', '/users/42'))
+	assert app_body_text(resp) == '42', app_body_text(resp)
+	// The value is copied raw and decoded on access, so an encoded slash is a
+	// parameter value, not a separator.
+	decoded := app.dispatch(raw_request('GET', '/users/a%2Fb'))
+	assert app_body_text(decoded) == 'a/b', app_body_text(decoded)
+}
+
 fn test_a_handler_error_is_rendered() {
 	app := new(&TestApp{
 		db: &TestDB{}

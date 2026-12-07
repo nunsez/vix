@@ -696,6 +696,12 @@ test client (phase 5) needs an `App` to drive.
   - `ctx.app[T]()` returns that pointer (phase 1).
   - `App` holds the router and the anchor. `Options` (4.2), the server instance (4.3), the
     error handler and the status hooks (4.6) join it with their own tasks.
+  - Path values are not the matcher's job. `RouteEntry` keeps the parsed pattern and the
+    dispatcher calls `extract_params` on a hit, so a static route pays nothing for values it
+    cannot have and the matcher keeps its E93 numbers (E98). The price of the copy is measured
+    in `extract_bench_test.v`, a separate binary: adding rows to `router_bench_test.v` shifts
+    its existing ones by ~10 ns.
+  - `HeaderName` gains `allow`, which the 405 response needs (D10).
 
   **Done when:** `vix.new(&App{db: db})`, one route, and a request reaches it in process (the
   fake adapter that does the same through `App.run()` arrives with 4.3).

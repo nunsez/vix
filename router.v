@@ -31,11 +31,16 @@ pub:
 
 // RouteEntry is one registered route: the pattern, the composed handler and the
 // name it can be looked up by, empty for an anonymous route. The handler
-// already includes the route plugs, which are composed at registration.
+// already includes the route plugs, which are composed at registration. The
+// pattern is kept parsed as well, so the dispatcher extracts the path values of
+// a hit without the matcher carrying a parameter slice through its recursion;
+// `has_params` lets a static route skip that step entirely.
 struct RouteEntry {
-	path    string
-	name    string
-	handler Handler = unsafe { nil }
+	path       string
+	name       string
+	handler    Handler = unsafe { nil }
+	segments   []Segment
+	has_params bool
 }
 
 // Router holds the route trie, the registered routes and the name index. It must
@@ -141,12 +146,15 @@ fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts
 			return error('route name `${name}` is already registered by `${r.routes[existing].path}`')
 		}
 	}
+	segments := parse_pattern(path)!
 	composed := r.compose_route(chain, opts.plugs, h)!
 	r.trie.insert(method, path, r.routes.len)!
 	r.routes << RouteEntry{
-		path:    path
-		name:    name
-		handler: composed
+		path:       path
+		name:       name
+		handler:    composed
+		segments:   segments
+		has_params: has_params(segments)
 	}
 	if name != '' {
 		r.names[name] = r.routes.len - 1

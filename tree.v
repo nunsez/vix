@@ -220,6 +220,53 @@ fn (t &Trie) record_allowed(idx int, mut allowed []string) {
 	}
 }
 
+// extract_params copies the values of `path` into `params`, using the segments
+// of a pattern that already matched it. Matching is not repeated: the caller has
+// a hit, so every static segment equals the path's segment at the same position,
+// a param takes one segment and a wildcard takes the rest. The values are the
+// raw, still encoded segments, under the name the pattern gave them; a slice the
+// caller owns is reused across requests instead of allocating one per match.
+fn extract_params(segments []Segment, path []u8, mut params []ParamKV) {
+	mut pos := 1
+	for segment in segments {
+		if pos > path.len {
+			return
+		}
+		mut end := pos
+		for end < path.len && path[end] != `/` {
+			end++
+		}
+		match segment.kind {
+			.static {}
+			.param {
+				params << ParamKV{
+					key:   segment.name
+					value: path[pos..end].bytestr()
+				}
+			}
+			.wildcard {
+				params << ParamKV{
+					key:   segment.name
+					value: path[pos..].bytestr()
+				}
+				return
+			}
+		}
+		pos = end + 1
+	}
+}
+
+// has_params reports whether a pattern has a param or a wildcard, so a static
+// route pays nothing for the values it cannot have.
+fn has_params(segments []Segment) bool {
+	for segment in segments {
+		if segment.kind != .static {
+			return true
+		}
+	}
+	return false
+}
+
 // insert registers `handler` for `method` and `path`. It returns an error, not
 // a panic, for every malformed pattern and every duplicate: registration is a
 // startup step, and a bad route must stop the program with a message that names
