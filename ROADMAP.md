@@ -107,7 +107,7 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
 - [ ] **0.4 CI**
 
   `.github/workflows/ci.yml`, matrix `ubuntu-latest` + `macos-latest`, V pinned to 0.5.3.
-  Steps: `v fmt -verify .`, `v vet -W .`, `v test .`, `v check-md *.md`,
+  Steps: `v fmt -verify .`, `v vet -W .`, `v test .`, `v check-md .`,
   `v -o bin/hello build examples/hello`.
   No `-prod` yet — it doubles CI time and phases 1–5 do not need it.
 
@@ -120,7 +120,7 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
 **Gate**
 
 ```
-v fmt -verify . && v vet -W . && v test . && v check-md *.md && v -o bin/hello build examples/hello
+v fmt -verify . && v vet -W . && v test . && v check-md . && v -o bin/hello build examples/hello
 ```
 
 **Size:** ~50 lines of code, mostly configuration.
@@ -908,7 +908,7 @@ CI. This phase produces the artifacts an outside user actually sees.
 **Gate**
 
 ```
-v fmt -verify . && v vet -W . && v test . && v check-md *.md && \
+v fmt -verify . && v vet -W . && v test . && v check-md . && \
 for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
 ```
 

@@ -60,7 +60,7 @@ v fmt -w .            # only touched files is fine
 v fmt -verify .
 v vet -W .            # -W makes warnings fatal
 v test .
-v check-md *.md
+v check-md .
 v -o bin/hello build examples/hello
 ```
 
@@ -71,7 +71,7 @@ v -o bin/hello build examples/hello
 
 | Change | Check |
 | --- | --- |
-| docs only (`.md`) | `v check-md *.md` |
+| docs only (`.md`) | `v check-md .` |
 | `ctx.v`, `response.v`, `plug.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
 | `tree.v`, `router.v`, `route.v` | `v test .`, plus `v -prod run benchmarks/router.v` |
 | `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/plugs.v` |

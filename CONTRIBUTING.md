@@ -20,13 +20,11 @@ non-obvious choice has a decision id (`D*`) and every measured fact has a fact i
 Run the gate from the repository root:
 
 ```bash
-v fmt -w .          # formatting is mandatory
-v fmt -verify .     # what CI runs
-v vet -W .          # warnings are errors
-v test .            # recursive: covers the root module and every submodule
-v check-md *.md     # code blocks and line lengths in markdown
-v -o bin/hello build examples/hello
+v make.vsh check
 ```
+
+`make.vsh` runs `check-md`, `fmt -verify`, `vet -W` and `test` in that order. The flows are
+listed by `v make.vsh help`.
 
 `v test .` is recursive and already covers `adapter/`, `middleware/`, `examples/` and
 `benchmarks/`. Do not write `v test ./...` — V does not accept it.
@@ -143,10 +141,7 @@ Never edit such a file by hand — change the generator.
 
 ## Checklist
 
-- [ ] `v fmt -verify .` passes
-- [ ] `v vet -W .` passes
-- [ ] `v test .` passes
-- [ ] `v check-md *.md` passes
+- [ ] `v make.vsh check` passes
 - [ ] every example builds with `v -o bin/<name> build examples/<name>`
 - [ ] new public symbols have doc comments and are listed in `ROADMAP.md`
 - [ ] a behaviour change has a decision in `SPECIFICATION.md`
