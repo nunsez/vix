@@ -338,7 +338,7 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** tests cover `fail(404, ...)` rendering as JSON/HTML/text, an arbitrary error
   becoming 500, and prod mode hiding the message.
 
-- [ ] **1.9 `plug.v` — `Handler`, `Plug`, `before`, `compose`**
+- [x] **1.9 `plug.v` — `Handler`, `Plug`, `before`, `compose`**
 
   ```v
   pub type Handler = fn (mut c Ctx) !Response
@@ -358,7 +358,7 @@ decided here and cannot be fixed later without breaking the API.
   can short-circuit without calling `next`, and a plug sees the handler error while a `before`
   hook does not.
 
-- [ ] **1.10 Tests and benchmarks**
+- [x] **1.10 Tests and benchmarks**
   `ctx_test.v`, `state_test.v`, `response_test.v`, `error_test.v`,
   `plug_test.v`; `benchmarks/ctx.v` measuring allocation per request, `reset()` cost
   and accessor cost.
@@ -383,8 +383,8 @@ decided here and cannot be fixed later without breaking the API.
   proven equal to `header_custom('X')`.
 
 **Public API:** `Ctx`, `Response`, `Body`, `Text`, `File`, `Stream`, `CookieOpts`, `SameSite`,
-`HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Plug`, `before`, `json`, `text`,
-`html`, `redirect`, `no_content`, `file`, `fail`.
+`HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Plug`, `before`, `compose`, `json`,
+`text`, `html`, `redirect`, `no_content`, `file`, `fail`.
 
 **Gate**
 
