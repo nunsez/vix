@@ -14,8 +14,8 @@ lie. `[x]` is done, `[~]` is deferred with no date, `[ ]` is open.
 | --- | --- | --- | --- |
 | M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
 | M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
-| M3 Serving | 4–6 | 17 | `App`, limits, test client, real HTTP over fasthttp |
-| M4 Product | 7–9 | 11 | middleware, examples, docs, benchmarks, release |
+| M3 Serving | 4–5 | 17 | `App`, limits, test client, real HTTP over fasthttp |
+| M4 Product | 6–8 | 11 | middleware, examples, docs, benchmarks, release |
 
 ## How to read this file
 
@@ -50,15 +50,14 @@ Global rules:
 | 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 11 | `sizeof(Ctx) <= 256` | R2 reuse contract |
 | 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
 | 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 9 ns | chain composed twice |
-| 4 | M3 | App, options, limits, Server interface | 6 | `v test .` | G1 shutdown semantics |
-| 5 | M3 | in-process test client | 3 | 10k requests, no leak | R2 |
-| 6 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
-| 7 | M4 | middleware (static, logger, cors, ...) | 4 | `v test .` | scope (R4) |
-| 8 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
-| 9 | M4 | release 0.1.0 | 3 | API review, tag | — |
+| 4 | M3 | App, options, Server, test client, limits | 9 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
+| 5 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
+| 6 | M4 | middleware (static, logger, cors, ...) | 4 | `v test .` | scope (R4) |
+| 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
+| 8 | M4 | release 0.1.0 | 3 | API review, tag | — |
 
 Total: roughly 4.4k lines of code and 3.6k lines of tests. No phase rewrites another: each
-one only adds files, except phase 3 (group API) and phase 6 (adapter registration).
+one only adds files, except phase 3 (group API) and phase 5 (adapter registration).
 
 ## Milestone M1 — Foundations (phases 0–1)
 
@@ -89,7 +88,7 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
 
 - [x] **0.2 `v.mod`**
 
-  `name: 'vix'`, `version: '0.0.0'` (the release bump is task 9.3), `license: 'Apache-2.0'`,
+  `name: 'vix'`, `version: '0.0.0'` (the release bump is task 8.3), `license: 'Apache-2.0'`,
   `description` filled in. Keep `dependencies: []` — the core has none. No `min_v_version`:
   V 0.5.3 has no such manifest field (`vlib/v/vmod/parser.v`), it would land in `unknown` and
   never be checked.
@@ -100,7 +99,7 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
 - [x] **0.3 Repo furniture**
 
   `README.md` (pitch, links to `SPECIFICATION.md`, `ROADMAP.md`, `CONTRIBUTING.md`), and a
-  `CHANGELOG.md` placeholder (header only; entries are written at release time, task 9.2).
+  `CHANGELOG.md` placeholder (header only; entries are written at release time, task 8.2).
   `LICENSE`, `CONTRIBUTING.md` and `AGENTS.md` already exist; they document the exact gate
   below, keep all three in sync.
 
@@ -288,7 +287,7 @@ decided here and cannot be fixed later without breaking the API.
   - 88 bytes with a slice field; a map field would cost 33 ns per response (E44). `Body` as a
     sumtype is 32 B (E83) — the original 64 B target was arithmetically impossible.
   - `Text{value string}`, `File{path string}`, `Stream` — no variant carries a content type
-    (D63). The `Stream` variant carries no producer yet; the adapter designs it in phase 6.
+    (D63). The `Stream` variant carries no producer yet; the adapter designs it in phase 5.
   - Builders: `vix.json(x)`, `vix.text(s)`, `vix.html(s)`, `vix.redirect(url)`,
     `vix.no_content()`, `vix.file(path)` — every one returns 200 and `.status(code)` changes
     it. `vix.stream(...)` lands with the adapter, where it gets a consumer.
@@ -659,17 +658,21 @@ v -prod run benchmarks/plugs.v    # 3 plugs ≈ 9 ns (E95)
 
 ---
 
-## Milestone M3 — Serving (phases 4–6)
+## Milestone M3 — Serving (phases 4–5)
 
-### Phase 4 — App, options, limits, server interface
+### Phase 4 — App, options, server interface, test client
 
 **Why now.** Everything above is a library; this phase makes it an application. The `Server`
 interface must exist before the adapter so the adapter has a contract to implement, and the
-test client (phase 5) needs an `App` to drive.
+test client needs an `App` to drive.
+
+The client (4.4–4.6) comes **before** the limits (4.7), because every task after it is
+verified with a request, not with a hand-built `RawRequest` and a fake adapter. A limit test
+that has to assemble a fake transport checks the transport, not the limit.
 
 **Depends on:** phase 3.
 
-**Files:** `app.v`, `options.v`, `server.v`, `limits.v`, tests.
+**Files:** `app.v`, `options.v`, `server.v`, `test/{client,response}.v`, `limits.v`, tests.
 
 - [x] **4.1 `app.v`**
 
@@ -694,8 +697,9 @@ test client (phase 5) needs an `App` to drive.
     (`keepalive: fn [a] [A] () {}`) so the GC cannot collect it (D49, E71). The generic list
     `[A]` on the anonymous function is required inside a generic function (E2).
   - `ctx.app[T]()` returns that pointer (phase 1).
-  - `App` holds the router and the anchor. `Options` (4.2), the server instance (4.3), the
-    error handler and the status hooks (4.6) join it with their own tasks.
+  - `App` holds the router and the anchor. `Options` (4.2) joins it with its own task, the
+    server instance only with graceful shutdown (4.8), and the error handler and the status
+    hooks with 4.9.
   - Path values are not the matcher's job. `RouteEntry` keeps the parsed pattern and the
     dispatcher calls `extract_params` on a hit, so a static route pays nothing for values it
     cannot have and the matcher keeps its E93 numbers (E98). The price of the copy is measured
@@ -712,7 +716,7 @@ test client (phase 5) needs an `App` to drive.
   win over env (D19). No config file, no TLS variables (D54).
 
   The struct is `@[params]`, so a caller names only the fields it changes. `limits` needs
-  the `Limits` type and joins the struct with 4.4. `env` and `reuse_ctx` are
+  the `Limits` type and joins the struct with 4.7. `env` and `reuse_ctx` are
   `?Env` and `?bool` so that an explicit `.dev` or `false` is a decision, not "unset"; the
   other three keep the plain zero as "unset" (D71, E99).
 
@@ -748,7 +752,59 @@ test client (phase 5) needs an `App` to drive.
   **Done when:** the fake adapter is passed to `App.run()`, the request reaches the handler,
   and the adapter sees the resolved `Options`.
 
-- [ ] **4.4 `limits.v` — limits and timeouts**
+- [x] **4.4 `test/client.v` — the in-process client**
+
+  ```v
+  pub fn test.new(app &vix.App) &Client
+  pub fn (mut c Client) get(target string) &TestResponse
+  pub fn (mut c Client) post(target string) &TestResponse
+  pub fn (mut c Client) put/patch/delete/head/options(target string) &TestResponse
+  pub fn (mut c Client) header(name string, value string) &Client
+  pub fn (mut c Client) body(data []u8) &Client
+  pub fn (mut c Client) json[T](body T) &Client
+  pub fn (mut c Client) form(fields map[string]string) &Client
+  pub fn (mut c Client) cookie(name string, value string) &Client
+  ```
+
+  In process a request costs 0.37 µs against 113 µs over loopback (E18), which is why the
+  client, not a socket, is the primary test layer. The client lives in `test/` (`module test`,
+  imported as `vix.test`) and goes through the public `App.serve_into`, so it reaches no
+  private symbol and a test exercises the same dispatch an adapter does. It builds what an
+  adapter builds: the target is split at the first `?` into the raw path and the bare query
+  (D59), headers are a raw `Name: value\r\n` block, cookies share one `Cookie` line. The
+  client is chainable and drops its per-request state after every response.
+
+  `App.serve_into(mut c Ctx, raw &RawRequest)` exists for this task **and** for the adapter:
+  it resets the context, points it at the request and marks it expired when the response is
+  built, which is exactly the `reuse_ctx` path (D18, D56). `App.serve(raw)` is its one-shot
+  wrapper and what a transport adapter calls.
+
+  **Done when:** a request reaches a handler through the client, and a query, a JSON body, a
+  form body, a header and a cookie all arrive intact.
+
+- [x] **4.5 Assertions**
+  `status() int`, `text() string`, `json[T]() !T`, `header(name string) string` (first value,
+  case-insensitive), `has_header(name string) bool`, `body() []u8`, and `raw() vix.Response` for
+  the case that needs the body variant itself. A file or a stream has no in-memory body, so
+  `text()` and `body()` return an empty value; a test that needs a file's bytes asserts on the
+  file, not on the response.
+
+  **Done when:** a typed body round-trips, and a miss and a wrong method are asserted through
+  the client.
+
+- [x] **4.6 Reuse proof**
+  The client keeps one `Ctx` and serves every request through `serve_into`, so `Ctx.reset()`
+  runs on every request of every handler test. The test runs a warmup, then **two equal
+  batches** and asserts the **live** heap (`gc_memory_use()`) is flat in the second: a leak
+  grows both batches, the collector settling shows up only in the first. `gc_heap_usage()
+  .total_bytes` is cumulative and cannot express "no growth" (E101). The measurement skips
+  when the heap is not accounted (`-gc none`, `-prealloc`).
+
+  **Done when:** the second batch of 5 000 requests grows the live heap by less than 256 KB.
+  Measured: +667 KB then −465 KB in a dev build, +774 KB then −365 KB under `-prod`, so the
+  second batch is flat and 256 KB still catches a leak of 52 bytes per request.
+
+- [ ] **4.7 `limits.v` — limits and timeouts**
   All on by default, all configurable, each violation a typed `HttpError` (not a dropped
   socket):
 
@@ -764,14 +820,14 @@ test client (phase 5) needs an `App` to drive.
   **Done when:** each limit has a test that trips it and asserts the status and the error
   shape.
 
-- [ ] **4.5 Graceful shutdown**
+- [ ] **4.8 Graceful shutdown**
   Stop accepting new connections, let in-flight requests finish, close streams, then exit;
   bounded by `shutdown_timeout` (G1). `SIGTERM`/`SIGINT` handled in `run()`.
 
   **Done when:** a fake adapter test starts a slow handler, triggers shutdown, and asserts the
   handler completes and no new request is accepted.
 
-- [ ] **4.6 Panic recovery and hooks**
+- [ ] **4.9 Panic recovery and hooks**
   `app.error_handler(fn (c &Ctx, err IError) Response)` and
   `app.on_status(fn (c &Ctx, resp Response) Response)` (D14). A panic before headers is a
   500; a panic inside a started `Stream` closes the connection (G4).
@@ -780,53 +836,7 @@ test client (phase 5) needs an `App` to drive.
   stream closes the connection without corrupting the response.
 
 **Public API:** `App`, `new`, `Options`, `Server`, `configure`, `serve`, `serve_into`,
-`Limits`.
-
-**Gate**
-
-```
-v test .
-```
-
-**Size:** ~400 lines + ~300 lines of tests.
-
----
-
-### Phase 5 — Test client
-
-**Why now.** Every later phase (adapter, middleware, examples) needs to make requests. In
-process, a request costs 0.37 µs; over loopback, 113 µs (E18) — 309x. Building the client
-before the adapter also forces `reset()` to be correct early (R2).
-
-**Depends on:** phase 4.
-
-**Files:** `test_client.v`, `test_client_test.v`.
-
-- [ ] **5.1 Client**
-
-  ```v
-  pub fn test.new(app &App) &Client
-  pub fn (mut c Client) get(path string) &TestResponse
-  pub fn (mut c Client) post(path string) &TestResponse
-  pub fn (mut c Client) header(k string, v string) &Client
-  pub fn (mut c Client) json[T](body T) &Client
-  pub fn (mut c Client) form(fields map[string]string) &Client
-  pub fn (mut c Client) cookie(k string, v string) &Client
-  ```
-
-  The client builds a `Ctx` directly (no HTTP parsing), runs the composed chain, and wraps the
-  result.
-
-- [ ] **5.2 Assertions**
-  `status() int`, `text() string`, `json[T]() !T`, `header(k string) string`, `body() []u8`,
-  `has_header(k) bool`.
-
-- [ ] **5.3 Reuse proof**
-  The client reuses one `Ctx` and calls `reset()` between requests. A test runs 10 000 requests
-  through it and asserts the heap does not grow — this is the practical proof that `reset()` is
-  complete (R2).
-
-**Public API:** `vix.test.new`, `Client`, `TestResponse`.
+`vix.test.new`, `Client`, `TestResponse`, `Limits`.
 
 **Gate**
 
@@ -834,21 +844,21 @@ before the adapter also forces `reset()` to be correct early (R2).
 v test . && v -prod test .
 ```
 
-**Size:** ~250 lines + ~300 lines of tests.
+**Size:** ~650 lines + ~600 lines of tests.
 
 ---
 
-### Phase 6 — fasthttp adapter
+### Phase 5 — fasthttp adapter
 
 **Why now.** Last, because it is the riskiest and slowest part, and because everything else
 must be verifiable without a socket. It is also the only phase that can prove or kill the
 performance claims.
 
-**Depends on:** phase 5.
+**Depends on:** phase 4.
 
 **Files:** `adapter/fast/{fast.v,write.v,stream.v}`, tests, `benchmarks/{e2e.v,soak.v}`.
 
-- [ ] **6.1 Map the request into `Ctx`**
+- [ ] **5.1 Map the request into `Ctx`**
   From `fasthttp.RequestCtx`: method, raw path, raw query, body, headers — as borrowed slices,
   no copies, no `http.parse_request` (E42: ~2 µs per request).
 
@@ -859,7 +869,7 @@ performance claims.
   **Done when:** a socket test asserts that a request with 20 headers performs zero header
   copies when the handler reads none.
 
-- [ ] **6.2 Own serializer**
+- [ ] **5.2 Own serializer**
   Write status line, headers, `Content-Length` and body into the adapter's output buffer.
   Target < 100 ns; the stdlib `write_to` is 220 ns for a one-header response (E41) and
   `net.http.Response` is 4896 B with a 52.6 ns return cost (E40).
@@ -868,7 +878,7 @@ performance claims.
   the output to a hand-written expected response (CRLF, header order, no duplicate
   `Content-Length`).
 
-- [ ] **6.3 `File`, `Stream`, SSE**
+- [ ] **5.3 `File`, `Stream`, SSE**
   - `Body.File` → sendfile (`file_path` in fasthttp, E23).
   - `Body.Stream` and SSE → `takeover_conn`, write chunks as they are produced, handle client
     disconnect without leaking the goroutine.
@@ -878,7 +888,7 @@ performance claims.
   **Done when:** tests cover a 1 MB file served with the right `Content-Length`, an SSE stream
   that delivers 3 events and then closes, a client disconnect mid-stream, and `HEAD`.
 
-- [ ] **6.4 Worker state**
+- [ ] **5.4 Worker state**
   `make_state fn () voidptr` exposed as `ctx.worker_state()` — per-worker storage with no
   locks, documented as the only lock-free place (D30). This is what makes per-worker buffers
   and caches possible. The slot is **leased for one request and returned afterwards**, not
@@ -888,7 +898,7 @@ performance claims.
   **Done when:** a test asserts two concurrent requests get different slots and that a slot is
   returned to the pool when its request ends, so no request ever sees another's state.
 
-- [ ] **6.5 `reuse_ctx`, `-prealloc` and the request arena**
+- [ ] **5.5 `reuse_ctx`, `-prealloc` and the request arena**
   The adapter opens a per-request `prealloc_scope_*` arena under `$if prealloc` (D64, E84): leave
   it before serializing, clone what the adapter reads after the handler returns, free it after
   the response is written, abandon it on a panic. A default-GC build compiles the same code
@@ -899,17 +909,17 @@ performance claims.
   prealloc tests carry `// vtest vflags: -prealloc` and are green. The whole suite is never run
   with `-prealloc`: heap measurements are meaningless there (E85).
 
-- [ ] **6.6 Protocol details**
+- [ ] **5.6 Protocol details**
   405 with `Allow`, `OPTIONS` (G6), keep-alive, chunked request bodies, graceful shutdown
   wired to the adapter.
 
   **Done when:** socket tests cover each of them.
 
-- [ ] **6.7 Socket tests**
+- [ ] **5.7 Socket tests**
   `adapter/fast/fast_test.v`: keep-alive, chunked body, 405, HEAD, range request, SSE,
   client disconnect, 10k-request soak.
 
-- [ ] **6.8 GC soak and e2e benchmark**
+- [ ] **5.8 GC soak and e2e benchmark**
   `benchmarks/soak.v`: 60 s at fixed RPS, sampling `gc_heap_usage()` every 1 000 requests,
   recording a latency histogram. Gate: `heap_size` flat after warmup, p99 stable,
   `bytes_since_gc` not growing. Run twice — default GC and `-prealloc` (D48, E73).
@@ -935,18 +945,18 @@ D49), A3 (GC pauses).
 
 ---
 
-## Milestone M4 — Product (phases 7–9)
+## Milestone M4 — Product (phases 6–8)
 
-### Phase 7 — Middleware
+### Phase 6 — Middleware
 
 **Why now.** Only after the core and the adapter are stable. Middleware is the easiest layer
 to cut if time runs short (R4), and the easiest to write against a frozen API.
 
-**Depends on:** phase 6.
+**Depends on:** phase 5.
 
 **Files:** one file per concern in `middleware/`.
 
-- [ ] **7.1 `static.v`**
+- [ ] **6.1 `static.v`**
   Mime by extension, `ETag` (size + mtime), `Last-Modified`, `If-None-Match` → 304, `Range` →
   206, traversal guard (reject `..` after decoding, resolve symlinks), gzip (and zstd only if
   a dependency already exists), `max_age` (D15).
@@ -954,16 +964,16 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   **Done when:** tests cover a normal file, 304, 206 with a byte range, a traversal attempt
   (`../../etc/passwd`), and an unknown extension.
 
-- [ ] **7.2 `logger.v`**
+- [ ] **6.2 `logger.v`**
   Method, path, status, duration, request id; pluggable sink (a function, not an interface).
   Uses `route_id` = the route **pattern** (`/api/v1/users/{id}`), never the concrete path — no
   route name needed (D39).
 
-- [ ] **7.3 `recover.v`**
+- [ ] **6.3 `recover.v`**
   Turns a panic into a 500 and logs the stack (G4). Distinct from the app-level handler: this
   one is opt-in per group.
 
-- [ ] **7.4 `cors.v`, `request_id.v`, `timeout.v`**
+- [ ] **6.4 `cors.v`, `request_id.v`, `timeout.v`**
   Each a factory returning `vix.Plug`, configured through an `@[params]` struct (E63):
   `pub fn cors(opts CorsOpts) vix.Plug`.
 
@@ -979,25 +989,27 @@ v test .
 
 ---
 
-### Phase 8 — Examples, docs, benchmarks, CI
+### Phase 7 — Examples, docs, benchmarks, CI
 
 **Why now.** D21 defines "done" as code + tests + README + examples + `v doc` + benchmarks +
 CI. This phase produces the artifacts an outside user actually sees.
 
-**Depends on:** phase 7.
+**Depends on:** phase 6.
 
-- [ ] **8.1 Examples**
+- [ ] **7.1 Examples**
   - `examples/hello` — 15 lines, one route, no enum, no controller.
   - `examples/api` — controllers, per-module route enums, pipelines, `url_for`,
-    `ctx.app[App]()`, error rendering.
+    `ctx.app[App]()`, error rendering. It splits `build` from `main` and ships a `_test.v` that
+    drives the real routes through `vix.test`, so the split is demonstrated, not just described.
   - `examples/static` — static middleware + a file response.
   - `examples/plugs` — a third-party-style middleware module (`acme/middleware/`) configured at
     all four levels (D42).
 
   Each example is a separate `main.v` that builds with `-prod`.
 
-- [ ] **8.2 README**
-  Pitch, install, 20-line quickstart, then the three things that bite people:
+- [ ] **7.2 README**
+  Pitch, install, 20-line quickstart (with the `build`/`main` split, so the first test a user
+  writes uses the routes the binary serves), then the three things that bite people:
 
   1. closure captures must be listed (`fn [users]`, E56);
   2. controllers need `@[heap]` (E76);
@@ -1005,13 +1017,13 @@ CI. This phase produces the artifacts an outside user actually sees.
 
   Plus links to `SPECIFICATION.md` and `ROADMAP.md`.
 
-- [ ] **8.3 Benchmarks**
+- [ ] **7.3 Benchmarks**
   `benchmarks/` — ctx, plugs, e2e, soak; the router bench stays a root-module
   `router_bench_test.v` because the matcher is private (2.7); a `make bench` script; numbers
   copied into `SPECIFICATION.md`. Which home a benchmark gets is decided by what it must
   reach, never by widening the API — see *Benchmarks* in `CONTRIBUTING.md`.
 
-- [ ] **8.4 CI**
+- [ ] **7.4 CI**
   linux + macos; `v fmt -verify`, `v vet -W`, `v check-md`, `-prod` build of every
   example, `v -prod test .`,
   the soak test with a short duration.
@@ -1027,35 +1039,35 @@ for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
 
 ---
 
-### Phase 9 — Release 0.1.0
+### Phase 8 — Release 0.1.0
 
 **Why now.** Freezing the API is a one-way door; it happens after the whole surface exists
 and has been exercised by examples.
 
-- [ ] **9.1 API review**
+- [ ] **8.1 API review**
   Every `pub` symbol in the root module and its submodules is intentional, documented
 and covered by a test. Remove what
   leaked from the implementation (D5).
 
-- [ ] **9.2 Changelog and spec**
+- [ ] **8.2 Changelog and spec**
   Full 0.1.0 entry; append every `E*` measured during the build; close R1–R8 with the final
   state.
 
-- [ ] **9.3 Tag and publish**
+- [ ] **8.3 Tag and publish**
   `git tag -a v0.1.0`, publish to VPM.
 
 ---
 
 ## Order rationale
 
-- **Test client before the adapter** (5 before 6): the adapter is the riskiest and slowest
-  part; everything else must be verifiable without it. It also forces `reset()` to be correct
-  early (R2).
+- **Test client before the limits and the adapter** (4.4–4.6 before 4.7 and 5): the adapter is
+  the riskiest and slowest part, so everything else must be verifiable without it; the client
+  is what makes that true, and it forces `reset()` to be correct early (R2).
 - **Router before groups**: groups are prefix + plug accumulation over the same registration
   path.
 - **Middleware last**: the only layer writable against a stable core, and the easiest to cut
   (R4).
-- **Limits in phase 4, not phase 7**: a server without a body limit is a liability, not a
+- **Limits in phase 4, not phase 6**: a server without a body limit is a liability, not a
   feature.
 
 ## v0.2 backlog
@@ -1079,10 +1091,10 @@ and covered by a test. Remove what
 | 1 | `sizeof(Ctx) <= 256`, `reset()` allocation-free, state type mismatch errors |
 | 2 | 1000 routes within 20% of 10 routes (E93) |
 | 3 | chain composed once; 3 plugs ≈ 9 ns |
-| 5 | `reset()` complete after 10k client requests |
-| 6 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
-| 6 | `worker_state` is leased per request, never thread-local (D65) |
-| 8 | every example builds with `-prod` on linux and macos |
+| 4 | `reset()` complete after 10k client requests |
+| 5 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
+| 5 | `worker_state` is leased per request, never thread-local (D65) |
+| 7 | every example builds with `-prod` on linux and macos |
 
 ## Appendix — decision coverage
 
@@ -1092,36 +1104,36 @@ gap; a phase with no decision is scope creep.
 | decision | phase |
 | --- | --- |
 | D0 language is V | — (context) |
-| D1 composable core | 0, 7 |
-| D2 server adapters | 4.3, 6 |
+| D1 composable core | 0, 6 |
+| D2 server adapters | 4.3, 5 |
 | D3 centralized routing | 2, 3 |
 | D4 handler returns response | 1.9 |
-| D5 v0.1 = core only | 9.1 |
+| D5 v0.1 = core only | 8.1 |
 | D6 audience | — (context) |
 | D7 plug model | 1.9 |
 | D8 two tiers of state | 1.6 |
-| D9 module layout | 1, 6, 7 |
+| D9 module layout | 1, 5, 6 |
 | D10 router semantics | 2.2 |
 | D11 no veb dependency | 0.2 |
 | D12 extractors (superseded) | — |
 | D13 response API | 1.7 |
-| D14 errors | 1.8, 4.6 |
-| D15 static | 7.1 |
-| D16 testing | 5 |
+| D14 errors | 1.8, 4.9 |
+| D15 static | 6.1 |
+| D16 testing | 4.4–4.6 |
 | D17 concurrency contract | 1.2, 4.1 |
-| D18 Ctx lifecycle | 1.5, 6.5 |
+| D18 Ctx lifecycle | 1.5, 5.5 |
 | D19 bootstrap + env | 4.2 |
-| D20 SSE + files, no WS | 6.3 |
-| D21 definition of done | 8, 9 |
+| D20 SSE + files, no WS | 5.3 |
+| D21 definition of done | 7, 8 |
 | D22 handler signature | 1.9 |
 | D23 Response/Body | 1.7 |
-| D24 fasthttp first | 6 |
+| D24 fasthttp first | 5 |
 | D25 manual parsing | 1.3 |
 | D26 four plug levels | 3.1, 3.2 |
 | D27 controllers | 3.3 |
 | D28 before/after sugar (partly superseded) | 1.9 |
 | D29 dependencies via App | 1.6, 4.1 |
-| D30 global state in App | 4.1, 6.4 |
+| D30 global state in App | 4.1, 5.4 |
 | D31 no conn-in/conn-out | 1.7 |
 | D32 attributes for validation | — (v0.2) |
 | D33 validate deferred | — (v0.2) |
@@ -1130,34 +1142,36 @@ gap; a phase with no decision is scope creep.
 | D36 named routes | 2.4, 2.5 |
 | D37 small Ctx (partly superseded by D58) | 1.2 |
 | D58 raw request behind one pointer | 1.2 |
-| D59 bare query component, `+` as a space in values | 1.3, 6.1 |
+| D59 bare query component, `+` as a space in values | 1.3, 5.1 |
 | D60 allocation-free query scan | 1.3 |
-| D61 raw header block, lazy materialization | 1.3, 6.1 |
+| D61 raw header block, lazy materialization | 1.3, 5.1 |
 | D62 `get_opt` instead of `try_get` | 1.6 |
 | D63 response value shapes | 1.7 |
-| D64 per-request prealloc arena in the adapter | 6.5 |
-| D65 arena and worker state belong to a task, not a thread | 6.4, backlog |
-| D66 `HttpError` shape, `fail`, error rendering | 1.8, 4.6 |
+| D64 per-request prealloc arena in the adapter | 5.5 |
+| D65 arena and worker state belong to a task, not a thread | 5.4, backlog |
+| D66 `HttpError` shape, `fail`, error rendering | 1.8, 4.9 |
 | D67 `HeaderName` enum, string storage | 1.11 |
 | D38 naming strategy by scale | 2.4, 2.6 |
-| D39 partial naming, route_id | 7.2 |
+| D39 partial naming, route_id | 6.2 |
 | D40 per-module enums | 2.4 |
 | D41 relative enum paths | 2.4 |
-| D42 third-party middleware | 7.4, 8.1 |
+| D42 third-party middleware | 6.4, 7.1 |
 | D43 chain composed once | 1.9, 3.2 |
 | D44 coupling to vix types | 1.9 |
 | D45 one core module | 1–3 |
-| D46 prealloc forces reuse | 6.5 (superseded in part by D64) |
+| D46 prealloc forces reuse | 5.5 (superseded in part by D64) |
 | D47 private borrowed data | 1.2 |
-| D48 GC as a test target | 6.8 |
+| D48 GC as a test target | 5.8 |
 | D49 app keep-alive anchor | 4.1 |
 | D50 router memory deferred | 2.1, backlog |
 | D51 copy-by-default | 1.4 |
 | D52 Response by value | 1.7 (documented) |
 | D53 state type tag | 1.6 |
-| D54 TLS out of scope | 4.2, 8.2 |
+| D54 TLS out of scope | 4.2, 7.2 |
 | D55 around is primary | 1.9, 3.4 |
 | D56 raw escape hatch | 1.4 |
 | D57 `after` removed | 1.9 |
 | D68 `url_for` encoding, sorted names, `check_names` | 2.5 |
 | D69 `RouteOpts`, generic `handle`, fallible groups, nil-safe accessors | 1.3, 2.3, 3.1, 4.1 |
+| D72 adapters are values, no registry | 4.3 |
+| D73 `configure` merges the unset options | 4.3 |

@@ -1,0 +1,200 @@
+module test
+
+import json2
+import strings
+import vix
+
+// Client drives an application in process: it builds the request an adapter
+// would build, calls `App.serve` and wraps the response. A request costs a
+// function call instead of a socket round trip, so this is the layer handler
+// tests use; socket tests are left to the adapters.
+//
+// The client is chainable and resets itself after every response, so one client
+// can serve many requests:
+//
+//	mut c := test.new(app)
+//	c.header('Accept', 'application/json').get('/users').status()
+//	c.json(user).post('/users').status()
+//
+// The type is `@[heap]` so the chainable setters can return the receiver: V
+// refuses to turn a stack-allocated `mut` receiver into a `&Client`.
+@[heap]
+pub struct Client {
+	app &vix.App
+mut:
+	// ctx is reused across requests through `App.serve_into`, so the client also
+	// exercises `Ctx.reset()`: a leaked field would show up in the next request.
+	ctx     vix.Ctx
+	headers []vix.HeaderKV
+	cookies []string
+	payload []u8
+}
+
+// new returns a client bound to `app`. The application must have its routes
+// registered; the client never runs a server.
+pub fn new(app &vix.App) &Client {
+	return &Client{
+		app: app
+	}
+}
+
+// get sends a GET request to `target`, which is a path with an optional query:
+// `/users` or `/users?page=2`.
+pub fn (mut c Client) get(target string) &TestResponse {
+	return c.send(.get, target)
+}
+
+// post sends a POST request to `target`. A body set with `json` or `form`
+// travels with it.
+pub fn (mut c Client) post(target string) &TestResponse {
+	return c.send(.post, target)
+}
+
+// put sends a PUT request to `target`.
+pub fn (mut c Client) put(target string) &TestResponse {
+	return c.send(.put, target)
+}
+
+// patch sends a PATCH request to `target`.
+pub fn (mut c Client) patch(target string) &TestResponse {
+	return c.send(.patch, target)
+}
+
+// delete sends a DELETE request to `target`.
+pub fn (mut c Client) delete(target string) &TestResponse {
+	return c.send(.delete, target)
+}
+
+// head sends a HEAD request to `target`.
+pub fn (mut c Client) head(target string) &TestResponse {
+	return c.send(.head, target)
+}
+
+// options sends an OPTIONS request to `target`.
+pub fn (mut c Client) options(target string) &TestResponse {
+	return c.send(.options, target)
+}
+
+// header adds a request header to the next request. A repeated name is sent
+// twice, exactly as an adapter would receive it.
+pub fn (mut c Client) header(name string, value string) &Client {
+	c.headers << vix.HeaderKV{
+		key:   name
+		value: value
+	}
+	return c
+}
+
+// cookie adds one cookie to the next request. Several cookies share one `Cookie`
+// header, separated by `; `.
+pub fn (mut c Client) cookie(name string, value string) &Client {
+	c.cookies << '${name}=${value}'
+	return c
+}
+
+// body sets a raw request body, replacing one set by `json` or `form`. It is the
+// way to send a payload the client does not encode itself.
+pub fn (mut c Client) body(data []u8) &Client {
+	c.payload = data.clone()
+	return c
+}
+
+// json encodes `body` as the request body and sets the content type. The value
+// must be encodable by `json2`.
+pub fn (mut c Client) json[T](body T) &Client {
+	c.payload = json2.encode(body).bytes()
+	c.header('Content-Type', 'application/json')
+	return c
+}
+
+// form encodes `fields` as an `application/x-www-form-urlencoded` body. A field
+// name or value is percent-encoded, so a space becomes `%20`, not `+`.
+pub fn (mut c Client) form(fields map[string]string) &Client {
+	mut sb := strings.new_builder(fields.len * 16)
+	mut first := true
+	for name, value in fields {
+		if !first {
+			sb.write_u8(`&`)
+		}
+		first = false
+		write_component(mut sb, name)
+		sb.write_u8(`=`)
+		write_component(mut sb, value)
+	}
+	c.payload = sb.str().bytes()
+	c.header('Content-Type', 'application/x-www-form-urlencoded')
+	return c
+}
+
+// send builds the request, serves it and resets the per-request state, so the
+// next request starts clean.
+fn (mut c Client) send(method vix.Method, target string) &TestResponse {
+	path, query := split_target(target)
+	raw := &vix.RawRequest{
+		method:  method.str().bytes()
+		path:    path.bytes()
+		query:   query.bytes()
+		headers: c.raw_headers()
+		body:    c.payload.clone()
+	}
+	response := c.app.serve_into(mut c.ctx, raw)
+	c.headers.clear()
+	c.cookies.clear()
+	c.payload = []u8{}
+	return &TestResponse{
+		response: response
+	}
+}
+
+// raw_headers renders the accumulated headers as the raw block an adapter
+// receives, with the cookies joined into one `Cookie` line.
+fn (c &Client) raw_headers() []u8 {
+	if c.headers.len == 0 && c.cookies.len == 0 {
+		return []u8{}
+	}
+	mut sb := strings.new_builder(c.headers.len * 32)
+	for h in c.headers {
+		sb.write_string2(h.key, ': ')
+		sb.write_string2(h.value, '\r\n')
+	}
+	if c.cookies.len > 0 {
+		sb.write_string('Cookie: ')
+		for i, cookie in c.cookies {
+			if i > 0 {
+				sb.write_string('; ')
+			}
+			sb.write_string(cookie)
+		}
+		sb.write_string('\r\n')
+	}
+	return sb.str().bytes()
+}
+
+const hex_digits = '0123456789ABCDEF'
+
+// split_target separates a path from its query at the first `?`, so a test can
+// write the target the way a browser does and the router still sees the raw path
+// alone.
+fn split_target(target string) (string, string) {
+	at := target.index_u8(`?`)
+	if at < 0 {
+		return target, ''
+	}
+	return target[..at], target[at + 1..]
+}
+
+// write_component percent-encodes everything but the unreserved characters
+// straight into `sb`, so a field survives the round trip through a form body
+// without an intermediate string.
+fn write_component(mut sb strings.Builder, value string) {
+	for b in value.bytes() {
+		if (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`)
+			|| b in [`-`, `_`, `.`, `~`] {
+			sb.write_u8(b)
+		} else {
+			sb.write_u8(`%`)
+			sb.write_u8(hex_digits[int(b) >> 4])
+			sb.write_u8(hex_digits[int(b) & 0x0f])
+		}
+	}
+}

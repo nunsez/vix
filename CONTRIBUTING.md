@@ -51,6 +51,7 @@ Subdirectories are submodules and must declare their own module name:
 | `ctx.v`, `router.v`, … | `module vix` | `import vix` |
 | `adapter/fast/` | `module fast` | `import vix.adapter.fast` |
 | `middleware/` | `module middleware` | `import vix.middleware` |
+| `test/` | `module test` | `import vix.test` |
 | `examples/hello/` | `module main` | — |
 
 Dependency direction is always inward: adapter → core, middleware → core, never the reverse.
@@ -171,6 +172,49 @@ CPU frequency ramp, which is worth 2x on a row that costs nanoseconds (E93).
   tests exist only for adapter and wire behaviour.
 - A test that proves absence (no allocation, no copy, chain composed once) needs a counter or
   a measurement, not a comment.
+
+## Mocking
+
+vix has no mocking layer, and does not need one: a dependency lives in the user's app struct
+(D30), so a fake is another value of that field. Four patterns cover every test.
+
+- **Dependency** — declare the field as an interface and build the app with a fake:
+  `vix.new(&State{repo: &FakeRepo{}})`. A fake that records calls needs `mut:` methods on the
+  interface; a handler then calls them through `ctx.app[State]().repo` with no extra binding.
+- **Request-scoped value** — a test plug that calls `ctx.set` before `next`. `ctx.state` is for
+  values that belong to one request (a clock, a transaction), never for a dependency.
+- **Handler** — build a small app with a stub route. An `App` is cheap, so a middleware or
+  limit test does not need the real controller behind it.
+- **Transport** — implement `vix.Server` and pass it to `App.run`; `server_test.v` does this to
+  check the adapter contract without a socket.
+
+## Testing an application
+
+A test exercises the **real routes**, never a copy. Split the bootstrap in two: `build` returns
+the whole application — routes, controllers, plugs, options — and `main` only adds the
+transport.
+
+```v ignore
+fn build(db &DB) !&vix.App {
+	app := vix.new(&State{ db: db })
+	users := &Users{ db: db }
+	app.routes(fn [users] (mut r vix.Router) ! {
+		r.get('/users', users.index)!
+	})!
+	return app
+}
+
+fn main() {
+	app := build(open_db())!
+	app.listen(':8080').run(fast.new())!
+}
+```
+
+A test in the same package calls `build` with a fake and drives the result through
+`vix.test.new(build(&FakeDB{})!)`. `v test .` accepts `_test.v` files next to `fn main` in
+`module main`, so the routes a test exercises are the routes the binary serves. Anything
+`main` does besides `listen` and `run` is a divergence between the two — it belongs in
+`build`.
 
 ## Decisions and the spec
 
