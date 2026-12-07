@@ -487,7 +487,7 @@ route table is an API break.
   **Done when:** an enum-declared route registers with the same path as the string form, and a
   group prefix produces `/api/v1/users`, not `/api/v1/api/v1/users`.
 
-- [ ] **2.5 `url_for`, `route_names`, `check_names`**
+- [x] **2.5 `url_for`, `route_names`, `check_names`**
 
   ```v
   pub fn (r &Router) url_for[T](name T, params map[string]string) !string
@@ -1091,3 +1091,4 @@ gap; a phase with no decision is scope creep.
 | D55 around is primary | 1.9, 3.4 |
 | D56 raw escape hatch | 1.4 |
 | D57 `after` removed | 1.9 |
+| D68 `url_for` encoding, sorted names, `check_names` | 2.5 |
