@@ -91,6 +91,13 @@ in the root module.
 
 - Library calls return `!` or `?`; they never panic on user input. A bad parameter, a bad
   body or a missing route is an error the caller decides how to render.
+- Log an error with `err.msg()`, never `'${err}'`: `IError.str()` appends `; code: N` when
+  `code()` is above zero and ignores a concrete `str()`, so the log line would depend on an
+  unrelated convention (E88).
+- A struct that satisfies an interface declares it — `struct HttpError implements IError` —
+  instead of relying on structural matching. The compiler then checks every method at the
+  declaration (`'S' doesn't implement method 'code' of interface 'IError'`) rather than at the
+  first `!` return, and a reader sees the contract where the type is defined.
 - Panics are reserved for programming errors: a `Ctx` used after the request ended, a nil
   app, a misused `raw_*` accessor.
 - **`assert` is stripped in `-prod` builds of normal code** — a library invariant written as
@@ -116,6 +123,9 @@ The hot path is measured, not guessed. Before touching it:
   response, E44).
 - The plug chain is composed once, at registration (composing per request costs 60x, E64).
 - Borrowed adapter data stays private; handlers see copying accessors (D47/D51).
+- Build strings without intermediate allocations: `write_string` takes a literal,
+  `write_string2` a pair, `write_decimal`/`write_u_decimal` a number. `sb.write_string('${a} ${b}')`
+  allocates the interpolated string first; `sb.write_string2(a, ' ')` does not.
 - A performance claim needs a number. Run the benchmark, and if the number is new, record it
   in `SPECIFICATION.md` as an `E*` entry with the exact command and flags.
 - A regression over 20% in `benchmarks/` blocks a phase gate.
