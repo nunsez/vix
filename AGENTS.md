@@ -125,6 +125,10 @@ The hot path is measured, not guessed.
 - Do not renumber or rewrite existing decisions. Mark them `*(superseded by DNN)*`.
 - Public symbols need a doc comment that starts with the name; the comment is the input of
   `v doc -m -f md -o bin/docs .`.
+- A doc comment explains the contract; it does not cite `D*`/`E*` ids. The decision and its
+  evidence live in `SPECIFICATION.md`.
+- Write documentation short and substantive: the contract, not the implementation. Use an
+  example where it explains more than prose would, and nowhere else.
 - `README.md`, `SPECIFICATION.md`, `ROADMAP.md` and `CONTRIBUTING.md` have distinct roles; do
   not copy a section between them.
 
