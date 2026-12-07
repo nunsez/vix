@@ -84,6 +84,9 @@ in the root module.
   with its name. Doc comments are the input of `v doc -m -f md -o bin/docs .`.
 - A doc comment explains the contract and its invariants, not the plan. Two sentences unless
   the contract is genuinely complex.
+- A doc comment never cites a `D*` or `E*` id. The decision and its evidence live in
+  `SPECIFICATION.md`; the comment states the contract, because the `v doc` output is read
+  without the spec at hand.
 - Anything that becomes `pub` is listed under *Public API* in the phase that adds it in
   `ROADMAP.md` and reviewed before the phase gate.
 
