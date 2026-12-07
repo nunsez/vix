@@ -462,7 +462,7 @@ route table is an API break.
   **Done when:** `r.get('/health', h)` and `r.get(Route.user, h)` both register a working
   route, and every invalid registration returns an error in a table test.
 
-- [ ] **2.4 `route.v` — typed names**
+- [x] **2.4 `route.v` — typed names**
 
   ```v
   @[attribute]
@@ -484,8 +484,9 @@ route table is an API break.
     `Route.user` (D40).
   - Enum members may be ordinary words; V keywords need a suffix (`type_`, `in_`) (E50).
 
-  **Done when:** an enum-declared route registers with the same path as the string form, and a
-  group prefix produces `/api/v1/users`, not `/api/v1/api/v1/users`.
+  **Done when:** an enum-declared route registers with the same path as the string form, its
+  name is namespaced by the enum type, and a member without `@[Path]` is a registration error.
+  The mount prefix is applied by the group API and is checked in 3.1.
 
 - [x] **2.5 `url_for`, `route_names`, `check_names`**
 
@@ -569,7 +570,8 @@ socket.
   - `g.use(plug)` adds a group plug; `g.pipe('api')` attaches a named pipeline.
   - `g.get/post/...` mirror the router and accept the same generic target.
 
-  **Done when:** three-level nesting produces `/a/b/c/x` and the plug order in 3.3.
+  **Done when:** three-level nesting produces `/a/b/c/x`, the plug order in 3.2 holds, and an
+  enum route mounted under `/api/v1` produces `/api/v1/users`, not `/api/v1/api/v1/users`.
 
 - [ ] **3.2 Chain assembly**
   Order is fixed: **global → pipelines → groups (outer→inner) → route plugs → handler**.
