@@ -1,7 +1,57 @@
 module vix
 
 // Header parsing primitives: they work on raw bytes and know nothing about
-// `Ctx`, so they can be tested without building a request.
+// `Ctx`, so they can be tested without building a request. The file also owns
+// `HeaderName`, the naming table of the header API.
+
+// HeaderName is a header name the API spells out. It exists so a hand-written
+// name is checked by the compiler and written in its canonical spelling;
+// `header_custom` and `raw_header` take arbitrary names as strings.
+pub enum HeaderName {
+	accept
+	authorization
+	cache_control
+	content_length
+	content_type
+	cookie
+	etag
+	host
+	if_modified_since
+	if_none_match
+	last_modified
+	location
+	origin
+	range
+	referer
+	set_cookie
+	user_agent
+	www_authenticate
+}
+
+// str returns the canonical spelling of the header name, which is what goes on
+// the wire: `etag` → `ETag`, `www_authenticate` → `WWW-Authenticate`.
+pub fn (h HeaderName) str() string {
+	return match h {
+		.accept { 'Accept' }
+		.authorization { 'Authorization' }
+		.cache_control { 'Cache-Control' }
+		.content_length { 'Content-Length' }
+		.content_type { 'Content-Type' }
+		.cookie { 'Cookie' }
+		.etag { 'ETag' }
+		.host { 'Host' }
+		.if_modified_since { 'If-Modified-Since' }
+		.if_none_match { 'If-None-Match' }
+		.last_modified { 'Last-Modified' }
+		.location { 'Location' }
+		.origin { 'Origin' }
+		.range { 'Range' }
+		.referer { 'Referer' }
+		.set_cookie { 'Set-Cookie' }
+		.user_agent { 'User-Agent' }
+		.www_authenticate { 'WWW-Authenticate' }
+	}
+}
 
 // HeaderLine is one `Name: value` line of a raw header block: the bounds of
 // the key and of the value, and the offset of the next line.

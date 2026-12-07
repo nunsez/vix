@@ -89,7 +89,7 @@ fn test_query_bench() {
 		return c.query_string().len
 	})
 	checksum += bench_run('header hit (materialized)', fn (mut c Ctx) int {
-		return c.header('x-token').len
+		return c.header_custom('x-token').len
 	})
 	checksum += bench_run('path cached', fn (mut c Ctx) int {
 		return c.path().len

@@ -157,10 +157,7 @@ fn render_problem(e HttpError, message string) Response {
 				message: message
 			})
 		}
-		headers: [HeaderKV{
-			key:   'Content-Type'
-			value: content_type_problem
-		}]
+		headers: single_header(.content_type, content_type_problem)
 	}
 }
 
@@ -177,10 +174,7 @@ fn render_text(e HttpError, message string) Response {
 		body:    Text{
 			value: value
 		}
-		headers: [HeaderKV{
-			key:   'Content-Type'
-			value: content_type_text
-		}]
+		headers: single_header(.content_type, content_type_text)
 	}
 }
 
@@ -207,9 +201,6 @@ fn render_html(e HttpError, message string) Response {
 		body:    Text{
 			value: sb.str()
 		}
-		headers: [HeaderKV{
-			key:   'Content-Type'
-			value: content_type_html
-		}]
+		headers: single_header(.content_type, content_type_html)
 	}
 }

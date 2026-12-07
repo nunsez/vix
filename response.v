@@ -54,6 +54,14 @@ const content_type_text = 'text/plain; charset=utf-8'
 const content_type_html = 'text/html; charset=utf-8'
 const content_type_json = 'application/json; charset=utf-8'
 
+// single_header builds the one-element header list the builders use.
+fn single_header(name HeaderName, value string) []HeaderKV {
+	return [HeaderKV{
+		key:   name.str()
+		value: value
+	}]
+}
+
 // json returns a JSON response encoded with `json2`. The builder never fails: a
 // value the encoder cannot represent is written as `null`.
 pub fn json[T](status int, v T) Response {
@@ -62,10 +70,7 @@ pub fn json[T](status int, v T) Response {
 		body:    Text{
 			value: json2.encode[T](v)
 		}
-		headers: [HeaderKV{
-			key:   'Content-Type'
-			value: content_type_json
-		}]
+		headers: single_header(.content_type, content_type_json)
 	}
 }
 
@@ -75,10 +80,7 @@ pub fn text(s string) Response {
 		body:    Text{
 			value: s
 		}
-		headers: [HeaderKV{
-			key:   'Content-Type'
-			value: content_type_text
-		}]
+		headers: single_header(.content_type, content_type_text)
 	}
 }
 
@@ -88,10 +90,7 @@ pub fn html(s string) Response {
 		body:    Text{
 			value: s
 		}
-		headers: [HeaderKV{
-			key:   'Content-Type'
-			value: content_type_html
-		}]
+		headers: single_header(.content_type, content_type_html)
 	}
 }
 
@@ -99,10 +98,7 @@ pub fn html(s string) Response {
 pub fn redirect(url string) Response {
 	return Response{
 		status:  302
-		headers: [HeaderKV{
-			key:   'Location'
-			value: url
-		}]
+		headers: single_header(.location, url)
 	}
 }
 
@@ -123,12 +119,18 @@ pub fn file(path string) Response {
 	}
 }
 
-// header appends a response header and returns the modified copy. Repeated keys
-// are kept in order, which is what `Set-Cookie` needs. The result is a slice of
-// exact length: with spare capacity it would share its backing array with the
-// value it came from, and two chains from the same base would overwrite each
-// other's last header.
-pub fn (r Response) header(key string, value string) Response {
+// header appends a response header by its known name and returns the modified
+// copy. It is `header_custom` with the canonical spelling filled in.
+pub fn (r Response) header(name HeaderName, value string) Response {
+	return r.header_custom(name.str(), value)
+}
+
+// header_custom appends a response header for a name that has no `HeaderName`
+// and returns the modified copy. Repeated keys are kept in order, which is what
+// `Set-Cookie` needs. The result is a slice of exact length: with spare
+// capacity it would share its backing array with the value it came from, and
+// two chains from the same base would overwrite each other's last header.
+pub fn (r Response) header_custom(key string, value string) Response {
 	mut headers := []HeaderKV{cap: r.headers.len + 1}
 	headers << r.headers
 	headers << HeaderKV{
@@ -153,7 +155,7 @@ pub fn (r Response) status(code int) Response {
 // what it cannot parse. `same_site: .none` requires `secure: true`, otherwise
 // the browser drops the cookie; a negative `max_age` deletes it.
 pub fn (r Response) cookie(name string, value string, opts CookieOpts) Response {
-	return r.header('Set-Cookie', cookie_header(name, value, opts))
+	return r.header(.set_cookie, cookie_header(name, value, opts))
 }
 
 // CookieOpts configures one cookie. The defaults produce a session cookie for

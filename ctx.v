@@ -138,11 +138,18 @@ pub fn (c &Ctx) param_i64(name string) !i64 {
 	return strconv.parse_int(s, 10, 64)
 }
 
-// header returns the value of a request header, matched case-insensitively, or
-// `''` when the header is absent. A repeated header yields the first value.
-// The raw header block is split into `[]HeaderKV` on the first call and reused
-// afterwards.
-pub fn (mut c Ctx) header(name string) string {
+// header returns the value of a request header by its known name. It is
+// `header_custom` with the canonical spelling filled in, so a typo is a compile
+// error instead of an empty string.
+pub fn (mut c Ctx) header(name HeaderName) string {
+	return c.header_custom(name.str())
+}
+
+// header_custom returns the value of a request header for a name that has no
+// `HeaderName`, matched case-insensitively, or `''` when the header is absent.
+// A repeated header yields the first value. The raw header block is split into
+// `[]HeaderKV` on the first call and reused afterwards.
+pub fn (mut c Ctx) header_custom(name string) string {
 	if isnil(c.raw) {
 		return ''
 	}
@@ -158,7 +165,7 @@ pub fn (mut c Ctx) header(name string) string {
 // cookie returns the value of a request cookie, or `''` when the cookie is
 // absent. Cookie values are not percent-decoded.
 pub fn (mut c Ctx) cookie(name string) string {
-	return find_cookie(c.header('cookie'), name) or { '' }
+	return find_cookie(c.header(.cookie), name) or { '' }
 }
 
 // path returns the request path, copied once per request and cached.
@@ -193,9 +200,11 @@ pub fn (c &Ctx) raw_body() []u8 {
 }
 
 // raw_header returns the value of a request header borrowed from the adapter,
-// without the copy header() makes. Matching is ASCII case-insensitive and a
-// repeated header yields the first value. The lifetime rule of raw_body()
-// applies: read it inside the handler and do not retain the slice.
+// without the copy header_custom() makes. It takes a string for every name,
+// including the ones `HeaderName` covers, because it exists for the headers
+// that have no enum value. Matching is ASCII case-insensitive and a repeated
+// header yields the first value. The lifetime rule of raw_body() applies: read
+// it inside the handler and do not retain the slice.
 pub fn (c &Ctx) raw_header(name string) []u8 {
 	c.check_alive('raw_header')
 	if isnil(c.raw) {

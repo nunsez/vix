@@ -77,3 +77,36 @@ fn test_fold_eq() {
 	assert !fold_eq('x-token'.bytes(), 'x-toke'), 'a shorter name must not match'
 	assert !fold_eq('x-token'.bytes(), 'x_t0ken')
 }
+
+struct HeaderNameCase {
+	name     HeaderName
+	expected string
+}
+
+const header_name_cases = [
+	HeaderNameCase{.accept, 'Accept'},
+	HeaderNameCase{.authorization, 'Authorization'},
+	HeaderNameCase{.cache_control, 'Cache-Control'},
+	HeaderNameCase{.content_length, 'Content-Length'},
+	HeaderNameCase{.content_type, 'Content-Type'},
+	HeaderNameCase{.cookie, 'Cookie'},
+	HeaderNameCase{.etag, 'ETag'},
+	HeaderNameCase{.host, 'Host'},
+	HeaderNameCase{.if_modified_since, 'If-Modified-Since'},
+	HeaderNameCase{.if_none_match, 'If-None-Match'},
+	HeaderNameCase{.last_modified, 'Last-Modified'},
+	HeaderNameCase{.location, 'Location'},
+	HeaderNameCase{.origin, 'Origin'},
+	HeaderNameCase{.range, 'Range'},
+	HeaderNameCase{.referer, 'Referer'},
+	HeaderNameCase{.set_cookie, 'Set-Cookie'},
+	HeaderNameCase{.user_agent, 'User-Agent'},
+	HeaderNameCase{.www_authenticate, 'WWW-Authenticate'},
+]
+
+@[assert_continues]
+fn test_header_name_spelling() {
+	for case in header_name_cases {
+		assert case.name.str() == case.expected, '${case.name}: expected ${case.expected}, got ${case.name.str()}'
+	}
+}

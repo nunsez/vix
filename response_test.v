@@ -90,7 +90,7 @@ fn test_file_builder() {
 
 fn test_header_is_chainable() {
 	base := text('x')
-	r := base.header('X-A', '1').header('X-B', '2')
+	r := base.header_custom('X-A', '1').header_custom('X-B', '2')
 	assert r.headers.len == 3
 	assert r.headers[1].value == '1'
 	assert r.headers[2].value == '2'
@@ -98,10 +98,21 @@ fn test_header_is_chainable() {
 	assert base.headers.len == 1
 }
 
+fn test_header_enum_writes_canonical_name() {
+	r := text('x').header(.www_authenticate, 'Basic')
+	assert r.headers[1].key == 'WWW-Authenticate'
+	assert r.headers[1].value == 'Basic'
+	// The enum form is the string form with the spelling filled in, so a chain
+	// can mix both.
+	mixed := text('x').header(.etag, 'v1').header_custom('X-Trace', 't')
+	assert mixed.headers[1].key == 'ETag'
+	assert mixed.headers[2].key == 'X-Trace'
+}
+
 fn test_header_chain_does_not_share_storage() {
-	base := text('x').header('A', '1').header('B', '2')
-	a := base.header('C', '3')
-	b := base.header('D', '4')
+	base := text('x').header_custom('A', '1').header_custom('B', '2')
+	a := base.header_custom('C', '3')
+	b := base.header_custom('D', '4')
 	assert a.headers.len == 4
 	assert a.headers[3].value == '3'
 	assert b.headers[3].value == '4'

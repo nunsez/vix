@@ -168,19 +168,28 @@ fn test_header_case_and_duplicates() {
 		path:    '/x'
 		headers: 'Content-Type: text/plain\r\nX-Token: first\r\nx-token: second\r\nX-Empty:\r\n'
 	)
-	assert c.header('content-type') == 'text/plain'
-	assert c.header('CONTENT-TYPE') == 'text/plain'
-	assert c.header('x-token') == 'first', 'the first value wins'
-	assert c.header('X-Empty') == ''
-	assert c.header('missing') == ''
+	assert c.header(.content_type) == 'text/plain'
+	assert c.header_custom('CONTENT-TYPE') == 'text/plain'
+	assert c.header_custom('x-token') == 'first', 'the first value wins'
+	assert c.header_custom('X-Empty') == ''
+	assert c.header_custom('missing') == ''
+}
+
+fn test_header_enum_matches_custom() {
+	mut c := fixture(path: '/x', headers: 'Authorization: Bearer t\r\nUser-Agent: curl\r\n')
+	assert c.header(.authorization) == 'Bearer t'
+	assert c.header_custom('authorization') == c.header(.authorization)
+	assert c.header_custom('AUTHORIZATION') == c.header(.authorization)
+	assert c.header(.user_agent) == 'curl'
+	assert c.header(.host) == '', 'an absent header is an empty string, not an error'
 }
 
 fn test_header_materialized_once() {
 	mut c := fixture(path: '/x', headers: 'A: 1\r\nB: 2\r\n')
 	assert c.headers.len == 0
-	assert c.header('a') == '1'
+	assert c.header_custom('a') == '1'
 	assert c.headers.len == 2
-	assert c.header('b') == '2'
+	assert c.header_custom('b') == '2'
 	assert c.headers.len == 2
 }
 
@@ -205,7 +214,7 @@ fn test_nil_raw_is_safe() {
 	assert c.query('a') == ''
 	assert c.query_string() == ''
 	assert c.param('a') == ''
-	assert c.header('a') == ''
+	assert c.header_custom('a') == ''
 	assert c.cookie('a') == ''
 	assert c.raw_body().len == 0
 	assert c.raw_header('a').len == 0
@@ -324,7 +333,7 @@ fn test_reset_drops_request_data() {
 		typ:   'int'
 		value: unsafe { nil }
 	}
-	assert c.header('x-a') == '1'
+	assert c.header_custom('x-a') == '1'
 	assert c.path() == '/x'
 	assert c.body_str() == 'hello'
 	c.expired = true
@@ -343,7 +352,7 @@ fn test_reset_drops_request_data() {
 	assert c.raw_body() == 'hello'.bytes(), 'the adapter-owned raw data is still readable'
 	assert c.app_raw == &app, 'app_raw is per-process and survives a reset'
 	assert c.param('id') == ''
-	assert c.header('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
+	assert c.header_custom('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
 	assert c.headers.len == 1
 }
 
