@@ -1070,9 +1070,15 @@ gap; a phase with no decision is scope creep.
 | D36 named routes | 2.4, 2.5 |
 | D37 small Ctx (partly superseded by D58) | 1.2 |
 | D58 raw request behind one pointer | 1.2 |
+| D59 bare query component, `+` as a space in values | 1.3, 6.1 |
+| D60 allocation-free query scan | 1.3 |
+| D61 raw header block, lazy materialization | 1.3, 6.1 |
+| D62 `get_opt` instead of `try_get` | 1.6 |
 | D63 response value shapes | 1.7 |
 | D64 per-request prealloc arena in the adapter | 6.5 |
 | D65 arena and worker state belong to a task, not a thread | 6.4, backlog |
+| D66 `HttpError` shape, `fail`, error rendering | 1.8, 4.6 |
+| D67 `HeaderName` enum, string storage | 1.11 |
 | D38 naming strategy by scale | 2.4, 2.6 |
 | D39 partial naming, route_id | 7.2 |
 | D40 per-module enums | 2.4 |
