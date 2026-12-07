@@ -87,12 +87,15 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
   v -o bin/hello build examples/hello   # builds and runs
   ```
 
-- [ ] **0.2 `v.mod`**
+- [x] **0.2 `v.mod`**
 
-  `name: 'vix'`, `version: '0.0.1'`, `license: 'Apache-2.0'`, `description` filled in,
-  `min_v_version: 0.5.3`. Keep `dependencies: []` — the core has none.
+  `name: 'vix'`, `version: '0.0.0'` (the release bump is task 9.3), `license: 'Apache-2.0'`,
+  `description` filled in. Keep `dependencies: []` — the core has none. No `min_v_version`:
+  V 0.5.3 has no such manifest field (`vlib/v/vmod/parser.v`), it would land in `unknown` and
+  never be checked.
 
-  **Done when:** `v doctor` reports no problem with the module file.
+  **Done when:** the manifest parses — `v -o bin/hello build examples/hello` succeeds. There
+  is no tool that validates `v.mod`: `v doctor` ignores it entirely, even when it is broken.
 
 - [ ] **0.3 Directory tree**
 
