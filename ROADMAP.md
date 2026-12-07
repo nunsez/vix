@@ -425,9 +425,10 @@ route table is an API break.
 
   **Done when:** nodes can be inserted and looked up, and `child()` is the only access path.
 
-- [ ] **2.2 Matching**
-  `match(method []u8, path []u8) MatchResult` where `MatchResult` is either a handler index,
-  `not_found`, or `method_not_allowed{allowed []string}`.
+- [x] **2.2 Matching**
+  `match(method Method, path []u8) MatchResult` where `MatchResult` is either a handler index,
+  `not_found`, or `method_not_allowed{allowed []string}`. `Method` is resolved once by the
+  caller, so the matcher has no fallible method parsing in its loop.
 
   - Iterate segments by index over `[]u8`; never `split('/')` — it allocates per request.
   - Priority is **static > param > wildcard**, independent of registration order (D10).

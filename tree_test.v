@@ -183,3 +183,148 @@ fn test_failed_insert_does_not_claim_the_route() {
 	t.insert(.get, '/a/{id}/b', 1)!
 	assert t.nodes[walk(t, '/a')].param_name == 'id'
 }
+
+// match_trie is the shared route table of the matching tests. Handler indices
+// are the ones the table below expects.
+fn match_trie() !Trie {
+	mut t := new_trie()
+	t.insert(.get, '/', 0)!
+	t.insert(.get, '/health', 1)!
+	t.insert(.get, '/users', 2)!
+	t.insert(.get, '/users/me', 3)!
+	t.insert(.get, '/users/{id}', 4)!
+	t.insert(.post, '/users/{id}', 5)!
+	t.insert(.get, '/users/{id}/posts', 6)!
+	t.insert(.get, '/files/{*path}', 7)!
+	t.insert(.get, '/x', 8)!
+	t.insert(.get, '/x/', 9)!
+	t.insert(.get, '/a/b/c/d', 10)!
+	t.insert(.get, '/urn:isbn:123', 11)!
+	t.insert(.get, '/multi', 12)!
+	t.insert(.post, '/multi', 13)!
+	return t
+}
+
+struct MatchCase {
+	method  Method
+	path    string
+	kind    MatchKind
+	handler int = -1
+	allowed []string
+}
+
+fn hit(method Method, path string, handler int) MatchCase {
+	return MatchCase{
+		method:  method
+		path:    path
+		kind:    .hit
+		handler: handler
+	}
+}
+
+fn miss(method Method, path string) MatchCase {
+	return MatchCase{
+		method: method
+		path:   path
+		kind:   .not_found
+	}
+}
+
+fn not_allowed(method Method, path string, allowed []string) MatchCase {
+	return MatchCase{
+		method:  method
+		path:    path
+		kind:    .method_not_allowed
+		allowed: allowed
+	}
+}
+
+fn test_matching() {
+	t := match_trie()!
+	cases := [
+		// Static routes, the root and a literal colon.
+		hit(.get, '/', 0),
+		hit(.get, '/health', 1),
+		hit(.get, '/users', 2),
+		hit(.get, '/urn:isbn:123', 11),
+		// Static > param: `/users/me` wins, `/users/42` falls back to the param.
+		hit(.get, '/users/me', 3),
+		hit(.get, '/users/42', 4),
+		hit(.post, '/users/42', 5),
+		hit(.get, '/users/42/posts', 6),
+		// Backtracking goes by method, not by path: the static branch has no
+		// POST handler, so the param branch serves it.
+		hit(.post, '/users/me', 5),
+		// A wildcard matches the rest including slashes and may be empty.
+		hit(.get, '/files/', 7),
+		hit(.get, '/files/a/b/c', 7),
+		// Trailing slash is strict in both directions.
+		miss(.get, '/files'),
+		miss(.get, '/users/'),
+		miss(.get, '/users/42/'),
+		hit(.get, '/x', 8),
+		hit(.get, '/x/', 9),
+		// An empty segment never becomes a param or a wildcard value.
+		miss(.get, '/users//posts'),
+		miss(.get, '/files//a'),
+		miss(.get, '/a//b/c/d'),
+		// Segment count matters: a prefix of a route is not a route.
+		hit(.get, '/a/b/c/d', 10),
+		miss(.get, '/a/b/c'),
+		miss(.get, '/a/b'),
+		// Case-sensitive, and the path must start with `/`.
+		miss(.get, '/USERS'),
+		miss(.get, 'health'),
+		miss(.get, ''),
+		// 405 carries every method the path accepts, in enum order.
+		not_allowed(.delete, '/multi', ['GET', 'POST']),
+		not_allowed(.post, '/', ['GET']),
+		not_allowed(.head, '/users', ['GET']),
+		not_allowed(.post, '/files/a', ['GET']),
+		// Both matching branches contribute, and a shared method is listed once.
+		not_allowed(.delete, '/users/me', ['GET', 'POST']),
+	]
+	for c in cases {
+		got := t.match(c.method, c.path.bytes())
+		label := '${c.method.str()} ${c.path}'
+		assert got.kind == c.kind, '${label}: kind ${got.kind}, want ${c.kind}'
+		assert got.handler == c.handler, '${label}: handler ${got.handler}, want ${c.handler}'
+		assert got.allowed == c.allowed, '${label}: allowed ${got.allowed}, want ${c.allowed}'
+	}
+}
+
+fn test_matching_on_the_raw_path() {
+	t := match_trie()!
+	// A percent-encoded slash is not a separator: matching runs before decoding.
+	got := t.match(.get, '/users/a%2Fb'.bytes())
+	assert got.kind == .hit
+	assert got.handler == 4
+	// A literal percent-encoded segment is not the static route either.
+	assert t.match(.get, '/health%20'.bytes()).kind == .not_found
+}
+
+fn test_matching_does_not_touch_the_trie() {
+	t := match_trie()!
+	nodes := t.nodes.len
+	t.match(.get, '/users/42/posts'.bytes())
+	t.match(.post, '/users/me'.bytes())
+	assert t.nodes.len == nodes
+	assert t.nodes[walk(t, '/users')].param_name == 'id'
+}
+
+fn test_method_slots_cover_the_enum() {
+	// `record_allowed` loops over `methods` while `Node.handlers` is sized by
+	// `method_count`: a new method must be added to both.
+	assert methods.len == method_count
+	for i, m in methods {
+		assert int(m) == i
+	}
+}
+
+fn test_matching_an_empty_trie() {
+	t := new_trie()
+	got := t.match(.get, '/'.bytes())
+	assert got.kind == .not_found
+	assert got.handler == -1
+	assert got.allowed.len == 0
+}

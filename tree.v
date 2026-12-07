@@ -14,6 +14,10 @@ enum Method {
 
 const method_count = 7
 
+// methods lists the slots in enum order, so a loop over `Node.handlers` needs no
+// unsafe int-to-enum cast. It must stay as long as `method_count`.
+const methods = [Method.get, .post, .put, .patch, .delete, .head, .options]!
+
 // method_from maps a wire method name to its slot. Only the seven methods the
 // router can register are accepted.
 fn method_from(name string) !Method {
@@ -97,6 +101,122 @@ fn new_trie() Trie {
 // access path to the static children.
 fn (t &Trie) child(idx int, seg []u8) int {
 	return t.nodes[idx].static[seg.bytestr()] or { -1 }
+}
+
+// MatchKind classifies the outcome of `match`: a route was found, no route
+// matches the path at all, or the path exists without a handler for the method.
+enum MatchKind {
+	hit
+	not_found
+	method_not_allowed
+}
+
+// MatchResult is the outcome of matching one request. `handler` is set for a
+// hit and `allowed` for a method mismatch, where it lists the methods the path
+// accepts in `Allow` order.
+struct MatchResult {
+	kind    MatchKind
+	handler int = -1
+	allowed []string
+}
+
+// match resolves `path`, matched on its raw percent-encoded bytes, against the
+// trie. Priority is static > param > wildcard regardless of registration order:
+// a lower-priority branch is tried only when the higher-priority one has no
+// handler for `method`, so a static route that shadows a param route still lets
+// the param route serve the methods the static one lacks. A path that exists
+// without a handler for `method` yields `method_not_allowed` with every method
+// the matching branches accept.
+fn (t &Trie) match(method Method, path []u8) MatchResult {
+	if path.len == 0 || path[0] != `/` {
+		return MatchResult{ kind: .not_found }
+	}
+	mut allowed := []string{}
+	handler := t.walk(0, method, path, 1, mut allowed)
+	if handler >= 0 {
+		return MatchResult{
+			kind:    .hit
+			handler: handler
+		}
+	}
+	if allowed.len > 0 {
+		return MatchResult{
+			kind:    .method_not_allowed
+			allowed: allowed
+		}
+	}
+	return MatchResult{ kind: .not_found }
+}
+
+// walk descends from `idx` over the segment of `path` that starts at `pos`. It
+// returns the handler index, or -1 when no branch has one; every terminal node
+// it reaches on the way records its methods into `allowed`, so a path that
+// exists without this method becomes a 405 instead of a 404.
+fn (t &Trie) walk(idx int, method Method, path []u8, pos int, mut allowed []string) int {
+	mut end := pos
+	for end < path.len && path[end] != `/` {
+		end++
+	}
+	seg := path[pos..end]
+	last := end == path.len
+	child := t.child(idx, seg)
+	if child >= 0 {
+		h := t.settle(child, method, path, end, last, mut allowed)
+		if h >= 0 {
+			return h
+		}
+	}
+	// An empty segment is the trailing slash, which is a route of its own and
+	// never a parameter value: `/x` and `/x/` are different paths.
+	if t.nodes[idx].param >= 0 && seg.len > 0 {
+		h := t.settle(t.nodes[idx].param, method, path, end, last, mut allowed)
+		if h >= 0 {
+			return h
+		}
+	}
+	// A wildcard is always the last segment of its pattern, so the rest of the
+	// path is its value and it has no children to descend into. It accepts an
+	// empty value only at the end of the path: a wildcard never spans a double
+	// slash, because an empty segment is a route of its own.
+	if t.nodes[idx].wildcard >= 0 && (seg.len > 0 || last) {
+		wildcard := t.nodes[idx].wildcard
+		h := t.nodes[wildcard].handlers[int(method)]
+		if h >= 0 {
+			return h
+		}
+		t.record_allowed(wildcard, mut allowed)
+	}
+	return -1
+}
+
+// settle finishes a branch at `child`: when the segment ends the path it reads
+// the handler of that node, otherwise it keeps descending. A terminal node with
+// no handler for `method` still contributes its methods to `allowed`.
+fn (t &Trie) settle(child int, method Method, path []u8, end int, last bool, mut allowed []string) int {
+	if !last {
+		return t.walk(child, method, path, end + 1, mut allowed)
+	}
+	h := t.nodes[child].handlers[int(method)]
+	if h >= 0 {
+		return h
+	}
+	t.record_allowed(child, mut allowed)
+	return -1
+}
+
+// record_allowed appends every method node `idx` has a handler for to
+// `allowed`, without duplicates: two matching branches may accept the same
+// method, and `Allow` must list it once. Enum order is the canonical order.
+fn (t &Trie) record_allowed(idx int, mut allowed []string) {
+	for m in methods {
+		if t.nodes[idx].handlers[int(m)] < 0 {
+			continue
+		}
+		name := m.str()
+		if !allowed.contains(name) {
+			allowed << name
+		}
+	}
 }
 
 // insert registers `handler` for `method` and `path`. It returns an error, not
