@@ -53,7 +53,7 @@ pub fn (mut c Ctx) reset() {
 // missing_param builds the message the strict accessors return for an absent,
 // empty or malformed value.
 fn missing_param(kind string, name string) string {
-	return 'vix: missing or empty ${kind} parameter "${name}"'
+	return 'missing or empty ${kind} parameter "${name}"'
 }
 
 // check_alive panics when an accessor touches the borrowed request after the
@@ -61,7 +61,7 @@ fn missing_param(kind string, name string) string {
 // slice.
 fn (c &Ctx) check_alive(accessor string) {
 	if c.expired {
-		panic('vix: ${accessor}() called after the request ended; the request data has been reused by the adapter')
+		panic(err_prefix + '${accessor}() called after the request ended; the request data has been reused by the adapter')
 	}
 }
 
@@ -94,7 +94,7 @@ pub fn (c &Ctx) query(name string) string {
 pub fn (c &Ctx) query_int(name string) !int {
 	s := c.query(name)
 	if s == '' {
-		return error(missing_param('query', name))
+		return vix_error(missing_param('query', name))
 	}
 	return int(strconv.parse_int(s, 10, 32)!)
 }
@@ -124,7 +124,7 @@ pub fn (c &Ctx) param(name string) string {
 pub fn (c &Ctx) param_int(name string) !int {
 	s := c.param(name)
 	if s == '' {
-		return error(missing_param('path', name))
+		return vix_error(missing_param('path', name))
 	}
 	return int(strconv.parse_int(s, 10, 32)!)
 }
@@ -133,7 +133,7 @@ pub fn (c &Ctx) param_int(name string) !int {
 pub fn (c &Ctx) param_i64(name string) !i64 {
 	s := c.param(name)
 	if s == '' {
-		return error(missing_param('path', name))
+		return vix_error(missing_param('path', name))
 	}
 	return strconv.parse_int(s, 10, 64)
 }
