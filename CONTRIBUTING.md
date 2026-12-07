@@ -134,8 +134,7 @@ Never edit such a file by hand — change the generator.
 - One commit = one logical change.
 - Message style: `area: short imperative summary`, for example
   `router: reject duplicate param names at registration`.
-- Reference the decision id when the commit implements one: `plugs: compose once at
-  registration (D43)`.
+- Do not cite `D*`/`E*` ids in commit messages.
 - Do not commit binaries (`bin/`), editor metadata or `.env` files.
 - Do not push to `main` directly; open a branch and a pull request.
 

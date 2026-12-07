@@ -154,10 +154,18 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** `sizeof` of each type is asserted in a test (`HeaderKV` = 2 strings,
   `StateKV` = 2 strings + pointer) so an accidental field addition is caught.
 
-- [ ] **1.2 `ctx.v` — the `Ctx` struct**
+- [x] **1.2 `ctx.v` — the `Ctx` struct**
   Target: `sizeof(Ctx) <= 256` (E46: 224 B costs 59 ns to allocate, 2808 B costs 318 ns).
 
   ```v
+  pub struct RawRequest {
+  pub mut:
+  	method []u8     // borrowed from the adapter, one pointer in Ctx (D58)
+  	path   []u8
+  	query  []u8
+  	body   []u8
+  }
+
   pub struct Ctx {
   pub mut:
   	params  []ParamKV       // copied strings, filled by the router
@@ -165,28 +173,29 @@ decided here and cannot be fixed later without breaking the API.
   	state   []StateKV       // lazily allocated, cleared by reset()
   	app_raw voidptr         // the user's App, see 1.6
   mut:
-  	raw_method []u8         // borrowed from the adapter, private (D47)
-  	raw_path   []u8         // matched by the router before Ctx exists
-  	raw_query  []u8
-  	raw_body   []u8
-  	cached_path string      // one copy per request, not per call (D51)
-  	cached_body string
-  	path_ready  bool
-  	body_ready  bool
+  	raw           &RawRequest = unsafe { nil } // borrowed request data, private (D47, D58)
+  	cached_path   string      // one copy per request, not per call (D51)
+  	cached_body   string
+  	path_ready    bool
+  	body_ready    bool
   	headers_ready bool
-  	expired     bool        // guards raw_* after the request (D56)
+  	expired       bool        // guards raw_* after the request (D56)
   }
   ```
 
-  Budget: 4 raw slices (96 B) + 2 cached strings (48 B) + 3 slices (72 B) + `voidptr`
-  (8 B) + 5 flags ≈ 230 B, under the 256 B limit. `query_string()` is not cached — it is read
-  rarely and copying it per call is cheaper than 24 B of struct on every request.
+  Budget: a slice is 48 B on V 0.5.3, so the four raw slices cannot sit in `Ctx` directly
+  (E80: that is 400 B). They live behind one `&RawRequest` pointer: 3 collection slices
+  (144 B) + 2 cached strings (48 B) + `voidptr` (8 B) + pointer (8 B) + 4 flags ≈ 216 B,
+  under the 256 B limit. `query_string()` is not cached — it is read rarely and copying it
+  per call is cheaper than 24 B of struct on every request.
 
   Rules that must not be broken:
 
   - **No `http.Request` inside** (E46: 2808 B, 318 ns per request).
   - **Borrowed data is private** (D47). A `[]u8` that outlives the request is a use-after-free
     that V cannot express; the only safe surface is a copying accessor.
+  - **`RawRequest` is adapter-owned and reused** across requests on the same connection or
+    worker; `Ctx` only points at it (D58).
   - The two `cached_*` strings exist so an accessor copies once, not per call (D51).
 
   **Done when:** a test asserts `sizeof(Ctx) <= 256`, and `v -prod test .` still passes
@@ -1015,7 +1024,8 @@ gap; a phase with no decision is scope creep.
 | D34 response sugar on Ctx | 1.7 |
 | D35 no OpenAPI | — (v0.2) |
 | D36 named routes | 2.4, 2.5 |
-| D37 small Ctx | 1.2 |
+| D37 small Ctx (partly superseded by D58) | 1.2 |
+| D58 raw request behind one pointer | 1.2 |
 | D38 naming strategy by scale | 2.4, 2.6 |
 | D39 partial naming, route_id | 7.2 |
 | D40 per-module enums | 2.4 |
