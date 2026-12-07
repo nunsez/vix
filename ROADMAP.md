@@ -821,20 +821,27 @@ that has to assemble a fake transport checks the transport, not the limit.
   **Done when:** each limit has a test that trips it and asserts the status and the error
   shape.
 
-- [ ] **4.8 Graceful shutdown**
+- [x] **4.8 Graceful shutdown**
   Stop accepting new connections, let in-flight requests finish, close streams, then exit;
   bounded by `shutdown_timeout` (G1). `SIGTERM`/`SIGINT` handled in `run()`.
 
   **Done when:** a fake adapter test starts a slow handler, triggers shutdown, and asserts the
   handler completes and no new request is accepted.
 
-- [ ] **4.9 Panic recovery and hooks**
+  Delivered as `App.stop()` plus the atomic flag the dispatcher reads: the signal handlers only
+  raise the flag and a watcher goroutine turns it into `stop`, because a signal context cannot
+  take a lock (D78). Closing an open stream stays with the adapter (5.3).
+
+- [x] **4.9 Panic recovery and hooks**
   `app.error_handler(fn (c &Ctx, err IError) Response)` and
   `app.on_status(fn (c &Ctx, resp Response) Response)` (D14). A panic before headers is a
   500; a panic inside a started `Stream` closes the connection (G4).
 
   **Done when:** a panicking handler returns 500 with a logged stack, and a panic during a
   stream closes the connection without corrupting the response.
+
+  The stack is not reachable: `recover()` returns only the message (E107), so the log line
+  carries the method and the route pattern instead. The started-stream half is 5.3.
 
 - [x] **4.10 Per-route body limit**
   `RouteOpts.max_body_size` and `Group.max_body_size(limit)` set the largest body a route accepts;
@@ -849,10 +856,10 @@ that has to assemble a fake transport checks the transport, not the limit.
   `App.check_body_size` answers for the matched route without running a handler, and a path
   that matches nothing gets the application limit.
 
-**Public API:** `App`, `new`, `Options`, `Server`, `configure`, `serve`, `serve_into`,
-`vix.test.new`, `Client`, `TestResponse`, `Limits`, `Limits.check_body_size`,
-`Limits.check_headers`, `App.check_body_size`, `RouteOpts.max_body_size`,
-`Group.max_body_size`, `Ctx.remaining`, `Ctx.timed_out`.
+**Public API:** `App`, `new`, `Options`, `Server`, `configure`, `serve`, `serve_into`, `stop`,
+`error_handler`, `on_status`, `vix.test.new`, `Client`, `TestResponse`, `Limits`,
+`Limits.check_body_size`, `Limits.check_headers`, `App.check_body_size`,
+`RouteOpts.max_body_size`, `Group.max_body_size`, `Ctx.remaining`, `Ctx.timed_out`.
 
 **Gate**
 
@@ -1109,6 +1116,7 @@ and covered by a test. Remove what
 | 3 | chain composed once; 3 plugs ≈ 9 ns |
 | 4 | `reset()` complete after 10k client requests |
 | 4 | each limit trips with its status and returns its concurrency slot |
+| 4 | a shutdown refuses new requests, waits for the running ones and is bounded by the timeout |
 | 5 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
 | 5 | `worker_state` is leased per request, never thread-local (D65) |
 | 7 | every example builds with `-prod` on linux and macos |
@@ -1194,3 +1202,5 @@ gap; a phase with no decision is scope creep.
 | D73 `configure` merges the unset options | 4.3 |
 | D76 request limits are enforced by the dispatcher | 4.7 |
 | D77 a route declares its own body limit | 4.10 |
+| D78 graceful shutdown, `stop`, signal watcher | 4.8 |
+| D79 panic recovery, `error_handler`, `on_status` | 4.9 |

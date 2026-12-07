@@ -4,6 +4,10 @@ import os
 import strconv
 import time
 
+// default_shutdown_timeout is how long a graceful shutdown waits for the
+// in-flight requests when neither the code nor the environment set a timeout.
+const default_shutdown_timeout = 10 * time.second
+
 // Options is the deployment configuration of an application. A field left at its
 // zero value is taken from the environment by `from_env`, and a value written in
 // code wins over the environment.
@@ -75,6 +79,14 @@ fn (o Options) from_lookup(lookup fn (key string) string) !Options {
 		}
 	}
 	return out
+}
+
+// shutdown_limit is the resolved shutdown timeout: the configured value, or the
+// default when the code and the environment left it unset. The zero means "unset"
+// like every other `Options` field, so the default lives here and not in the
+// struct.
+fn (o Options) shutdown_limit() time.Duration {
+	return if o.shutdown_timeout > 0 { o.shutdown_timeout } else { default_shutdown_timeout }
 }
 
 // env_from parses the run mode. Only the two spellings the enum has are

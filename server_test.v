@@ -1,6 +1,12 @@
 module vix
 
 import os
+import sync.stdatomic
+import time
+
+// C.raise sends a signal to the calling thread, which is how the test triggers the
+// termination path without a shell.
+fn C.raise(sig int) int
 
 // ServerState is the app struct of this file. The fake adapter serves a request
 // through the real chain, so a hit here proves the request reached the user's
@@ -27,18 +33,85 @@ mut:
 	requests  []&RawRequest
 	responses []Response
 	opts      Options
-	stopped   bool
+	stopped   u64 // atomic: `shutdown` runs on the goroutine that calls `stop`
 }
 
 fn (mut f FakeServer) run(app &App, opts Options) ! {
 	f.opts = opts
 	for raw in f.requests {
+		if stdatomic.load_u64(&f.stopped) != 0 {
+			return
+		}
 		f.responses << app.serve(raw)
 	}
 }
 
 fn (mut f FakeServer) shutdown() ! {
-	f.stopped = true
+	stdatomic.store_u64(&f.stopped, 1)
+}
+
+// BlockingServer is the adapter that stays in `run` until `shutdown` is called,
+// which is what a transport does: the accept loop ends when the server is told to
+// stop. It is how a test drives `run`, the signal path and the shutdown wait
+// without a socket.
+struct BlockingServer {
+mut:
+	started   chan bool
+	closed    chan bool
+	shutdowns u64 // atomic
+}
+
+fn (mut b BlockingServer) run(_ &App, _ Options) ! {
+	b.started <- true
+	_ := <-b.closed
+}
+
+fn (mut b BlockingServer) shutdown() ! {
+	if stdatomic.fetch_add_u64(&b.shutdowns, 1) == 0 {
+		b.closed <- true
+	}
+}
+
+// serve_async serves one request on its own goroutine and reports the response.
+fn serve_async(app &App, raw &RawRequest, done chan Response) {
+	done <- app.serve(raw)
+}
+
+// run_async runs the app with `server` on its own goroutine, the way `main` does,
+// and reports when the adapter returned.
+fn run_async(app &App, server Server, done chan bool) {
+	app.run(server) or { eprintln('run failed: ${err.msg()}') }
+	done <- true
+}
+
+// stop_async stops the app on its own goroutine, so a test can keep the
+// application's own thread free for the in-flight request.
+fn stop_async(app &App, done chan bool) {
+	app.stop() or { eprintln('stop failed: ${err.msg()}') }
+	done <- true
+}
+
+// server_header returns the first value of `name` in a response, or `''`.
+fn server_header(r Response, name string) string {
+	for h in r.headers {
+		if h.key == name {
+			return h.value
+		}
+	}
+	return ''
+}
+
+// wait_until polls `check` until it is true or the deadline passes. The shutdown
+// path is asynchronous by design, so a test cannot assert on it in one line.
+fn wait_until(check fn () bool, timeout time.Duration) bool {
+	deadline := time.sys_mono_now() + u64(timeout)
+	for time.sys_mono_now() < deadline {
+		if check() {
+			return true
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	return check()
 }
 
 // server_app returns an app with one route that records a hit and echoes the
@@ -127,4 +200,235 @@ fn test_run_reports_a_broken_environment() {
 	}
 	os.unsetenv('VIX_WORKERS')
 	assert false, 'a malformed VIX_WORKERS must fail the start'
+}
+
+// slow_app returns an app whose `/slow` route blocks until the test sends on
+// `released`, so a shutdown has an in-flight request to wait for.
+fn slow_app(state &ServerState, started chan bool, released chan bool) !&App {
+	app := new(state)
+	app.routes(fn [started, released] (mut r Router) ! {
+		r.get('/slow', fn [started, released] (mut c Ctx) !Response {
+			started <- true
+			_ := <-released
+			c.app[ServerState]().hit()
+			return text('slow')
+		})!
+		r.get('/users', fn (mut c Ctx) !Response {
+			c.app[ServerState]().hit()
+			return text('users')
+		})!
+	})!
+	return app
+}
+
+// panicking_plug is the plug that proves the panic guard covers the chain and not
+// only the handler.
+fn panicking_plug(_ Handler) Handler {
+	return fn (mut _ Ctx) !Response {
+		panic('plug boom')
+	}
+}
+
+fn test_stop_refuses_a_new_request() {
+	state := &ServerState{}
+	app := server_app(state)!
+	app.stop()!
+	resp := app.serve(server_request('GET', '/users'))
+	assert resp.status == 503, 'expected 503, got ${resp.status}'
+	assert server_body_text(resp).contains('shutting_down'), server_body_text(resp)
+	assert state.hits == 0, 'a refused request must not reach the handler'
+}
+
+fn test_stop_waits_for_the_inflight_request() {
+	state := &ServerState{}
+	started := chan bool{}
+	released := chan bool{}
+	app := slow_app(state, started, released)!
+	served := chan Response{}
+	spawn serve_async(app, server_request('GET', '/slow'), served)
+	_ := <-started
+	stopped := chan bool{}
+	spawn stop_async(app, stopped)
+	released <- true
+	_ := <-stopped
+	assert state.hits == 1, 'the shutdown must wait for the in-flight request'
+	assert server_body_text(<-served) == 'slow'
+}
+
+fn test_stop_times_out_with_a_stuck_request() {
+	state := &ServerState{}
+	started := chan bool{}
+	released := chan bool{}
+	app := slow_app(state, started, released)!
+	app.configure(shutdown_timeout: 20 * time.millisecond)
+	served := chan Response{}
+	spawn serve_async(app, server_request('GET', '/slow'), served)
+	_ := <-started
+	mut timed_out := false
+	app.stop() or { timed_out = err.msg().contains('timed out') }
+	assert timed_out, 'a request still running at the deadline must be reported'
+	released <- true
+	_ := <-served
+}
+
+fn test_shutdown_lets_the_inflight_request_finish_and_refuses_the_next() {
+	state := &ServerState{}
+	started := chan bool{}
+	released := chan bool{}
+	app := slow_app(state, started, released)!
+	server := &FakeServer{
+		requests: [server_request('GET', '/slow'), server_request('GET', '/users')]
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
+	_ := <-started
+	stopped := chan bool{}
+	spawn stop_async(app, stopped)
+	assert wait_until(fn [server] () bool {
+		return stdatomic.load_u64(&server.stopped) != 0
+	}, 2 * time.second), 'the shutdown must reach the adapter'
+	released <- true
+	_ := <-stopped
+	_ := <-finished
+	assert server.responses.len == 1, 'the adapter served a request after shutdown'
+	assert server_body_text(server.responses[0]) == 'slow', server_body_text(server.responses[0])
+}
+
+fn test_stop_shuts_down_the_adapter_once() {
+	app := server_app(&ServerState{})!
+	server := &BlockingServer{
+		started: chan bool{}
+		closed:  chan bool{}
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
+	_ := <-server.started
+	app.stop()!
+	app.stop()!
+	_ := <-finished
+	assert server.shutdowns == 1, 'shutdown must reach the adapter once, got ${server.shutdowns}'
+	resp := app.serve(server_request('GET', '/users'))
+	assert resp.status == 503, 'expected 503, got ${resp.status}'
+}
+
+fn test_sigterm_stops_the_server() {
+	app := server_app(&ServerState{})!
+	server := &BlockingServer{
+		started: chan bool{}
+		closed:  chan bool{}
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
+	_ := <-server.started
+	C.raise(int(os.Signal.term))
+	assert wait_until(fn [server] () bool {
+		return stdatomic.load_u64(&server.shutdowns) > 0
+	}, 2 * time.second), 'SIGTERM must shut the adapter down'
+	_ := <-finished
+	resp := app.serve(server_request('GET', '/users'))
+	assert resp.status == 503, 'expected 503, got ${resp.status}'
+}
+
+fn test_panic_in_a_handler_becomes_500() {
+	app := new(&ServerState{})
+	app.routes(fn (mut r Router) ! {
+		r.get('/boom', fn (mut _ Ctx) !Response {
+			panic('kaboom')
+		})!
+	})!
+	resp := app.serve(server_request('GET', '/boom'))
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+	assert server_body_text(resp).contains('kaboom'), server_body_text(resp)
+	assert resp.headers.len == 1, 'the panic response must carry a content type'
+}
+
+fn test_panic_in_a_plug_becomes_500() {
+	app := new(&ServerState{})
+	app.routes(fn (mut r Router) ! {
+		r.get('/boom', fn (mut _ Ctx) !Response {
+			return text('unreachable')
+		}, plugs: [panicking_plug])!
+	})!
+	resp := app.serve(server_request('GET', '/boom'))
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+	assert server_body_text(resp).contains('plug boom'), server_body_text(resp)
+}
+
+fn test_error_handler_renders_every_failure() {
+	app := new(&ServerState{})
+	app.error_handler(fn (_ &Ctx, err IError) Response {
+		return text('custom: ${err.msg()}').status(418)
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/gone', fn (mut _ Ctx) !Response {
+			return fail(status: 404, code: 'gone', message: 'the thing is gone')
+		})!
+		r.get('/boom', fn (mut _ Ctx) !Response {
+			panic('kaboom')
+		})!
+	})!
+	handler_error := app.serve(server_request('GET', '/gone'))
+	assert handler_error.status == 418, 'expected 418, got ${handler_error.status}'
+	assert server_body_text(handler_error) == 'custom: the thing is gone', server_body_text(handler_error)
+	miss := app.serve(server_request('GET', '/nope'))
+	assert miss.status == 418, 'expected 418 for a miss, got ${miss.status}'
+	panicked := app.serve(server_request('GET', '/boom'))
+	assert panicked.status == 418, 'expected 418 for a panic, got ${panicked.status}'
+	assert server_body_text(panicked) == 'custom: kaboom', server_body_text(panicked)
+}
+
+fn test_on_status_sees_every_response() {
+	app := new(&ServerState{})
+	app.on_status(fn (_ &Ctx, resp Response) Response {
+		return resp.header_custom('X-Request-ID', 'abc')
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/users', fn (mut _ Ctx) !Response {
+			return text('ok')
+		})!
+	})!
+	hit := app.serve(server_request('GET', '/users'))
+	assert server_header(hit, 'X-Request-ID') == 'abc', server_header(hit, 'X-Request-ID')
+	miss := app.serve(server_request('GET', '/nope'))
+	assert miss.status == 404, 'expected 404, got ${miss.status}'
+	assert server_header(miss, 'X-Request-ID') == 'abc', 'the hook must see a rendered error too'
+}
+
+fn test_a_panicking_error_handler_falls_back() {
+	app := new(&ServerState{})
+	app.error_handler(fn (_ &Ctx, _ IError) Response {
+		panic('handler boom')
+	})
+	miss := app.serve(server_request('GET', '/nope'))
+	assert miss.status == 404, 'expected 404, got ${miss.status}'
+	assert server_body_text(miss).contains('not_found'), server_body_text(miss)
+}
+
+fn test_a_panicking_on_status_keeps_the_response() {
+	app := new(&ServerState{})
+	app.on_status(fn (_ &Ctx, _ Response) Response {
+		panic('hook boom')
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/users', fn (mut _ Ctx) !Response {
+			return text('ok')
+		})!
+	})!
+	resp := app.serve(server_request('GET', '/users'))
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert server_body_text(resp) == 'ok', server_body_text(resp)
+}
+
+fn test_the_dispatcher_negotiates_the_error_body() {
+	app := server_app(&ServerState{})!
+	raw := &RawRequest{
+		method:  'GET'.bytes()
+		path:    '/nope'.bytes()
+		headers: 'Accept: application/problem+json\r\n'.bytes()
+	}
+	resp := app.serve(raw)
+	assert resp.status == 404, 'expected 404, got ${resp.status}'
+	assert server_header(resp, 'Content-Type').starts_with('application/problem+json'), server_header(resp,
+		'Content-Type')
+	assert server_body_text(resp).contains('"code":"not_found"'), server_body_text(resp)
 }

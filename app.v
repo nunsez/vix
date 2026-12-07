@@ -1,12 +1,23 @@
 module vix
 
+import os
 import sync.stdatomic
 import time
 
+// signal_poll_interval is how often the watcher asks whether a termination
+// signal arrived. A signal handler runs in a signal context, where only an
+// atomic store is safe, so it raises a flag and the watcher does the shutdown.
+const signal_poll_interval = 10 * time.millisecond
+
+// drain_poll_interval is how often the shutdown wait asks whether the last
+// in-flight request has finished.
+const drain_poll_interval = 1 * time.millisecond
+
 // App is one application: the router, the pointer to the user's own struct, the
-// closure that keeps that struct reachable, the deployment settings and the
-// request limits. It must be created with `new`; `listen` and `configure` set the
-// settings and `run` serves the application through a server adapter.
+// closure that keeps that struct reachable, the deployment settings, the request
+// limits and the error hooks. It must be created with `new`; `listen` and
+// `configure` set the settings, `error_handler` and `on_status` set the hooks, and
+// `run` serves the application through a server adapter.
 @[heap]
 pub struct App {
 mut:
@@ -16,6 +27,17 @@ mut:
 	opts      Options
 	limits    Limits // resolved once, so a request reads no defaults
 	inflight  u64    // concurrency slots in use, changed with atomics
+	stopping  u64    // 1 once a shutdown started; new requests are refused
+	signaled  u64    // 1 once a termination signal arrived
+	running   u64    // 1 while `run` serves, read by the signal watcher
+	serving   u64    // 1 between `run` taking the adapter and releasing it
+	env       Env    // resolved run mode, read by the error renderer
+	server    Server
+	on_signal os.SignalHandler             = unsafe { nil }
+	prev_term os.SignalHandler             = unsafe { nil }
+	prev_int  os.SignalHandler             = unsafe { nil }
+	error_fn  fn (&Ctx, IError) Response   = unsafe { nil }
+	status_fn fn (&Ctx, Response) Response = unsafe { nil }
 }
 
 // new returns an application whose handler state is the user's struct, reachable
@@ -81,19 +103,155 @@ pub fn (mut a App) listen(addr string) &App {
 	return a.configure(Options{ addr: addr })
 }
 
+// error_handler sets the function that renders a failure and returns the app, so
+// the bootstrap reads top to bottom. It replaces the built-in renderer for every
+// error the dispatcher produces — a handler error, a limit violation, a 404, a 405
+// and a recovered panic — and a panic inside the hook itself is logged and falls
+// back to the built-in renderer instead of escaping:
+//
+//	app.error_handler(fn (c &vix.Ctx, err IError) vix.Response {
+//		return vix.text(err.msg()).status(500)
+//	})
+//
+// A hook that wants the status an `HttpError` carries recovers it with
+// `err is vix.HttpError`.
+pub fn (mut a App) error_handler(f fn (c &Ctx, err IError) Response) &App {
+	a.error_fn = f
+	return a
+}
+
+// on_status sets the function that sees every response before it leaves the
+// application and returns the app. It runs once per request — for a handler
+// response, a rendered error, a 404, a 405 and a limit rejection — and its result
+// is what the adapter writes, so it is the place for a header every response
+// carries. A panic inside the hook is logged and the response it was given is
+// kept:
+//
+//	app.on_status(fn (c &vix.Ctx, resp vix.Response) vix.Response {
+//		return resp.header_custom('X-Request-ID', request_id(c))
+//	})
+pub fn (mut a App) on_status(f fn (c &Ctx, resp Response) Response) &App {
+	a.status_fn = f
+	return a
+}
+
 // run serves the application with `server` and returns when the adapter stops.
 // The settings are resolved from the environment here, after the values written
 // in code, and handed to the adapter; the adapter owns the transport, so its own
 // configuration is the constructor's job:
 //
 //	app.listen(':8080').run(fast.new())!
+//
+// `run` also handles `SIGTERM` and `SIGINT`: the signal raises a flag, a watcher
+// goroutine calls `stop`, and the adapter is told to stop accepting while the
+// in-flight requests finish. A shutdown that outlives `shutdown_timeout` is
+// logged, not fatal — the adapter has already been told to stop.
 pub fn (mut a App) run(server Server) ! {
 	a.opts = a.opts.from_env()!
 	a.opts.limits = a.limits
+	a.opts.shutdown_timeout = a.opts.shutdown_limit()
+	a.env = a.opts.env or { Env.dev }
+	a.server = server
+	stdatomic.store_u64(&a.signaled, 0)
+	a.install_signals()!
+	stdatomic.store_u64(&a.serving, 1)
+	stdatomic.store_u64(&a.running, 1)
+	defer {
+		stdatomic.store_u64(&a.serving, 0)
+		stdatomic.store_u64(&a.running, 0)
+		a.restore_signals()
+		// A shutdown that already started has had its wait; a second one here would
+		// give a stuck request another full timeout.
+		if stdatomic.load_u64(&a.stopping) == 0 {
+			a.drain() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
+		}
+	}
+	app := &a
+	spawn watch_signals(app)
 	// The interface methods are mutable, and a mutable method cannot be called on
 	// an immutable binding.
 	mut adapter := server
 	return adapter.run(a, a.opts)
+}
+
+// stop starts a graceful shutdown and waits for the requests already running. New
+// requests are refused with a 503 from the moment it starts, the adapter is told
+// to stop accepting, and `run` returns once the adapter does. The wait is bounded
+// by `shutdown_timeout`; a second call only waits. A call before `run` has no
+// adapter to stop and returns after the in-flight requests finish.
+//
+// It is safe to call from any goroutine, and it is what a signal watcher and a
+// health endpoint use.
+pub fn (mut a App) stop() ! {
+	mut failure := ?IError(none)
+	if stdatomic.compare_and_swap_u64(&a.stopping, 0, 1) && stdatomic.load_u64(&a.serving) != 0 {
+		mut adapter := a.server
+		adapter.shutdown() or { failure = err }
+	}
+	a.drain()!
+	if err := failure {
+		return err
+	}
+}
+
+// install_signals registers the termination handlers. The handler only raises an
+// atomic flag: a signal context allows nothing else, and the watcher goroutine
+// turns the flag into a `stop`. The closure is kept in `on_signal`, so it stays
+// alive for as long as the adapter is running.
+fn (mut a App) install_signals() ! {
+	app := &a
+	handler := fn [app] (_ os.Signal) {
+		stdatomic.store_u64(&app.signaled, 1)
+	}
+	prev_term := os.signal_opt(.term, handler)!
+	prev_int := os.signal_opt(.int, handler) or {
+		os.signal_opt(.term, prev_term) or {}
+		return err
+	}
+	// The field takes ownership only after both handlers are replaced: the OS still
+	// points at the previous closure until then, and V frees a closure as soon as
+	// nothing references it.
+	a.on_signal = handler
+	a.prev_term = prev_term
+	a.prev_int = prev_int
+}
+
+// restore_signals puts back the handlers `install_signals` replaced, so a second
+// `run` — or the process after `run` returns — keeps the default disposition.
+fn (mut a App) restore_signals() {
+	os.signal_opt(.term, a.prev_term) or {}
+	os.signal_opt(.int, a.prev_int) or {}
+}
+
+// watch_signals turns the flag a termination signal raises into a shutdown. It
+// polls, because a signal context cannot wait on a lock or a channel, and it
+// exits when `run` returns so an application that stops on its own leaves no
+// goroutine behind.
+fn watch_signals(app &App) {
+	for stdatomic.load_u64(&app.running) != 0 {
+		if stdatomic.load_u64(&app.signaled) != 0 {
+			app.stop() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
+			return
+		}
+		time.sleep(signal_poll_interval)
+	}
+}
+
+// drain waits until no request is in flight, bounded by `shutdown_timeout`. A
+// request that is still running at the deadline is reported, not waited for: the
+// process is about to exit either way, and an unbounded wait would hang it.
+fn (a &App) drain() ! {
+	deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+	for {
+		left := stdatomic.load_u64(&a.inflight)
+		if left == 0 {
+			return
+		}
+		if time.sys_mono_now() >= deadline {
+			return vix_error('shutdown timed out with ${left} requests in flight')
+		}
+		time.sleep(drain_poll_interval)
+	}
 }
 
 // serve is the entry point of every adapter: it resolves the method, matches the
@@ -120,34 +278,133 @@ pub fn (a &App) serve(raw &RawRequest) Response {
 // taken a 503 and a request that outlives its deadline a 504. The body limit needs
 // the matched route, so it is checked in the dispatch; the error is rendered by
 // the same renderer as any other failure.
+//
+// A request that arrives after `stop` started is refused with a 503 without
+// touching the chain, and a panic anywhere below this point is rendered as a 500
+// instead of reaching the adapter. Every response, on every path, passes through
+// the `on_status` hook once.
 pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
 	c.reset()
 	c.app_raw = a.app_raw
 	c.raw = raw
-	// The expiry mark is set on every path out of this function, including the
-	// limit rejections, so a retained `&Ctx` can never read reused request data.
+	mut response := Response{}
+	if stdatomic.load_u64(&a.stopping) != 0 {
+		response = a.fail_response(mut c, fail(
+			status:  503
+			code:    'shutting_down'
+			message: 'server is shutting down'
+		))
+	} else {
+		limits := a.limits
+		count := if raw.header_count > 0 { raw.header_count } else { header_count(raw.headers) }
+		if err := limits.headers_error(count, raw.headers.len) {
+			response = a.fail_response(mut c, err)
+		} else if !a.acquire(limits.max_concurrent) {
+			response = a.fail_response(mut c, limits.busy_error())
+		} else {
+			c.deadline = time.sys_mono_now() + u64(limits.request_timeout)
+			a.dispatch_guarded(mut c, raw, &response)
+			// The slot is released in a straight line, not in a defer: the panic guard
+			// below never lets an unwind past it, and a defer would link a panic frame
+			// into every request.
+			a.release()
+		}
+	}
+	// The hook gets its own copy of the response, so a hook that panics leaves the
+	// original in place; a request without a hook pays no copy.
+	if a.status_fn != unsafe { nil } {
+		mut hooked := response
+		a.status_guarded(mut c, response, &hooked)
+		response = hooked
+	}
+	// The expiry mark is set on the single path out of the function, after the
+	// hooks, so a retained `&Ctx` can never read reused request data. Every call
+	// below this point is under its own recover frame, so no panic skips it.
+	c.expired = true
+	return response
+}
+
+// dispatch_guarded runs the match and the chain under the one recover frame of a
+// request. `recover()` must be called directly in a defer block, and a function
+// that recovers returns the zero value of its result type, so the response is
+// written through a pointer instead of returned. A panic that reaches here is
+// logged with the request identity and rendered as a 500: the adapter sees a
+// normal response, and the concurrency slot is still released by the caller.
+fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest, out &Response) {
 	defer {
-		c.expired = true
+		if msg := recover() {
+			unsafe {
+				*out = a.panic_response(mut c, msg)
+			}
+		}
 	}
-	limits := a.limits
-	count := if raw.header_count > 0 { raw.header_count } else { header_count(raw.headers) }
-	if err := limits.headers_error(count, raw.headers.len) {
-		return render(err, RenderOpts{})
-	}
-	if !a.acquire(limits.max_concurrent) {
-		return render(limits.busy_error(), RenderOpts{})
-	}
-	// The slot is returned on every path out of the function after the acquire, so
-	// an early return or a recovered panic cannot leak one.
-	defer {
-		a.release()
-	}
-	c.deadline = time.sys_mono_now() + u64(limits.request_timeout)
 	mut response := a.dispatch_into(mut c, raw)
 	if c.timed_out() {
-		response = render(limits.timeout_error(), RenderOpts{})
+		response = a.fail_response(mut c, a.limits.timeout_error())
 	}
-	return response
+	unsafe {
+		*out = response
+	}
+}
+
+// status_guarded applies the `on_status` hook under its own recover frame: a hook
+// that panics is logged and the response it was given is kept, because a
+// post-processing failure must not turn a 200 into an empty one. `out` starts as
+// the unmodified response for exactly that case.
+fn (a &App) status_guarded(mut c Ctx, response Response, out &Response) {
+	if a.status_fn == unsafe { nil } {
+		return
+	}
+	defer {
+		if msg := recover() {
+			eprintln('${err_prefix}on_status panicked: ${msg}')
+		}
+	}
+	unsafe {
+		*out = a.status_fn(&c, response)
+	}
+}
+
+// fail_response renders a failure: the `error_handler` hook when one is set and
+// the built-in renderer otherwise. The hook runs under its own recover frame, so a
+// panicking error handler is logged and the built-in body is what the client gets.
+fn (a &App) fail_response(mut c Ctx, err IError) Response {
+	opts := RenderOpts{
+		accept: c.header(.accept)
+		env:    a.env
+	}
+	if a.error_fn == unsafe { nil } {
+		return render(err, opts)
+	}
+	// The built-in body is rendered first and kept if the hook panics.
+	mut out := render(err, opts)
+	a.error_guarded(mut c, err, &out)
+	return out
+}
+
+// error_guarded calls the `error_handler` hook inside a recover frame. `out` holds
+// the built-in body before the call, so a panicking hook leaves it in place.
+fn (a &App) error_guarded(mut c Ctx, err IError, out &Response) {
+	defer {
+		if msg := recover() {
+			eprintln('${err_prefix}error_handler panicked: ${msg}')
+		}
+	}
+	unsafe {
+		*out = a.error_fn(&c, err)
+	}
+}
+
+// panic_response turns a recovered panic into a 500. V's `recover()` returns only
+// the message, so the log line carries the request identity instead of a stack
+// trace: the method and the route pattern say where the panic happened.
+fn (a &App) panic_response(mut c Ctx, msg string) Response {
+	eprintln('${err_prefix}panic on ${c.method().str()} ${c.route()}: ${msg}')
+	return a.fail_response(mut c, fail(
+		status:  500
+		code:    'internal'
+		message: msg
+	))
 }
 
 // check_body_size returns the error a body of `length` bytes violates for the route
@@ -202,14 +459,17 @@ fn (a &App) release() {
 // application limit.
 fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 	method := method_from(raw.method.bytestr()) or {
-		return render(fail(status: 405, code: 'method_not_allowed', message: err.msg()),
-			RenderOpts{})
+		return a.fail_response(mut c, fail(
+			status:  405
+			code:    'method_not_allowed'
+			message: err.msg()
+		))
 	}
 	c.method = method
 	c.params.clear()
 	result := a.router.trie.match(method, raw.path)
 	if err := a.limits.body_error(i64(raw.body.len), a.matched_body_limit(result)) {
-		return render(err, RenderOpts{})
+		return a.fail_response(mut c, err)
 	}
 	match result.kind {
 		.hit {
@@ -218,24 +478,22 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 			if entry.has_params {
 				extract_params(entry.segments, raw.path, mut c.params)
 			}
-			return entry.handler(mut c) or { render(err, RenderOpts{}) }
+			return entry.handler(mut c) or { a.fail_response(mut c, err) }
 		}
 		.method_not_allowed {
 			allowed := result.allowed.join(', ')
-			return render(fail(
+			return a.fail_response(mut c, fail(
 				status:  405
 				code:    'method_not_allowed'
 				message: 'route does not accept ${method.str()}'
-			),
-				RenderOpts{}).header(.allow, allowed)
+			)).header(.allow, allowed)
 		}
 		.not_found {
-			return render(fail(
+			return a.fail_response(mut c, fail(
 				status:  404
 				code:    'not_found'
 				message: 'no route for ${raw.path.bytestr()}'
-			),
-				RenderOpts{})
+			))
 		}
 	}
 }
