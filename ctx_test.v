@@ -69,12 +69,32 @@ fn test_param_table() {
 		ParamKV{
 			key:   'raw'
 			value: 'a+b'
+		}
+		ParamKV{
+			key:   'tail'
+			value: 'x%41'
 		},
 	]
 	assert c.param('slug') == 'a/b'
 	assert c.param('name') == 'hello world'
 	assert c.param('raw') == 'a+b', '`+` is not a space in a path segment'
+	assert c.param('tail') == 'xA', 'an escape at the end of the value must be decoded'
 	assert c.param('missing') == ''
+}
+
+fn test_param_returns_a_copy() {
+	mut c := fixture(path: '/x')
+	c.params = [
+		ParamKV{
+			key:   'id'
+			value: '42'
+		},
+	]
+	got := c.param('id')
+	assert got == '42'
+	unsafe {
+		assert got.str != c.params[0].value.str, 'param() must copy, not alias the stored value'
+	}
 }
 
 fn test_param_int_strict() {
@@ -113,7 +133,7 @@ fn test_param_int_strict() {
 fn test_query_table() {
 	mut c := fixture(
 		path:  '/x'
-		query: 'a=1&b=two%20words&c=&d=%2Fpath&e=a+b&na%6De=encoded&dup=first&dup=second'
+		query: 'a=1&b=two%20words&c=&d=%2Fpath&e=a+b&na%6De=encoded&dup=first&dup=second&tail=x%41'
 	)
 	assert c.query('a') == '1'
 	assert c.query('b') == 'two words'
@@ -122,8 +142,22 @@ fn test_query_table() {
 	assert c.query('e') == 'a b'
 	assert c.query('name') == 'encoded', 'a percent-encoded key must match'
 	assert c.query('dup') == 'first', 'the first value wins'
+	assert c.query('tail') == 'xA', 'an escape at the end of the value must be decoded'
 	assert c.query('missing') == ''
 	assert c.query('') == '', 'an empty key is never matched'
+}
+
+fn test_query_returns_a_copy() {
+	mut c := fixture(path: '/x', query: 'a=1')
+	got := c.query('a')
+	assert got == '1'
+	raw := find_query_value(c.raw.query, 'a') or {
+		assert false, 'the fixture must contain the value'
+		return
+	}
+	unsafe {
+		assert got.str != raw.data, 'query() must copy, not alias the borrowed query'
+	}
 }
 
 fn test_query_encoded_key_case() {

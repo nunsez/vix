@@ -86,7 +86,7 @@ pub fn (c &Ctx) query(name string) string {
 		return ''
 	}
 	raw := find_query_value(c.raw.query, name) or { return '' }
-	return percent_decode(raw, true)
+	return percent_decode(raw.data, raw.len, true)
 }
 
 // query_int parses a query parameter strictly. A missing, empty or malformed
@@ -113,7 +113,7 @@ pub fn (c &Ctx) query_string() string {
 pub fn (c &Ctx) param(name string) string {
 	for p in c.params {
 		if p.key == name {
-			return percent_decode(p.value.bytes(), false)
+			return percent_decode(p.value.str, p.value.len, false)
 		}
 	}
 	return ''

@@ -45,40 +45,55 @@ fn key_eq(raw []u8, name string, plus_is_space bool) bool {
 }
 
 // percent_decode decodes percent escapes and, when `plus_is_space` is set, `+`
-// to a space. A value without escapes is copied as is, without a builder. A
-// malformed escape stays literal, so no byte is ever lost.
-fn percent_decode(raw []u8, plus_is_space bool) string {
+// to a space. It reads `len` bytes from `data`, which is either an adapter
+// slice or the bytes of a string, so neither caller copies the value before
+// decoding it. A value without escapes is copied once; a value with escapes is
+// decoded into one buffer. A malformed escape stays literal, so no byte is ever
+// lost. `data` is not retained and the result never aliases it.
+fn percent_decode(data &u8, len int, plus_is_space bool) string {
+	if len <= 0 {
+		return ''
+	}
 	mut escaped := false
-	for b in raw {
-		if b == `%` || (plus_is_space && b == `+`) {
-			escaped = true
-			break
+	unsafe {
+		for i in 0 .. len {
+			b := data[i]
+			if b == `%` || (plus_is_space && b == `+`) {
+				escaped = true
+				break
+			}
 		}
 	}
 	if !escaped {
-		return raw.bytestr()
+		return unsafe { data.vstring_with_len(len) }.clone()
 	}
-	mut out := []u8{cap: raw.len}
+	buf := unsafe { malloc_noscan(len + 1) }
+	mut n := 0
 	mut i := 0
-	for i < raw.len {
-		b := raw[i]
-		if b == `%` && i + 2 < raw.len {
-			h := hex_val(raw[i + 1])
-			l := hex_val(raw[i + 2])
+	for i < len {
+		b := unsafe { data[i] }
+		if b == `%` && i + 2 < len {
+			h := hex_val(unsafe { data[i + 1] })
+			l := hex_val(unsafe { data[i + 2] })
 			if h != 255 && l != 255 {
-				out << h << 4 | l
+				unsafe {
+					buf[n] = h << 4 | l
+				}
+				n++
 				i += 3
 				continue
 			}
 		}
-		if plus_is_space && b == `+` {
-			out << ` `
-		} else {
-			out << b
+		unsafe {
+			buf[n] = if plus_is_space && b == `+` { ` ` } else { b }
 		}
+		n++
 		i++
 	}
-	return out.bytestr()
+	unsafe {
+		buf[n] = 0
+		return tos(buf, n)
+	}
 }
 
 // find_query_value returns the raw, still percent-encoded value of the first
