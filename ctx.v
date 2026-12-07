@@ -24,6 +24,8 @@ pub mut:
 	app_raw voidptr
 mut:
 	raw           &RawRequest = unsafe { nil }
+	method        Method
+	route         string
 	cached_path   string
 	cached_body   string
 	path_ready    bool
@@ -33,15 +35,17 @@ mut:
 }
 
 // reset prepares a reused Ctx for the next request: it drops the path
-// parameters, the request state and the materialized headers, clears the cached
-// copies and re-arms the expiry guard. The backing arrays are kept, so a reused
-// Ctx stops allocating once its slices have grown. `app_raw` is per-process, not
-// per-request, and survives; the adapter owns `raw` and overwrites it per
-// request.
+// parameters, the request state and the materialized headers, clears the method,
+// the matched route and the cached copies, and re-arms the expiry guard. The
+// backing arrays are kept, so a reused Ctx stops allocating once its slices have
+// grown. `app_raw` is per-process, not per-request, and survives; the adapter owns
+// `raw` and overwrites it per request.
 pub fn (mut c Ctx) reset() {
 	c.params.clear()
 	c.state.clear()
 	c.headers.clear()
+	c.method = .get
+	c.route = ''
 	c.cached_path = ''
 	c.cached_body = ''
 	c.path_ready = false
@@ -106,6 +110,20 @@ pub fn (c &Ctx) query_string() string {
 		return ''
 	}
 	return c.raw.query.bytestr()
+}
+
+// method returns the request method, resolved once by the dispatcher before the
+// chain runs. A context that was never dispatched reports `.get`.
+pub fn (c &Ctx) method() Method {
+	return c.method
+}
+
+// route returns the pattern of the route that matched, such as
+// `/api/v1/users/{id}`, or `''` when nothing matched. It is the identity a log
+// line or a metric needs: the concrete path has one value per request, the
+// pattern has one per route.
+pub fn (c &Ctx) route() string {
+	return c.route
 }
 
 // param returns the decoded value of a path parameter filled by the router, or

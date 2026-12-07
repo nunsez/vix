@@ -1,8 +1,9 @@
 module vix
 
-// Method is the HTTP method a route is registered for. It indexes the handler
-// slot of a node, so one path holds one handler per method.
-enum Method {
+// Method is an HTTP method. It indexes the handler slot of a node, so one path
+// holds one handler per method, and it is what `Ctx.method()` returns: compare it
+// with `.post` and print it with `str()`.
+pub enum Method {
 	get
 	post
 	put
@@ -36,7 +37,7 @@ fn method_from(name string) !Method {
 
 // str returns the canonical spelling used in a request line and an `Allow`
 // header.
-fn (m Method) str() string {
+pub fn (m Method) str() string {
 	return match m {
 		.get { 'GET' }
 		.post { 'POST' }

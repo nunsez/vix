@@ -451,3 +451,21 @@ fn test_accessors_on_a_context_without_a_request() {
 	assert c.raw_body().len == 0
 	assert c.raw_header('x').len == 0
 }
+
+fn test_method_and_route_are_request_scoped() {
+	mut c := fixture(path: '/api/users/7')
+	c.method = .post
+	c.route = '/api/users/{id}'
+	assert c.method() == .post
+	assert c.method().str() == 'POST'
+	assert c.route() == '/api/users/{id}'
+	c.reset()
+	assert c.method() == .get, 'reset must clear the method'
+	assert c.route() == '', 'reset must clear the matched route'
+}
+
+fn test_a_context_with_no_request_reports_a_get_with_no_route() {
+	c := &Ctx{}
+	assert c.method() == .get
+	assert c.route() == ''
+}
