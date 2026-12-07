@@ -168,9 +168,13 @@ pub fn (mut c Ctx) cookie(name string) string {
 	return find_cookie(c.header(.cookie), name) or { '' }
 }
 
-// path returns the request path, copied once per request and cached.
+// path returns the request path, copied once per request and cached. A context
+// with no request behind it, such as a zero value in a unit test, returns `''`.
 pub fn (mut c Ctx) path() string {
 	if !c.path_ready {
+		if isnil(c.raw) {
+			return ''
+		}
 		c.cached_path = c.raw.path.bytestr()
 		c.path_ready = true
 	}
@@ -178,9 +182,12 @@ pub fn (mut c Ctx) path() string {
 }
 
 // body_str returns the request body as text, copied once per request and
-// cached.
+// cached. A context with no request behind it returns `''`.
 pub fn (mut c Ctx) body_str() string {
 	if !c.body_ready {
+		if isnil(c.raw) {
+			return ''
+		}
 		c.cached_body = c.raw.body.bytestr()
 		c.body_ready = true
 	}

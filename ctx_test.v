@@ -441,3 +441,13 @@ fn test_reset_reuses_backing_arrays() {
 	assert c.state.data == state_data
 	assert c.state.cap == state_cap
 }
+
+fn test_accessors_on_a_context_without_a_request() {
+	c := &Ctx{}
+	assert c.path() == '', 'path() on an empty context must be empty'
+	assert c.body_str() == '', 'body_str() on an empty context must be empty'
+	assert c.query_string() == ''
+	assert c.header(.accept) == ''
+	assert c.raw_body().len == 0
+	assert c.raw_header('x').len == 0
+}
