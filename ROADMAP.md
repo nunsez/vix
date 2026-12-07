@@ -413,7 +413,7 @@ route table is an API break.
 **Files:** `tree.v`, `router.v`, `route.v`, `tools/gen_routes.v` (late),
 `benchmarks/router.v`.
 
-- [ ] **2.1 `tree.v` — segment trie**
+- [x] **2.1 `tree.v` — segment trie**
   Node: static children, one param child, one wildcard child, one handler index per method.
 
   - Children are stored in a `map[string]int` for now. The flat-edge-list variant saves memory

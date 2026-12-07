@@ -1,0 +1,230 @@
+module vix
+
+// Method is the HTTP method a route is registered for. It indexes the handler
+// slot of a node, so one path holds one handler per method.
+enum Method {
+	get
+	post
+	put
+	patch
+	delete
+	head
+	options
+}
+
+const method_count = 7
+
+// method_from maps a wire method name to its slot. Only the seven methods the
+// router can register are accepted.
+fn method_from(name string) !Method {
+	match name.to_upper() {
+		'GET' { return .get }
+		'POST' { return .post }
+		'PUT' { return .put }
+		'PATCH' { return .patch }
+		'DELETE' { return .delete }
+		'HEAD' { return .head }
+		'OPTIONS' { return .options }
+		else {}
+	}
+	return error('unsupported method `${name}`')
+}
+
+// str returns the canonical spelling used in a request line and an `Allow`
+// header.
+fn (m Method) str() string {
+	return match m {
+		.get { 'GET' }
+		.post { 'POST' }
+		.put { 'PUT' }
+		.patch { 'PATCH' }
+		.delete { 'DELETE' }
+		.head { 'HEAD' }
+		.options { 'OPTIONS' }
+	}
+}
+
+// SegmentKind tells how one segment of a route pattern is matched.
+enum SegmentKind {
+	static
+	param
+	wildcard
+}
+
+// Segment is one parsed segment of a route pattern: a literal, a `{name}`
+// param, or a trailing `{*name}` wildcard.
+struct Segment {
+	kind SegmentKind
+	text string // literal text, empty for a param and a wildcard
+	name string // param or wildcard name, empty for a literal
+}
+
+// Node is one segment of the route tree. Static children live in a map; the
+// param and wildcard children are single slots, so a node accepts exactly one
+// param name and one wildcard name — `/users/{id}` and `/users/{name}` cannot
+// coexist.
+//
+// The map costs memory at large route counts. It is hidden behind
+// `Trie.child` so the storage can become a flat edge list without touching the
+// matcher.
+struct Node {
+mut:
+	static        map[string]int
+	param         int = -1
+	param_name    string
+	wildcard      int = -1
+	wildcard_name string
+	handlers      [method_count]int = [method_count]int{init: -1}
+	host          string // reserved for the host filter, unused in v0.1
+}
+
+// Trie is the route tree. Nodes are stored in one slice and referred to by
+// index: the slice grows by append at registration only, and a node is never
+// moved while a request is being matched.
+struct Trie {
+mut:
+	nodes []Node
+}
+
+// new_trie returns a tree holding only the root node.
+fn new_trie() Trie {
+	return Trie{
+		nodes: [Node{}]
+	}
+}
+
+// child returns the static child of `idx` matching `seg`, or -1. It is the only
+// access path to the static children.
+fn (t &Trie) child(idx int, seg []u8) int {
+	return t.nodes[idx].static[seg.bytestr()] or { -1 }
+}
+
+// insert registers `handler` for `method` and `path`. It returns an error, not
+// a panic, for every malformed pattern and every duplicate: registration is a
+// startup step, and a bad route must stop the program with a message that names
+// the path.
+fn (mut t Trie) insert(method Method, path string, handler int) !void {
+	if handler < 0 {
+		return error('route `${path}` has a negative handler index')
+	}
+	segments := parse_pattern(path)!
+	mut idx := 0
+	for segment in segments {
+		idx = t.descend(idx, segment, path)!
+	}
+	if t.nodes[idx].handlers[int(method)] != -1 {
+		return error('route `${path}` already has a ${method.str()} handler')
+	}
+	t.nodes[idx].handlers[int(method)] = handler
+}
+
+// descend returns the child of `idx` for `segment`, creating it when absent. A
+// second param or wildcard name in one position is an error: silently reusing
+// the existing slot would make `/users/{id}` fill a `name` param.
+fn (mut t Trie) descend(idx int, segment Segment, path string) !int {
+	mut current := t.nodes[idx]
+	match segment.kind {
+		.static {
+			existing := current.static[segment.text] or { -1 }
+			if existing >= 0 {
+				return existing
+			}
+		}
+		.param {
+			if current.param >= 0 {
+				if current.param_name != segment.name {
+					return error('route `${path}` uses the parameter `${segment.name}` where `${current.param_name}` is already registered')
+				}
+				return current.param
+			}
+		}
+		.wildcard {
+			if current.wildcard >= 0 {
+				if current.wildcard_name != segment.name {
+					return error('route `${path}` uses the wildcard `${segment.name}` where `${current.wildcard_name}` is already registered')
+				}
+				return current.wildcard
+			}
+		}
+	}
+	t.nodes << Node{}
+	next := t.nodes.len - 1
+	match segment.kind {
+		.static {
+			current.static[segment.text] = next
+		}
+		.param {
+			current.param = next
+			current.param_name = segment.name
+		}
+		.wildcard {
+			current.wildcard = next
+			current.wildcard_name = segment.name
+		}
+	}
+	t.nodes[idx] = current
+	return next
+}
+
+// parse_pattern splits a route pattern into segments and validates it. An empty
+// segment is allowed only at the end, where it encodes the trailing slash: `/x`
+// and `/x/` are different routes.
+fn parse_pattern(path string) ![]Segment {
+	if !path.starts_with('/') {
+		return error('route path `${path}` must start with /')
+	}
+	raw := path[1..].split('/')
+	mut segments := []Segment{cap: raw.len}
+	mut seen := map[string]bool{}
+	for i, text in raw {
+		last := i == raw.len - 1
+		if text == '' {
+			if !last {
+				return error('route path `${path}` has an empty segment')
+			}
+			segments << Segment{ kind: .static }
+			continue
+		}
+		if text.len >= 2 && text[0] == `{` && text[text.len - 1] == `}` {
+			inner := text[1..text.len - 1]
+			mut kind := SegmentKind.param
+			mut name := inner
+			if inner.starts_with('*') {
+				kind = .wildcard
+				name = inner[1..]
+				if !last {
+					return error('route path `${path}` has a wildcard before the last segment')
+				}
+			}
+			if name == '' {
+				return error('route path `${path}` has a ${kind_name(kind)} without a name')
+			}
+			if seen[name] {
+				return error('route path `${path}` repeats the parameter `${name}`')
+			}
+			seen[name] = true
+			segments << Segment{
+				kind: kind
+				name: name
+			}
+			continue
+		}
+		if text.contains('{') || text.contains('}') {
+			return error('route path `${path}` has a malformed segment `${text}`')
+		}
+		segments << Segment{
+			kind: .static
+			text: text
+		}
+	}
+	return segments
+}
+
+// kind_name names a segment kind in an error message.
+fn kind_name(kind SegmentKind) string {
+	return match kind {
+		.static { 'literal' }
+		.param { 'parameter' }
+		.wildcard { 'wildcard' }
+	}
+}
