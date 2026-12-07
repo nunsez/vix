@@ -38,6 +38,15 @@ fn missing_param(kind string, name string) string {
 	return 'vix: missing or empty ${kind} parameter "${name}"'
 }
 
+// check_alive panics when an accessor touches the borrowed request after the
+// adapter has reused it. The guard catches a retained `&Ctx`, not a retained
+// slice.
+fn (c &Ctx) check_alive(accessor string) {
+	if c.expired {
+		panic('vix: ${accessor}() called after the request ended; the request data has been reused by the adapter')
+	}
+}
+
 fn (mut c Ctx) materialize_headers() {
 	if c.headers_ready {
 		return
@@ -151,4 +160,28 @@ pub fn (mut c Ctx) body_str() string {
 		c.body_ready = true
 	}
 	return c.cached_body
+}
+
+// raw_body returns the request body borrowed from the adapter, without the
+// copy body_str() makes. It is valid only inside the handler: the adapter
+// overwrites the buffer on the next request, and a retained `[]u8` is not
+// caught by the expiry guard, so it silently changes. Prefer body_str().
+pub fn (c &Ctx) raw_body() []u8 {
+	c.check_alive('raw_body')
+	if isnil(c.raw) {
+		return []u8{}
+	}
+	return c.raw.body
+}
+
+// raw_header returns the value of a request header borrowed from the adapter,
+// without the copy header() makes. Matching is ASCII case-insensitive and a
+// repeated header yields the first value. The lifetime rule of raw_body()
+// applies: read it inside the handler and do not retain the slice.
+pub fn (c &Ctx) raw_header(name string) []u8 {
+	c.check_alive('raw_header')
+	if isnil(c.raw) {
+		return []u8{}
+	}
+	return find_raw_header(c.raw.headers, name) or { []u8{} }
 }

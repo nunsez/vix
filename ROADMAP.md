@@ -221,7 +221,7 @@ decided here and cannot be fixed later without breaking the API.
   error, not 12), a repeated header (first value wins, documented), and a header looked up in
   different cases.
 
-- [ ] **1.4 Copy-on-access and the raw escape hatch**
+- [x] **1.4 Copy-on-access and the raw escape hatch**
   `path()`, `query_string()`, `body_str()` return `raw_*.bytestr()` cached in `cached_*`
   (E74: `bytestr()` copies; `buf.str()` returns `[104, 101, ...]`, which is not the text).
 

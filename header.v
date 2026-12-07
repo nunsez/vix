@@ -3,11 +3,21 @@ module vix
 // Header parsing primitives: they work on raw bytes and know nothing about
 // `Ctx`, so they can be tested without building a request.
 
-// split_headers appends one `HeaderKV` per `Name: value` line of a raw header
-// block. A trailing `\r` is dropped, leading spaces and tabs of the value are
-// skipped, and a line without a colon or with an empty name is ignored. Keys and values are copied.
-fn split_headers(raw []u8, mut out []HeaderKV) {
-	mut i := 0
+// HeaderLine is one `Name: value` line of a raw header block: the bounds of
+// the key and of the value, and the offset of the next line.
+struct HeaderLine {
+	key_start   int
+	key_end     int
+	value_start int
+	value_end   int
+	next        int
+}
+
+// next_header_line parses the first well-formed `Name: value` line at or after
+// `start`. A trailing `\r` is dropped, leading spaces and tabs of the value are
+// skipped, and a line without a colon or with an empty name is skipped.
+fn next_header_line(raw []u8, start int) ?HeaderLine {
+	mut i := start
 	for i < raw.len {
 		mut end := i
 		for end < raw.len && raw[end] != `\n` {
@@ -27,14 +37,69 @@ fn split_headers(raw []u8, mut out []HeaderKV) {
 				for vstart < line_end && (raw[vstart] == ` ` || raw[vstart] == `\t`) {
 					vstart++
 				}
-				out << HeaderKV{
-					key:   raw[i..colon].bytestr()
-					value: raw[vstart..line_end].bytestr()
+				return HeaderLine{
+					key_start:   i
+					key_end:     colon
+					value_start: vstart
+					value_end:   line_end
+					next:        end + 1
 				}
 			}
 		}
 		i = end + 1
 	}
+	return none
+}
+
+// fold_eq compares raw ASCII header-name bytes with a name case-insensitively,
+// allocating nothing. Only `A`–`Z` are folded; header names are ASCII tokens.
+fn fold_eq(raw []u8, name string) bool {
+	if raw.len != name.len {
+		return false
+	}
+	for i in 0 .. raw.len {
+		mut b := raw[i]
+		if b >= `A` && b <= `Z` {
+			b += 32
+		}
+		mut n := name[i]
+		if n >= `A` && n <= `Z` {
+			n += 32
+		}
+		if b != n {
+			return false
+		}
+	}
+	return true
+}
+
+// split_headers appends one `HeaderKV` per `Name: value` line of a raw header
+// block. Keys and values are copied.
+fn split_headers(raw []u8, mut out []HeaderKV) {
+	mut i := 0
+	for i < raw.len {
+		line := next_header_line(raw, i) or { break }
+		out << HeaderKV{
+			key:   raw[line.key_start..line.key_end].bytestr()
+			value: raw[line.value_start..line.value_end].bytestr()
+		}
+		i = line.next
+	}
+}
+
+// find_raw_header returns the value of the first header matching `name`, as a
+// slice into `raw`: no copy, no materialization. Matching is ASCII
+// case-insensitive; the returned slice is valid only as long as `raw` is.
+fn find_raw_header(raw []u8, name string) ?[]u8 {
+	mut i := 0
+	for i < raw.len {
+		line := next_header_line(raw, i) or { break }
+		if fold_eq(raw[line.key_start..line.key_end], name) {
+			return raw[line.value_start..line.value_end]
+		}
+		i = line.next
+	}
+	return none
 }
 
 // find_cookie returns the value of a cookie in a raw `Cookie` header value

@@ -54,3 +54,26 @@ fn test_find_cookie_missing() {
 		assert false, 'a cookie without a value is absent, got ${v}'
 	}
 }
+
+fn test_find_raw_header() {
+	raw := 'Host: example.com\r\nX-Token: first\r\nx-token: second\r\nX-Empty:\r\n'.bytes()
+	assert find_raw_header(raw, 'host')? == 'example.com'.bytes()
+	assert find_raw_header(raw, 'X-TOKEN')? == 'first'.bytes(), 'the first value wins'
+	assert find_raw_header(raw, 'x-empty')? == []u8{}
+	if v := find_raw_header(raw, 'missing') {
+		assert false, 'expected no value, got ${v}'
+	}
+}
+
+fn test_find_raw_header_skips_junk() {
+	raw := 'no-colon-here\r\n: value\r\nX-Ok: \t1 \r\n'.bytes()
+	assert find_raw_header(raw, 'x-ok')? == '1 '.bytes(), 'a trailing space belongs to the value'
+}
+
+fn test_fold_eq() {
+	assert fold_eq('Content-Type'.bytes(), 'content-type')
+	assert fold_eq('x-token'.bytes(), 'X-TOKEN')
+	assert !fold_eq('x-token'.bytes(), 'x-tokens'), 'a longer name must not match'
+	assert !fold_eq('x-token'.bytes(), 'x-toke'), 'a shorter name must not match'
+	assert !fold_eq('x-token'.bytes(), 'x_t0ken')
+}

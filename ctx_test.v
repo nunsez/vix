@@ -1,5 +1,12 @@
 module vix
 
+import os
+
+// The expiry guard panics, so it is proven in a subprocess: the test binary
+// re-runs itself with a probe argument and only the probe reaches the call.
+const expired_probe_body = '--vtest-raw-body-after-request'
+const expired_probe_header = '--vtest-raw-header-after-request'
+
 struct CtxFixture {
 	path    string
 	query   string
@@ -17,6 +24,26 @@ fn fixture(f CtxFixture) Ctx {
 	}
 	return Ctx{
 		raw: raw
+	}
+}
+
+fn testsuite_begin() {
+	if os.args.len == 2 {
+		match os.args[1] {
+			expired_probe_body {
+				mut c := fixture(path: '/x', body: 'hello')
+				c.expired = true
+				println(c.raw_body().len)
+				exit(0)
+			}
+			expired_probe_header {
+				mut c := fixture(path: '/x', headers: 'X-Token: t\r\n')
+				c.expired = true
+				println(c.raw_header('x-token').len)
+				exit(0)
+			}
+			else {}
+		}
 	}
 }
 
@@ -180,4 +207,98 @@ fn test_nil_raw_is_safe() {
 	assert c.param('a') == ''
 	assert c.header('a') == ''
 	assert c.cookie('a') == ''
+	assert c.raw_body().len == 0
+	assert c.raw_header('a').len == 0
+}
+
+fn test_raw_body_is_borrowed() {
+	mut raw := &RawRequest{
+		path: '/x'.bytes()
+		body: [u8(`h`), `e`, `l`, `l`, `o`]
+	}
+	mut c := Ctx{
+		raw: raw
+	}
+	body := c.raw_body()
+	assert body == 'hello'.bytes()
+	assert c.cached_body == '', 'raw_body() must not fill the copy cache'
+	raw.body[0] = `j`
+	assert body.bytestr() == 'jello', 'raw_body() must point at the adapter buffer, not a copy'
+	assert c.body_str() == 'jello', 'body_str() copies the current bytes'
+}
+
+fn test_raw_header_is_borrowed() {
+	raw := &RawRequest{
+		path:    '/x'.bytes()
+		headers: 'Content-Type: text/plain\r\nX-Token: first\r\nx-token: second\r\n'.bytes()
+	}
+	mut c := Ctx{
+		raw: raw
+	}
+	assert c.raw_header('x-token') == 'first'.bytes(), 'the first value wins'
+	assert c.raw_header('CONTENT-TYPE') == 'text/plain'.bytes()
+	assert c.raw_header('missing').len == 0
+	assert c.headers.len == 0, 'raw_header() must not materialize []HeaderKV'
+}
+
+fn test_raw_accessors_panic_after_the_request() {
+	body_result := os.exec([os.executable(), expired_probe_body])
+	assert body_result.exit_code != 0
+	assert body_result.output.contains('vix: raw_body() called after the request ended'), body_result.output
+	header_result := os.exec([os.executable(), expired_probe_header])
+	assert header_result.exit_code != 0
+	assert header_result.output.contains('vix: raw_header() called after the request ended'), header_result.output
+}
+
+// has_collector reports whether a GC manages the heap: with `-gc none`
+// gc_heap_usage() returns zeros and the allocation measurement below is
+// meaningless.
+fn has_collector() bool {
+	$if vgc ? {
+		return true
+	} $else $if gcboehm ? {
+		return true
+	} $else {
+		return false
+	}
+}
+
+@[noinline]
+fn path_only_handler(mut c Ctx, n int) int {
+	mut sink := 0
+	for _ in 0 .. n {
+		sink += c.path().len
+	}
+	return sink
+}
+
+@[noinline]
+fn body_handler(path string, body string, n int) int {
+	mut sink := 0
+	for _ in 0 .. n {
+		mut c := fixture(path: path, body: body)
+		sink += c.body_str().len
+	}
+	return sink
+}
+
+// test_untouched_body_is_not_copied measures the heap instead of asserting a
+// comment: a handler that reads only the path allocates far less than one body
+// copy over the whole loop, while the control loop copies the body every time.
+fn test_untouched_body_is_not_copied() {
+	if !has_collector() {
+		return
+	}
+	body := 'x'.repeat(64 * 1024)
+	n := 1000
+	mut c := fixture(path: '/a/b', body: body)
+	mut before := gc_heap_usage().total_bytes
+	mut sink := path_only_handler(mut c, n)
+	untouched := gc_heap_usage().total_bytes - before
+	before = gc_heap_usage().total_bytes
+	sink += body_handler('/a/b', body, n)
+	copied := gc_heap_usage().total_bytes - before
+	assert sink > 0
+	assert untouched < u64(body.len), 'a handler that never touches the body copied it: ${untouched} bytes in ${n} requests'
+	assert copied >= u64(n * body.len / 2), 'the control loop must allocate on every request, got ${copied} bytes'
 }
