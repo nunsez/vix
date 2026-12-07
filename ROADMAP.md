@@ -289,12 +289,12 @@ decided here and cannot be fixed later without breaking the API.
     sumtype is 32 B (E83) — the original 64 B target was arithmetically impossible.
   - `Text{value string}`, `File{path string}`, `Stream` — no variant carries a content type
     (D63). The `Stream` variant carries no producer yet; the adapter designs it in phase 6.
-  - Builders: `vix.json(200, x)`, `vix.text(s)`, `vix.html(s)`, `vix.redirect(url)`,
-    `vix.no_content()`, `vix.file(path)`. `vix.stream(...)` lands with the adapter, where it
-    gets a consumer.
+  - Builders: `vix.json(x)`, `vix.text(s)`, `vix.html(s)`, `vix.redirect(url)`,
+    `vix.no_content()`, `vix.file(path)` — every one returns 200 and `.status(code)` changes
+    it. `vix.stream(...)` lands with the adapter, where it gets a consumer.
   - Chainable on the value: `.header(k, v)`, `.cookie(name, value, opts CookieOpts)`,
     `.status(code)` (D13); each returns a modified copy (D52).
-  - Method sugar on `Ctx` that just returns a `Response`: `ctx.json(status, x)`, `ctx.text(s)`,
+  - Method sugar on `Ctx` that just returns a `Response`: `ctx.json(x)`, `ctx.text(s)`,
     `ctx.html(s)`, `ctx.redirect(url)` (D31, D34). These are convenience, not a second API.
 
   **Done when:** JSON encoding goes through `json2` (E14: the `json` module no longer exists),
@@ -382,9 +382,9 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** a test pins the canonical spelling of every value, and `header(.x)` is
   proven equal to `header_custom('X')`.
 
-**Public API:** `Ctx`, `Response`, `Body`, `Text`, `File`, `Stream`, `CookieOpts`, `SameSite`,
-`HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Plug`, `before`, `compose`, `json`,
-`text`, `html`, `redirect`, `no_content`, `file`, `fail`.
+**Public API:** `Ctx`, `Method`, `Response`, `Body`, `Text`, `File`, `Stream`, `CookieOpts`,
+`SameSite`, `HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Plug`, `before`, `compose`,
+`json`, `text`, `html`, `redirect`, `no_content`, `file`, `fail`.
 
 **Gate**
 
@@ -428,7 +428,8 @@ route table is an API break.
 - [x] **2.2 Matching**
   `match(method Method, path []u8) MatchResult` where `MatchResult` is either a handler index,
   `not_found`, or `method_not_allowed{allowed []string}`. `Method` is resolved once by the
-  caller, so the matcher has no fallible method parsing in its loop.
+  caller, so the matcher has no fallible method parsing in its loop. It is public: it is what
+  `Ctx.method()` returns, and `str()` gives the wire spelling.
 
   - Iterate segments by index over `[]u8`; never `split('/')` — it allocates per request.
   - Priority is **static > param > wildcard**, independent of registration order (D10).
@@ -446,14 +447,16 @@ route table is an API break.
 - [x] **2.3 `router.v` — registration API**
 
   ```v
-  fn (mut r Router) get[T](target T, h Handler, opts Opts) !void
+  fn (mut r Router) get[T](target T, h Handler, opts RouteOpts) !void
   fn (mut r Router) post[T](...), put[T], patch[T], delete[T], head[T], options[T]
-  fn (mut r Router) handle(method string, path string, h Handler, opts Opts) !void
+  fn (mut r Router) handle[T](method string, target T, h Handler, opts RouteOpts) !void
   ```
 
   - `get` is generic over the target so one function accepts both a path string and an enum
     member (D36, E51: `$if T is string { } $else { }` inside a generic method).
-  - `Opts` is `@[params]` so call sites read `r.get('/x', h, name: 'x', plugs: [...])`
+  - `RouteOpts` is `@[params]` so call sites read `r.get('/x', h, name: 'x', plugs: [...])`;
+    `handle` is generic over the target like the verbs, so a table-driven registration takes an
+    enum member too
     (E63: named arguments require `@[params]`).
   - Registration returns an error, not a panic: duplicate path+method, empty segment, a param
     name repeated in one pattern, and a path that does not start with `/` are all startup
@@ -469,9 +472,9 @@ route table is an API break.
   pub struct Path { value string }
 
   pub enum Route {
-  	@[Path('/users/{id}')]
+  	@[vix.Path('/users/{id}')]
   	user
-  	@[Path('/users')]
+  	@[vix.Path('/users')]
   	users
   }
   ```
@@ -536,7 +539,7 @@ route table is an API break.
   size and every row stays within 20% of E93.
 
 **Public API:** `Router`, `Group` (phase 3), `Path`, `url_for`, `check_names`,
-`route_names`, `RouteEntry`, `Opts`.
+`route_names`, `RouteEntry`, `RouteOpts`.
 
 **Gate**
 
@@ -574,7 +577,8 @@ socket.
   }
   ```
 
-  - `g.group('/v1', fn [users] (mut g Group) { ... })` nests to arbitrary depth. Closures must
+  - `g.group('/v1', fn [users] (mut g Group) ! { ... })!` nests to arbitrary depth. The closure
+    returns an error, so a bad registration inside a group is reported by the caller. Closures must
     list captures explicitly (`fn [users]`, E56) — document this in the README, it is the most
     common first error.
   - `g.use(plug)` adds a group plug; `g.pipe('api')` attaches a named pipeline.
@@ -642,7 +646,7 @@ socket.
   observing a 500 from the handler; a plug that rewrites the status of a stream response
   before it starts.
 
-**Public API:** `Group`, `Router.pipeline`, `Router.group`, `Opts`.
+**Public API:** `Group`, `Router.pipeline`, `Router.group`, `Router.use`, `RouteOpts`.
 
 **Gate**
 
@@ -672,11 +676,15 @@ test client (phase 5) needs an `App` to drive.
 
   ```v
   pub fn new[A](app &A) &App
-  pub fn (mut a App) routes(f fn (mut r Router))
+  pub fn (mut a App) routes(f fn (mut r Router) !) !
   pub fn (mut a App) listen(addr string) &App
   pub fn (mut a App) run() !
   ```
 
+  - `routes` takes a closure that returns an error, the same shape as `Router.group` and
+    `Group.group`: a `!` inside a void closure is a panic, so a duplicate route would crash the
+    boot instead of reporting itself. The call site is `app.routes(routes)!` in a `!`-returning
+    `main`, or `or { panic(err) }` otherwise.
   - `new[A]` stores the user's app in `App.app_raw` **and** anchors it with a closure
     (`keepalive: fn [a] [A] () {}`) so the GC cannot collect it (D49, E71). The generic list
     `[A]` on the anonymous function is required inside a generic function (E2).
@@ -1121,3 +1129,4 @@ gap; a phase with no decision is scope creep.
 | D56 raw escape hatch | 1.4 |
 | D57 `after` removed | 1.9 |
 | D68 `url_for` encoding, sorted names, `check_names` | 2.5 |
+| D69 `RouteOpts`, generic `handle`, fallible groups, nil-safe accessors | 1.3, 2.3, 3.1, 4.1 |
