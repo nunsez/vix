@@ -74,19 +74,17 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
 
 **Tasks**
 
-- [ ] **0.1 Make the root a library module**
+- [x] **0.1 Make the root a library module**
 
-  - Remove `t3.v` — a leftover closure experiment. *Needs owner confirmation.*
   - Move `main.v` to `examples/hello/main.v` (`module main`). A directory cannot hold two
     modules, and the root becomes `module vix`.
-  - Drop the `/vix` line from `.gitignore`. It was meant for a binary, but a library never
-    produces one; all build output goes to `bin/`, which stays ignored.
+  - `.gitignore` is left alone: `/main` and `/vix` stay as binary guards. The repository
+    produces no such binaries, so the patterns are harmless; they are not a path for sources.
 
   **Done when:**
   ```
   v test .                              # no tests yet, but the module resolves
   v -o bin/hello build examples/hello   # builds and runs
-  git check-ignore -v vix.v             # prints nothing
   ```
 
 - [ ] **0.2 `v.mod`**
