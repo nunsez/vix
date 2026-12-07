@@ -32,6 +32,24 @@ mut:
 	expired       bool
 }
 
+// reset prepares a reused Ctx for the next request: it drops the path
+// parameters, the request state and the materialized headers, clears the cached
+// copies and re-arms the expiry guard. The backing arrays are kept, so a reused
+// Ctx stops allocating once its slices have grown. `app_raw` is per-process, not
+// per-request, and survives; the adapter owns `raw` and overwrites it per
+// request.
+pub fn (mut c Ctx) reset() {
+	c.params.clear()
+	c.state.clear()
+	c.headers.clear()
+	c.cached_path = ''
+	c.cached_body = ''
+	c.path_ready = false
+	c.body_ready = false
+	c.headers_ready = false
+	c.expired = false
+}
+
 // missing_param builds the message the strict accessors return for an absent,
 // empty or malformed value.
 fn missing_param(kind string, name string) string {

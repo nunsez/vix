@@ -302,3 +302,91 @@ fn test_untouched_body_is_not_copied() {
 	assert untouched < u64(body.len), 'a handler that never touches the body copied it: ${untouched} bytes in ${n} requests'
 	assert copied >= u64(n * body.len / 2), 'the control loop must allocate on every request, got ${copied} bytes'
 }
+
+fn test_reset_drops_request_data() {
+	mut c := fixture(path: '/x', headers: 'X-A: 1\r\n', body: 'hello')
+	app := 42
+	c.app_raw = &app
+	c.params << ParamKV{
+		key:   'id'
+		value: '7'
+	}
+	c.state << StateKV{
+		key:   'k'
+		typ:   'int'
+		value: unsafe { nil }
+	}
+	assert c.header('x-a') == '1'
+	assert c.path() == '/x'
+	assert c.body_str() == 'hello'
+	c.expired = true
+
+	c.reset()
+
+	assert c.params.len == 0
+	assert c.state.len == 0
+	assert c.headers.len == 0
+	assert c.cached_path == ''
+	assert c.cached_body == ''
+	assert !c.path_ready
+	assert !c.body_ready
+	assert !c.headers_ready
+	assert !c.expired, 'reset() must re-arm the expiry guard'
+	assert c.raw_body() == 'hello'.bytes(), 'the adapter-owned raw data is still readable'
+	assert c.app_raw == &app, 'app_raw is per-process and survives a reset'
+	assert c.param('id') == ''
+	assert c.header('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
+	assert c.headers.len == 1
+}
+
+// test_reset_reuses_backing_arrays proves "clear, never reallocate" the way the
+// contract can actually be checked: the slices keep their data pointer and
+// capacity across 100k resets, so the reuse path allocates nothing.
+fn test_reset_reuses_backing_arrays() {
+	mut c := fixture(path: '/x', headers: 'X-A: 1\r\n')
+	for _ in 0 .. 8 {
+		c.params << ParamKV{
+			key:   'id'
+			value: '1'
+		}
+		c.headers << HeaderKV{
+			key:   'X-A'
+			value: '1'
+		}
+		c.state << StateKV{
+			key:   'k'
+			typ:   'int'
+			value: unsafe { nil }
+		}
+	}
+	params_data, params_cap := c.params.data, c.params.cap
+	headers_data, headers_cap := c.headers.data, c.headers.cap
+	state_data, state_cap := c.state.data, c.state.cap
+	for _ in 0 .. 100_000 {
+		c.reset()
+		assert c.params.len == 0
+		assert c.state.len == 0
+		assert c.headers.len == 0
+		for _ in 0 .. 8 {
+			c.params << ParamKV{
+				key:   'id'
+				value: '1'
+			}
+			c.headers << HeaderKV{
+				key:   'X-A'
+				value: '1'
+			}
+			c.state << StateKV{
+				key:   'k'
+				typ:   'int'
+				value: unsafe { nil }
+			}
+		}
+	}
+	assert c.params.data == params_data
+	assert c.params.cap == params_cap
+	assert c.headers.data == headers_data
+	assert c.headers.cap == headers_cap
+	assert c.state.data == state_data
+	assert c.state.cap == state_cap
+}

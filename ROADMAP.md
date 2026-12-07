@@ -238,7 +238,7 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** a test proves that a handler which never touches the body performs zero body
   copies (counter or allocation measurement), and that `raw_body()` after the request panics.
 
-- [ ] **1.5 `reset()`**
+- [x] **1.5 `reset()`**
   Clears `params`, `state`, `headers`, all `cached_*`, `expired`; keeps the backing arrays so
   the next request reuses capacity (E32: per-request allocation leaks under `-prealloc`).
   `app_raw` is **not** cleared — it is per-process, not per-request.
