@@ -57,6 +57,14 @@ in the root module.
 - Markdown: lines at 100 characters or fewer (`v check-md` enforces it for prose; long table
   rows in `SPECIFICATION.md` are tolerated as warnings).
 
+## Unsafe
+
+- Compare a pointer with `isnil(p)`, never `p == unsafe { nil }`. It is the same check without
+  an `unsafe` block, so `unsafe` stays where it is unavoidable.
+- A pointer field still needs `unsafe { nil }` in its initializer: V rejects a bare `nil`
+  there with `nil is only allowed in unsafe code`. That is the one place the project needs
+  `unsafe` today.
+
 ## Public API
 
 - Every `pub fn`, `pub struct`, `pub const` and `pub enum` needs a doc comment that starts
