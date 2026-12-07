@@ -57,6 +57,13 @@ in the root module.
 - Markdown: lines at 100 characters or fewer (`v check-md` enforces it for prose; long table
   rows in `SPECIFICATION.md` are tolerated as warnings).
 
+## Naming
+
+- `try_*` marks an attempt that can fail and may have a side effect (`try_lock`, `try_borrow`).
+  `*_opt` marks a lookup whose absence is a normal answer (`get_opt`, `value_opt`, `tr_opt`).
+  Do not use `try_` for a pure getter: `get` returns `!T`, its optional form is `get_opt` (D62).
+- Follow the stdlib for everything else; a new name that has a stdlib equivalent uses it.
+
 ## Unsafe
 
 - Compare a pointer with `isnil(p)`, never `p == unsafe { nil }`. It is the same check without
