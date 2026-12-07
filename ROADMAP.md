@@ -140,8 +140,8 @@ decided here and cannot be fixed later without breaking the API.
 **Files:** `kv.v`, `ctx.v`, `state.v`, `response.v`, `error.v`,
 `plug.v` plus `_test.v` for each.
 
-- [ ] **1.1 `kv.v` — the three value types**
-  `HeaderKV{key, value}`, `ParamKV{key, value}`, `StateKV{key, val voidptr, typ string}`.
+- [x] **1.1 `kv.v` — the three value types**
+  `HeaderKV{key, value}`, `ParamKV{key, value}`, `StateKV{key, typ string, value voidptr}`.
 
   Why slices and not maps: a map field in `Response` costs 33 ns per response and a slice
   costs 0 (E44). The same reasoning applies to params and headers — maps also allocate on
