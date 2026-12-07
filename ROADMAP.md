@@ -790,10 +790,12 @@ performance claims.
 - [ ] **6.4 Worker state**
   `make_state fn () voidptr` exposed as `ctx.worker_state()` — per-worker storage with no
   locks, documented as the only lock-free place (D30). This is what makes per-worker buffers
-  and caches possible.
+  and caches possible. The slot is **leased for one request and returned afterwards**, not
+  a thread-local pointer, so a future M:N scheduler cannot hand one task another's state
+  (D65).
 
-  **Done when:** a test asserts two workers get different state and the same worker gets the
-  same pointer across requests.
+  **Done when:** a test asserts two concurrent requests get different slots and that a slot is
+  returned to the pool when its request ends, so no request ever sees another's state.
 
 - [ ] **6.5 `reuse_ctx`, `-prealloc` and the request arena**
   The adapter opens a per-request `prealloc_scope_*` arena under `$if prealloc` (D64, E84): leave
@@ -975,6 +977,7 @@ and covered by a test. Remove what
 | session, CSRF, auth helpers | deferred |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | per-worker state as a public feature | D30 |
+| green threads (M:N): arena and `worker_state` become per-task, `worker_state` a leased slot | D65, R9 |
 
 ## Risk checkpoints
 
@@ -985,6 +988,7 @@ and covered by a test. Remove what
 | 3 | chain composed once; 3 plugs ≈ 13 ns |
 | 5 | `reset()` complete after 10k client requests |
 | 6 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
+| 6 | `worker_state` is leased per request, never thread-local (D65) |
 | 8 | every example builds with `-prod` on linux and macos |
 
 ## Appendix — decision coverage
@@ -1035,6 +1039,7 @@ gap; a phase with no decision is scope creep.
 | D58 raw request behind one pointer | 1.2 |
 | D63 response value shapes | 1.7 |
 | D64 per-request prealloc arena in the adapter | 6.5 |
+| D65 arena and worker state belong to a task, not a thread | 6.4, backlog |
 | D38 naming strategy by scale | 2.4, 2.6 |
 | D39 partial naming, route_id | 7.2 |
 | D40 per-module enums | 2.4 |
