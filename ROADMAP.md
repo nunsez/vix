@@ -669,8 +669,7 @@ test client (phase 5) needs an `App` to drive.
 
 **Depends on:** phase 3.
 
-**Files:** `app.v`, `options.v`, `server.v`, `limits.v`, `fake_adapter.v`
-(test-only), tests.
+**Files:** `app.v`, `options.v`, `server.v`, `limits.v`, tests.
 
 - [x] **4.1 `app.v`**
 
@@ -678,7 +677,8 @@ test client (phase 5) needs an `App` to drive.
   pub fn new[A](app &A) &App
   pub fn (mut a App) routes(f fn (mut r Router) !) !
   pub fn (mut a App) listen(addr string) &App
-  pub fn (mut a App) run() !
+  pub fn (mut a App) configure(opts Options) &App
+  pub fn (mut a App) run(server Server) !
   ```
 
   `listen` and `run` need the `Server` interface and `Options`, so they land with 4.3, which
@@ -711,14 +711,15 @@ test client (phase 5) needs an `App` to drive.
   `VIX_ADDR`, `VIX_ENV`, `VIX_WORKERS`, `VIX_REUSE_CTX`, `VIX_SHUTDOWN_TIMEOUT`. Code values
   win over env (D19). No config file, no TLS variables (D54).
 
-  `limits` needs the `Limits` type and joins the struct with 4.4. `env` and `reuse_ctx` are
+  The struct is `@[params]`, so a caller names only the fields it changes. `limits` needs
+  the `Limits` type and joins the struct with 4.4. `env` and `reuse_ctx` are
   `?Env` and `?bool` so that an explicit `.dev` or `false` is a decision, not "unset"; the
   other three keep the plain zero as "unset" (D71, E99).
 
   **Done when:** a test sets the env vars and asserts they are picked up only when the code
   did not specify a value.
 
-- [ ] **4.3 `server.v`**
+- [x] **4.3 `server.v`**
 
   ```v
   pub interface Server {
@@ -727,14 +728,25 @@ test client (phase 5) needs an `App` to drive.
   	shutdown() !
   }
 
-  pub fn register_adapter(name string, factory fn () Server)
+  pub fn (mut a App) listen(addr string) &App
+  pub fn (mut a App) configure(opts Options) &App
+  pub fn (mut a App) run(server Server) !
   ```
 
-  One adapter is enough for v0.1; the registry exists so `nethttp` can be added in v0.2
-  without touching the app (D2). `listen`, `run` and the fake adapter land here, because they
-  need the interface and `Options`; the fake adapter closes the request-serving half of 4.1.
+  One adapter is enough for v0.1, and it is a **value passed to `run`**, not an entry in a
+  registry: a module-level registry needs `__global` and `-enable-globals` (E100), and the
+  caller already holds the adapter it configured. `nethttp` in v0.2 is then one more
+  constructor. `configure` merges the fields the caller set, so `listen(addr)` is its sugar
+  for the address and the two can be called in either order; `run` resolves the environment
+  last (D72, D73).
 
-  **Done when:** the fake adapter registers under `'fake'` and `App.run()` dispatches to it.
+  The fake adapter is the test adapter and lives in `server_test.v`, not in its own file: V
+  compiles every `_test.v` separately, so a helper cannot be shared between test files, and a
+  non-test `fake_adapter.v` would ship test code in the library. It closes the
+  request-serving half of 4.1.
+
+  **Done when:** the fake adapter is passed to `App.run()`, the request reaches the handler,
+  and the adapter sees the resolved `Options`.
 
 - [ ] **4.4 `limits.v` — limits and timeouts**
   All on by default, all configurable, each violation a typed `HttpError` (not a dropped
@@ -767,7 +779,8 @@ test client (phase 5) needs an `App` to drive.
   **Done when:** a panicking handler returns 500 with a logged stack, and a panic during a
   stream closes the connection without corrupting the response.
 
-**Public API:** `App`, `new`, `Options`, `Server`, `register_adapter`, `Limits`.
+**Public API:** `App`, `new`, `Options`, `Server`, `configure`, `serve`, `serve_into`,
+`Limits`.
 
 **Gate**
 

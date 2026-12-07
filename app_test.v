@@ -65,7 +65,7 @@ fn app_ok_handler(mut _ Ctx) !Response {
 fn test_dispatch_serves_a_registered_route() {
 	db := &TestDB{}
 	app := app_fixture(db)!
-	resp := app.dispatch(raw_request('GET', '/users'))
+	resp := app.serve(raw_request('GET', '/users'))
 	assert resp.status == 200
 	assert app_body_text(resp) == 'GET /users', app_body_text(resp)
 	assert db.hits == 1
@@ -74,8 +74,8 @@ fn test_dispatch_serves_a_registered_route() {
 fn test_two_requests_reach_the_same_app_state() {
 	db := &TestDB{}
 	app := app_fixture(db)!
-	app.dispatch(raw_request('GET', '/users'))
-	app.dispatch(raw_request('GET', '/users'))
+	app.serve(raw_request('GET', '/users'))
+	app.serve(raw_request('GET', '/users'))
 	assert db.hits == 2, 'expected 2 hits, got ${db.hits}'
 }
 
@@ -90,18 +90,18 @@ fn test_the_app_pointer_reaches_the_handler() {
 			return text('ok')
 		})!
 	})!
-	assert app.dispatch(raw_request('GET', '/x')).status == 200
+	assert app.serve(raw_request('GET', '/x')).status == 200
 }
 
 fn test_an_unknown_path_is_a_404() {
 	app := app_fixture(&TestDB{})!
-	resp := app.dispatch(raw_request('GET', '/nope'))
+	resp := app.serve(raw_request('GET', '/nope'))
 	assert resp.status == 404, 'expected 404, got ${resp.status}'
 }
 
 fn test_a_wrong_method_is_a_405_with_allow() {
 	app := app_fixture(&TestDB{})!
-	resp := app.dispatch(raw_request('POST', '/users'))
+	resp := app.serve(raw_request('POST', '/users'))
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
 	assert response_header(resp, 'Allow') == 'GET', response_header(resp, 'Allow')
 }
@@ -109,7 +109,7 @@ fn test_a_wrong_method_is_a_405_with_allow() {
 fn test_an_unsupported_method_is_rejected_without_a_handler() {
 	db := &TestDB{}
 	app := app_fixture(db)!
-	resp := app.dispatch(raw_request('TRACE', '/users'))
+	resp := app.serve(raw_request('TRACE', '/users'))
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
 	assert db.hits == 0, 'the handler must not run for an unsupported method'
 }
@@ -123,11 +123,11 @@ fn test_a_path_parameter_reaches_the_handler() {
 			return text(c.param('id'))
 		})!
 	})!
-	resp := app.dispatch(raw_request('GET', '/users/42'))
+	resp := app.serve(raw_request('GET', '/users/42'))
 	assert app_body_text(resp) == '42', app_body_text(resp)
 	// The value is copied raw and decoded on access, so an encoded slash is a
 	// parameter value, not a separator.
-	decoded := app.dispatch(raw_request('GET', '/users/a%2Fb'))
+	decoded := app.serve(raw_request('GET', '/users/a%2Fb'))
 	assert app_body_text(decoded) == 'a/b', app_body_text(decoded)
 }
 
@@ -140,7 +140,7 @@ fn test_a_handler_error_is_rendered() {
 			return fail(status: 418, code: 'teapot', message: 'short and stout')
 		})!
 	})!
-	resp := app.dispatch(raw_request('GET', '/fail'))
+	resp := app.serve(raw_request('GET', '/fail'))
 	assert resp.status == 418, 'expected 418, got ${resp.status}'
 }
 
