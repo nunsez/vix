@@ -20,10 +20,11 @@ fn router_ok_handler(mut _ Ctx) !Response {
 	return text('ok')
 }
 
-// router_tracing_plug records entry and exit around the inner handler.
-fn router_tracing_plug(mut log &RouterLog, name string) Plug {
-	return fn [mut log, name] (next Handler) Handler {
-		return fn [mut log, name, next] (mut c Ctx) !Response {
+// router_tracing_plug records entry and exit around the inner handler. The log
+// pointer is captured by value, so the plug survives the function that made it.
+fn router_tracing_plug(log &RouterLog, name string) Plug {
+	return fn [log, name] (next Handler) Handler {
+		return fn [log, name, next] (mut c Ctx) !Response {
 			log.add('${name}-in')
 			resp := next(mut c)!
 			log.add('${name}-out')
@@ -106,10 +107,10 @@ fn test_string_target_keeps_the_given_name() {
 }
 
 fn test_route_plugs_are_composed_once_in_order() {
-	mut log := &RouterLog{}
+	log := &RouterLog{}
 	mut r := new_router()
 	r.get('/x', router_ok_handler,
-		plugs: [router_tracing_plug(mut log, 'outer'), router_tracing_plug(mut log, 'inner')]
+		plugs: [router_tracing_plug(log, 'outer'), router_tracing_plug(log, 'inner')]
 	)!
 	h := r.routes[0].handler
 	assert log.entries.len == 0, 'a plug factory must not run before the chain is composed'
