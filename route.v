@@ -39,7 +39,9 @@ pub fn (r &Router) url_for[T](name T, params map[string]string) !string {
 }
 
 // route_names returns every registered route name in sorted order. An anonymous
-// route has no name and is not listed.
+// route has no name and is not listed. An enum name is namespaced by the module
+// that declares the enum (`users.Route.user`), except for the `main` module,
+// whose prefix V strips (`Route.user`).
 pub fn (r &Router) route_names() []string {
 	mut names := []string{cap: r.names.len}
 	for name, _ in r.names {
