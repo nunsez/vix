@@ -6,13 +6,13 @@ Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFIC
 
 ## Progress
 
-**54 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
+**53 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
 update it in the same commit that completes the work — a box ticked without a green gate is a
 lie.
 
 | milestone | phases | tasks | what it unlocks |
 | --- | --- | --- | --- |
-| M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
+| M1 Foundations | 0–1 | 14 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
 | M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
 | M3 Serving | 4–6 | 17 | `App`, limits, test client, real HTTP over fasthttp |
 | M4 Product | 7–9 | 11 | middleware, examples, docs, benchmarks, release |
@@ -46,7 +46,7 @@ Global rules:
 
 | phase | milestone | goal | tasks | gate signal | main risk |
 | --- | --- | --- | --- | --- | --- |
-| 0 | M1 | scaffold, make the root a module | 5 | `v test .` + example builds | module layout |
+| 0 | M1 | scaffold, make the root a module | 4 | `v test .` + example builds | module layout |
 | 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 10 | `sizeof(Ctx) <= 256` | R2 reuse contract |
 | 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
 | 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 13 ns | chain composed twice |
@@ -97,35 +97,14 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
   **Done when:** the manifest parses — `v -o bin/hello build examples/hello` succeeds. There
   is no tool that validates `v.mod`: `v doctor` ignores it entirely, even when it is broken.
 
-- [ ] **0.3 Directory tree**
+- [x] **0.3 Repo furniture**
 
-  ```
-  vix.v            module vix: version const, re-exports
-  kv.v ctx.v state.v response.v error.v plug.v
-  tree.v router.v route.v group.v pipeline.v
-  app.v options.v server.v limits.v test_client.v
-  adapter/fast/    module fast  -> import vix.adapter.fast
-  middleware/      module middleware -> import vix.middleware
-  examples/        hello, api, static, plugs (each module main)
-  benchmarks/      router, plugs, ctx, e2e, soak
-  tools/           gen_routes.v
-  bin/             build output, git-ignored
-  ```
+  `README.md` (pitch, links to `SPECIFICATION.md`, `ROADMAP.md`, `CONTRIBUTING.md`), and a
+  `CHANGELOG.md` placeholder (header only; entries are written at release time, task 9.2).
+  `LICENSE`, `CONTRIBUTING.md` and `AGENTS.md` already exist; they document the exact gate
+  below, keep all three in sync.
 
-  Dependency direction is always inward: adapter → core, middleware → core, never the reverse
-  (D45). Submodules cannot import each other through the root without a cycle, so anything
-  shared lives in the root module.
-
-  **Done when:** `v test .` walks the tree and finds the module;
-  `v -o bin/hello build examples/hello` works.
-
-- [ ] **0.4 Repo furniture**
-
-  `README.md` (pitch, links to `SPECIFICATION.md`, `ROADMAP.md`, `CONTRIBUTING.md`),
-  `CHANGELOG.md` with an `Unreleased` section. `LICENSE`, `CONTRIBUTING.md` and `AGENTS.md`
-  already exist; they document the exact gate below, keep all three in sync.
-
-- [ ] **0.5 CI**
+- [ ] **0.4 CI**
 
   `.github/workflows/ci.yml`, matrix `ubuntu-latest` + `macos-latest`, V pinned to 0.5.3.
   Steps: `v fmt -verify .`, `v vet -W .`, `v test .`, `v check-md *.md`,
@@ -1008,7 +987,7 @@ gap; a phase with no decision is scope creep.
 | D6 audience | — (context) |
 | D7 plug model | 1.9 |
 | D8 two tiers of state | 1.6 |
-| D9 module layout | 0.3 |
+| D9 module layout | 1, 6, 7 |
 | D10 router semantics | 2.2 |
 | D11 no veb dependency | 0.2 |
 | D12 extractors (superseded) | — |
@@ -1044,7 +1023,7 @@ gap; a phase with no decision is scope creep.
 | D42 third-party middleware | 7.4, 8.1 |
 | D43 chain composed once | 1.9, 3.2 |
 | D44 coupling to vix types | 1.9 |
-| D45 one core module | 0.3 |
+| D45 one core module | 1–3 |
 | D46 prealloc forces reuse | 6.5 |
 | D47 private borrowed data | 1.2 |
 | D48 GC as a test target | 6.8 |
