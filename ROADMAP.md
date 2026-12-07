@@ -706,10 +706,14 @@ test client (phase 5) needs an `App` to drive.
   **Done when:** `vix.new(&App{db: db})`, one route, and a request reaches it in process (the
   fake adapter that does the same through `App.run()` arrives with 4.3).
 
-- [ ] **4.2 `options.v`**
+- [x] **4.2 `options.v`**
   `Options{addr, env, workers, reuse_ctx, shutdown_timeout, limits}` with env overrides
   `VIX_ADDR`, `VIX_ENV`, `VIX_WORKERS`, `VIX_REUSE_CTX`, `VIX_SHUTDOWN_TIMEOUT`. Code values
   win over env (D19). No config file, no TLS variables (D54).
+
+  `limits` needs the `Limits` type and joins the struct with 4.4. `env` and `reuse_ctx` are
+  `?Env` and `?bool` so that an explicit `.dev` or `false` is a decision, not "unset"; the
+  other three keep the plain zero as "unset" (D71, E99).
 
   **Done when:** a test sets the env vars and asserts they are picked up only when the code
   did not specify a value.
