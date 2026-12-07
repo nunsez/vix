@@ -16,6 +16,12 @@ import time
 //
 // The limits of a request arrive with their own type; this struct does not
 // pre-empt them.
+//
+// The type is `@[params]`, so a caller sets only the fields it means:
+//
+//	app.configure(workers: 4)
+//	Options{addr: ':8080'}.from_env()!
+@[params]
 pub struct Options {
 pub mut:
 	addr             string
@@ -35,30 +41,37 @@ pub mut:
 // `VIX_SHUTDOWN_TIMEOUT` takes a duration such as `30s` or `1m30s`, and
 // `VIX_WORKERS` a positive integer.
 pub fn (o Options) from_env() !Options {
+	return o.from_lookup(os.getenv)
+}
+
+// from_lookup is the seam `from_env` is built on: every variable is read
+// through `lookup`, so a test supplies a map instead of mutating the process
+// environment and the production path stays one call away.
+fn (o Options) from_lookup(lookup fn (key string) string) !Options {
 	mut out := o
 	if out.addr == '' {
-		out.addr = os.getenv('VIX_ADDR')
+		out.addr = lookup('VIX_ADDR')
 	}
 	if out.env == none {
-		value := os.getenv('VIX_ENV')
+		value := lookup('VIX_ENV')
 		if value != '' {
 			out.env = env_from(value)!
 		}
 	}
 	if out.workers == 0 {
-		value := os.getenv('VIX_WORKERS')
+		value := lookup('VIX_WORKERS')
 		if value != '' {
 			out.workers = workers_from(value)!
 		}
 	}
 	if out.reuse_ctx == none {
-		value := os.getenv('VIX_REUSE_CTX')
+		value := lookup('VIX_REUSE_CTX')
 		if value != '' {
 			out.reuse_ctx = reuse_ctx_from(value)!
 		}
 	}
 	if out.shutdown_timeout == 0 {
-		value := os.getenv('VIX_SHUTDOWN_TIMEOUT')
+		value := lookup('VIX_SHUTDOWN_TIMEOUT')
 		if value != '' {
 			out.shutdown_timeout = shutdown_timeout_from(value)!
 		}
