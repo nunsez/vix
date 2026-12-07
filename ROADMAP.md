@@ -8,7 +8,7 @@ Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFIC
 
 **54 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
 update it in the same commit that completes the work — a box ticked without a green gate is a
-lie.
+lie. `[x]` is done, `[~]` is deferred with no date, `[ ]` is open.
 
 | milestone | phases | tasks | what it unlocks |
 | --- | --- | --- | --- |
@@ -507,7 +507,7 @@ route table is an API break.
   **Done when:** tests cover a path with one param, a wildcard, a missing param (error), and
   `check_names` failing for an enum member that was never registered.
 
-- [ ] **2.6 `tools/gen_routes.v` — only for large apps**
+- [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.
   For an app with ≥ ~1000 routes, hand-writing an enum costs two lines per route plus an O(n)
   comptime scan at startup (E54: 20 000 registrations in 0.17 s — fine; E55: the scan is the
   problem, not the enum). The generator reads the route files, emits `enum Route` with
