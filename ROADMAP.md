@@ -528,8 +528,9 @@ route table is an API break.
   point, and that arrives with the adapter. A root-module file measures the matcher without
   widening the public API; `query_bench_test.v` and `error_bench_test.v` already work that way.
 
-  Reference numbers to stay within 20%: hit 59–81 ns, miss 14–19 ns, flat from 10 to 10 000
-  routes (E93).
+  Reference numbers to stay within 20%: hit 55–59 ns, miss 16–18 ns, flat from 10 to 10 000
+  routes (E93). The rejected shape that converts the path with `bytes()` per iteration is
+  reported next to them (61–68 ns), so the copy stays visible instead of creeping back in.
 
   **Done when:** `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` prints one row per
   size and every row stays within 20% of E93.

@@ -40,22 +40,57 @@ fn bench_match(r &Router, path []u8, iters int) (i64, i64) {
 	return i64(sink), sw.elapsed().nanoseconds() / iters
 }
 
-fn bench_one(routes int, iters int) {
+// bench_match_convert is the rejected shape: the path is turned into bytes on
+// every iteration, which copies the string.
+fn bench_match_convert(r &Router, path string, iters int) (i64, i64) {
+	mut sink := 0
+	sw := time.new_stopwatch()
+	for _ in 0 .. iters {
+		res := r.trie.match(.get, path.bytes())
+		sink += res.handler
+	}
+	return i64(sink), sw.elapsed().nanoseconds() / iters
+}
+
+// BenchRow is one measured table size.
+struct BenchRow {
+	routes   int
+	nodes    int
+	hit      i64
+	miss     i64
+	convert  i64
+	checksum i64
+}
+
+fn bench_measure(routes int, iters int) BenchRow {
 	r := bench_router(routes)
 	hit, hit_ns := bench_match(r, '/r${routes / 2}/a/b/c'.bytes(), iters)
 	miss, miss_ns := bench_match(r, '/missing/a/b/c'.bytes(), iters)
-	println('${routes:6d} routes, ${r.trie.nodes.len:7d} nodes: hit ${hit_ns:4d} ns/op, miss ${miss_ns:4d} ns/op (checksum ${hit + miss})')
+	convert, convert_ns := bench_match_convert(r, '/r${routes / 2}/a/b/c', iters)
+	return BenchRow{
+		routes:   routes
+		nodes:    r.trie.nodes.len
+		hit:      hit_ns
+		miss:     miss_ns
+		convert:  convert_ns
+		checksum: hit + miss + convert
+	}
 }
 
 fn test_router_bench() {
 	if os.getenv('VIX_BENCH') == '' {
 		return
 	}
-	// The first measured loop pays for map warmup and the CPU frequency ramp, so
-	// it is run and thrown away before the rows that are reported.
-	warm := bench_router(10)
-	bench_match(warm, '/r5/a/b/c'.bytes(), bench_iters)
-	for routes in bench_route_counts {
-		bench_one(routes, bench_iters)
+	// The first pass over each size pays for map warmup and the CPU frequency
+	// ramp, so the whole table is measured twice and the second pass is printed.
+	mut rows := []BenchRow{}
+	for _ in 0 .. 2 {
+		rows = []BenchRow{cap: bench_route_counts.len}
+		for routes in bench_route_counts {
+			rows << bench_measure(routes, bench_iters)
+		}
+	}
+	for row in rows {
+		println('${row.routes:6d} routes, ${row.nodes:7d} nodes: hit ${row.hit:4d} ns/op, miss ${row.miss:4d} ns/op, bytes() per iteration ${row.convert:4d} ns/op (checksum ${row.checksum})')
 	}
 }
