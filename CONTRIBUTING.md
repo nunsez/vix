@@ -40,9 +40,19 @@ an example instead: `v -o bin/hello build examples/hello`.
 
 ## Module layout
 
-Sources live at the **repository root**, because the directory is named `vix`: `v.mod` says
-`name: 'vix'` and root files say `module vix`, so a clone resolves as `import vix`. A `vix/`
-subdirectory would make the import `vix.vix`.
+Sources live at the **repository root**: `v.mod` says `name: 'vix'` and root files say
+`module vix`. V resolves an import by directory name, so `import vix` from a submodule would
+only find the root when the checkout is itself named `vix`. `vix/alias.v` removes that
+requirement:
+
+```v ignore
+@[alias: '@VMODROOT']
+module vix
+```
+
+It is the only `vix/` directory allowed, it holds no code, and it makes `import vix` and
+`import vix.test` resolve to the root in any checkout — a worktree, an extracted release
+tarball, a differently named clone.
 
 Subdirectories are submodules and must declare their own module name:
 

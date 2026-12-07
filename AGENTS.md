@@ -44,8 +44,9 @@ it instead of copying it here.
 ## Module layout
 
 Sources live at the repository root (`module vix`); subdirectories are submodules
-(`adapter/fast/` → `module fast`, imported as `vix.adapter.fast`). A `vix/` subdirectory would
-make the import `vix.vix` — never create one.
+(`adapter/fast/` → `module fast`, imported as `vix.adapter.fast`). `vix/` holds exactly one
+file, `alias.v`, which aliases the import path `vix` to `@VMODROOT` (D75). It carries no code:
+adding a `.v` file to it makes the module import itself.
 
 ## Gate
 

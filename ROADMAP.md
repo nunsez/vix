@@ -64,10 +64,11 @@ one only adds files, except phase 3 (group API) and phase 5 (adapter registratio
 ### Phase 0 — Scaffold
 
 **Why now.** The repository cannot be built (`main.v` and `t3.v` both define `main`), and the
-root is not yet a V module. Sources live at the **repository root** — the directory is named
-`vix`, so `v.mod name: 'vix'` and `module vix` in root files resolve to `import vix` for
-anyone who clones the repo. Subdirectories are submodules (`adapter/fast/` → `module fast`,
-imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
+root is not yet a V module. Sources live at the **repository root**: `v.mod name: 'vix'` and
+`module vix` in root files make the root the module, and subdirectories are submodules
+(`adapter/fast/` → `module fast`, imported as `vix.adapter.fast`). The import path is pinned by
+`vix/alias.v`, which aliases `vix` to `@VMODROOT`, so the checkout directory name does not
+matter (D75).
 
 **Depends on:** nothing.
 
