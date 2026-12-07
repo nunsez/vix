@@ -33,11 +33,11 @@ mut:
 	serving   u64    // 1 between `run` taking the adapter and releasing it
 	env       Env    // resolved run mode, read by the error renderer
 	server    Server
-	on_signal os.SignalHandler             = unsafe { nil }
-	prev_term os.SignalHandler             = unsafe { nil }
-	prev_int  os.SignalHandler             = unsafe { nil }
-	error_fn  fn (&Ctx, IError) Response   = unsafe { nil }
-	status_fn fn (&Ctx, Response) Response = unsafe { nil }
+	on_signal os.SignalHandler                = unsafe { nil }
+	prev_term os.SignalHandler                = unsafe { nil }
+	prev_int  os.SignalHandler                = unsafe { nil }
+	error_fn  fn (mut Ctx, IError) Response   = unsafe { nil }
+	status_fn fn (mut Ctx, Response) Response = unsafe { nil }
 }
 
 // new returns an application whose handler state is the user's struct, reachable
@@ -109,13 +109,15 @@ pub fn (mut a App) listen(addr string) &App {
 // and a recovered panic — and a panic inside the hook itself is logged and falls
 // back to the built-in renderer instead of escaping:
 //
-//	app.error_handler(fn (c &vix.Ctx, err IError) vix.Response {
+//	app.error_handler(fn (mut c vix.Ctx, err IError) vix.Response {
 //		return vix.text(err.msg()).status(500)
 //	})
 //
-// A hook that wants the status an `HttpError` carries recovers it with
-// `err is vix.HttpError`.
-pub fn (mut a App) error_handler(f fn (c &Ctx, err IError) Response) &App {
+// The context is mutable, so the hook reads the request the way a plug does —
+// `c.header(.accept)`, `c.param('id')` — and a header lookup materializes the
+// header slice only if the hook asks for it. A hook that wants the status an
+// `HttpError` carries recovers it with `err is vix.HttpError`.
+pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError) Response) &App {
 	a.error_fn = f
 	return a
 }
@@ -127,10 +129,13 @@ pub fn (mut a App) error_handler(f fn (c &Ctx, err IError) Response) &App {
 // carries. A panic inside the hook is logged and the response it was given is
 // kept:
 //
-//	app.on_status(fn (c &vix.Ctx, resp vix.Response) vix.Response {
-//		return resp.header_custom('X-Request-ID', request_id(c))
+//	app.on_status(fn (mut c vix.Ctx, resp vix.Response) vix.Response {
+//		return resp.header_custom('X-Request-ID', c.header_custom('X-Request-ID'))
 //	})
-pub fn (mut a App) on_status(f fn (c &Ctx, resp Response) Response) &App {
+//
+// Like `error_handler`, the context is mutable: a response header derived from the
+// request is the reason the hook exists.
+pub fn (mut a App) on_status(f fn (mut c Ctx, resp Response) Response) &App {
 	a.status_fn = f
 	return a
 }
@@ -361,7 +366,7 @@ fn (a &App) status_guarded(mut c Ctx, response Response, out &Response) {
 		}
 	}
 	unsafe {
-		*out = a.status_fn(&c, response)
+		*out = a.status_fn(mut c, response)
 	}
 }
 
@@ -391,7 +396,7 @@ fn (a &App) error_guarded(mut c Ctx, err IError, out &Response) {
 		}
 	}
 	unsafe {
-		*out = a.error_fn(&c, err)
+		*out = a.error_fn(mut c, err)
 	}
 }
 

@@ -356,7 +356,7 @@ fn test_panic_in_a_plug_becomes_500() {
 
 fn test_error_handler_renders_every_failure() {
 	app := new(&ServerState{})
-	app.error_handler(fn (_ &Ctx, err IError) Response {
+	app.error_handler(fn (mut _ Ctx, err IError) Response {
 		return text('custom: ${err.msg()}').status(418)
 	})
 	app.routes(fn (mut r Router) ! {
@@ -379,7 +379,7 @@ fn test_error_handler_renders_every_failure() {
 
 fn test_on_status_sees_every_response() {
 	app := new(&ServerState{})
-	app.on_status(fn (_ &Ctx, resp Response) Response {
+	app.on_status(fn (mut _ Ctx, resp Response) Response {
 		return resp.header_custom('X-Request-ID', 'abc')
 	})
 	app.routes(fn (mut r Router) ! {
@@ -396,7 +396,7 @@ fn test_on_status_sees_every_response() {
 
 fn test_a_panicking_error_handler_falls_back() {
 	app := new(&ServerState{})
-	app.error_handler(fn (_ &Ctx, _ IError) Response {
+	app.error_handler(fn (mut _ Ctx, _ IError) Response {
 		panic('handler boom')
 	})
 	miss := app.serve(server_request('GET', '/nope'))
@@ -406,7 +406,7 @@ fn test_a_panicking_error_handler_falls_back() {
 
 fn test_a_panicking_on_status_keeps_the_response() {
 	app := new(&ServerState{})
-	app.on_status(fn (_ &Ctx, _ Response) Response {
+	app.on_status(fn (mut _ Ctx, _ Response) Response {
 		panic('hook boom')
 	})
 	app.routes(fn (mut r Router) ! {
@@ -431,4 +431,32 @@ fn test_the_dispatcher_negotiates_the_error_body() {
 	assert server_header(resp, 'Content-Type').starts_with('application/problem+json'), server_header(resp,
 		'Content-Type')
 	assert server_body_text(resp).contains('"code":"not_found"'), server_body_text(resp)
+}
+
+fn test_a_hook_reads_the_request_headers() {
+	app := new(&ServerState{})
+	app.on_status(fn (mut c Ctx, resp Response) Response {
+		return resp.header_custom('X-Seen', c.header(.user_agent))
+	})
+	app.error_handler(fn (mut c Ctx, err IError) Response {
+		return text('${err.code()} for ${c.header(.accept)}').status(err.code())
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/users', fn (mut _ Ctx) !Response {
+			return text('ok')
+		})!
+	})!
+	hit := app.serve(&RawRequest{
+		method:  'GET'.bytes()
+		path:    '/users'.bytes()
+		headers: 'User-Agent: probe\r\n'.bytes()
+	})
+	assert server_header(hit, 'X-Seen') == 'probe', server_header(hit, 'X-Seen')
+	miss := app.serve(&RawRequest{
+		method:  'GET'.bytes()
+		path:    '/nope'.bytes()
+		headers: 'Accept: application/json\r\n'.bytes()
+	})
+	assert miss.status == 404, 'expected 404, got ${miss.status}'
+	assert server_body_text(miss) == '404 for application/json', server_body_text(miss)
 }

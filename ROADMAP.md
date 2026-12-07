@@ -841,7 +841,9 @@ that has to assemble a fake transport checks the transport, not the limit.
   stream closes the connection without corrupting the response.
 
   The stack is not reachable: `recover()` returns only the message (E107), so the log line
-  carries the method and the route pattern instead. The started-stream half is 5.3.
+  carries the method and the route pattern instead. The started-stream half is 5.3. Both hooks
+  take `mut c Ctx` rather than the `&Ctx` sketched above, so a hook can read request headers
+  (D80).
 
 - [x] **4.10 Per-route body limit**
   `RouteOpts.max_body_size` and `Group.max_body_size(limit)` set the largest body a route accepts;
@@ -1204,3 +1206,4 @@ gap; a phase with no decision is scope creep.
 | D77 a route declares its own body limit | 4.10 |
 | D78 graceful shutdown, `stop`, signal watcher | 4.8 |
 | D79 panic recovery, `error_handler`, `on_status` | 4.9 |
+| D80 the hooks take a mutable context | 4.9 |
