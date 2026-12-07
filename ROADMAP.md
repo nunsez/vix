@@ -249,12 +249,12 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** a test calls `reset()` 100k times in a loop and asserts the process RSS does
   not grow (the only reliable way to prove "no reallocation").
 
-- [ ] **1.6 `state.v` — request state and dependencies**
+- [x] **1.6 `state.v` — request state and dependencies**
 
   ```v
   pub fn (mut c Ctx) set[T](key string, v &T)
   pub fn (c &Ctx) get[T](key string) !&T
-  pub fn (c &Ctx) try_get[T](key string) ?&T
+  pub fn (c &Ctx) get_opt[T](key string) ?&T
   pub fn (c &Ctx) app[T]() &T
   ```
 
@@ -269,7 +269,7 @@ decided here and cannot be fixed later without breaking the API.
     is required only for controllers (phase 3).
 
   **Done when:** tests cover set/get, missing key, wrong type (clear error, not garbage),
-  `try_get` returning none, and `app[T]()` returning the same pointer that was passed to
+  `get_opt` returning none, and `app[T]()` returning the same pointer that was passed to
   `vix.new` (phase 4).
 
 - [ ] **1.7 `response.v` — `Response` and `Body`**
