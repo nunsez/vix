@@ -201,7 +201,7 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** a test asserts `sizeof(Ctx) <= 256`, and `v -prod test .` still passes
   after the struct grows — the budget is a test, not a comment.
 
-- [ ] **1.3 Accessors**
+- [x] **1.3 Accessors**
   `param(name) string`, `param_i64(name) !i64`, `param_int(name) !int`, `query(name) string`,
   `query_int(name) !int`, `header(name) string`, `cookie(name) string`, `body_str() string`,
   `path() string`, `query_string() string`.
