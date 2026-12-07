@@ -180,15 +180,17 @@ fn render_text(e HttpError, message string) Response {
 // because both can come from user input, and in prod the message is empty so
 // the page says only that the request failed.
 fn render_html(e HttpError, message string) Response {
+	code := html.escape(e.code)
 	mut sb := strings.new_builder(256)
 	sb.write_string('<!doctype html>\n<html><head><meta charset="utf-8"><title>')
-	sb.write_string('${e.status} ${html.escape(e.code)}')
+	sb.write_decimal(e.status)
+	sb.write_string2(' ', code)
 	sb.write_string('</title></head><body><h1>')
-	sb.write_string('${e.status} ${html.escape(e.code)}')
+	sb.write_decimal(e.status)
+	sb.write_string2(' ', code)
 	sb.write_string('</h1>')
 	if message != '' {
-		sb.write_string('<p>')
-		sb.write_string(html.escape(message))
+		sb.write_string2('<p>', html.escape(message))
 		sb.write_string('</p>')
 	}
 	sb.write_string('</body></html>\n')
