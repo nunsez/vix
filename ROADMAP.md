@@ -608,7 +608,7 @@ socket.
   stays in `router.v`. The order test attaches one pipeline, because the order is defined per
   name and a second name would only repeat it.
 
-- [ ] **3.3 Controllers**
+- [x] **3.3 Controllers**
 
   ```v
   @[heap]
