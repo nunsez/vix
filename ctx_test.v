@@ -250,17 +250,25 @@ fn test_raw_accessors_panic_after_the_request() {
 	assert header_result.output.contains('vix: raw_header() called after the request ended'), header_result.output
 }
 
-// has_collector reports whether a GC manages the heap: with `-gc none`
-// gc_heap_usage() returns zeros and the allocation measurement below is
-// meaningless.
+// has_collector reports whether a GC-managed heap exists to measure: with
+// `-gc none` there is none, and with `-prealloc` the GC keeps its define but
+// nothing goes through the heap, so the allocation measurements below are
+// meaningless in both.
 fn has_collector() bool {
 	$if vgc ? {
-		return true
+		return heap_is_accounted()
 	} $else $if gcboehm ? {
-		return true
+		return heap_is_accounted()
 	} $else {
 		return false
 	}
+}
+
+// heap_is_accounted asks the heap itself instead of the build mode: a program
+// that allocates nothing reports zero, so the caller must skip rather than
+// assert on a measurement that did not happen.
+fn heap_is_accounted() bool {
+	return gc_heap_usage().total_bytes > 0
 }
 
 @[noinline]
