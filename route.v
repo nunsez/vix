@@ -73,6 +73,12 @@ pub fn (r &Router) check_names[T]() !void {
 
 // route_key returns the name a registration target is stored under. An enum
 // member is namespaced by its type, so two modules can both declare `user`.
+//
+// It is reachable only through the generic `url_for`, so an application that
+// never calls `url_for` leaves it uninstantiated and the compiler reports it as
+// an unused function. `@[markused]` keeps that notice out of a user's build; the
+// attribute has no runtime effect.
+@[markused]
 fn route_key[T](name T) string {
 	$if T is string {
 		return name
