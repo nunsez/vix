@@ -9,6 +9,7 @@ module vix
 // `header_custom` and `raw_header` take arbitrary names as strings.
 pub enum HeaderName {
 	accept
+	allow
 	authorization
 	cache_control
 	content_length
@@ -33,6 +34,7 @@ pub enum HeaderName {
 pub fn (h HeaderName) str() string {
 	return match h {
 		.accept { 'Accept' }
+		.allow { 'Allow' }
 		.authorization { 'Authorization' }
 		.cache_control { 'Cache-Control' }
 		.content_length { 'Content-Length' }

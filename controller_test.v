@@ -37,7 +37,7 @@ fn (p &Posts) show(mut _ Ctx) !Response {
 }
 
 // controller_body_text returns the text of a text body, or `''` for any other
-// variant. The file defines it locally so it runs on its own.
+// variant. A `_test.v` file is compiled on its own, so the helper is local.
 fn controller_body_text(r Response) string {
 	match r.body {
 		Text { return r.body.value }

@@ -4,7 +4,9 @@ import strconv
 import strings
 
 // RawRequest is the adapter-owned request data borrowed for one request. The
-// adapter reuses it across requests, so a handler must not retain its slices.
+// adapter keeps it on the heap and reuses it across requests, so a handler must
+// not retain its slices.
+@[heap]
 pub struct RawRequest {
 pub mut:
 	method  []u8

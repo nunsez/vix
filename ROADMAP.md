@@ -672,7 +672,7 @@ test client (phase 5) needs an `App` to drive.
 **Files:** `app.v`, `options.v`, `server.v`, `limits.v`, `fake_adapter.v`
 (test-only), tests.
 
-- [ ] **4.1 `app.v`**
+- [x] **4.1 `app.v`**
 
   ```v
   pub fn new[A](app &A) &App
@@ -680,6 +680,11 @@ test client (phase 5) needs an `App` to drive.
   pub fn (mut a App) listen(addr string) &App
   pub fn (mut a App) run() !
   ```
+
+  `listen` and `run` need the `Server` interface and `Options`, so they land with 4.3, which
+  also carries the fake adapter and the request-serving half of this task's *Done when*. This
+  task delivers `App`, `new`, `routes` and the private dispatcher that maps a `RawRequest` into
+  a `Ctx`, matches it and renders the result; its test drives that dispatcher directly.
 
   - `routes` takes a closure that returns an error, the same shape as `Router.group` and
     `Group.group`: a `!` inside a void closure is a panic, so a duplicate route would crash the
@@ -689,9 +694,11 @@ test client (phase 5) needs an `App` to drive.
     (`keepalive: fn [a] [A] () {}`) so the GC cannot collect it (D49, E71). The generic list
     `[A]` on the anonymous function is required inside a generic function (E2).
   - `ctx.app[T]()` returns that pointer (phase 1).
-  - `App` holds: router, options, error handler, status hooks, server instance.
+  - `App` holds the router and the anchor. `Options` (4.2), the server instance (4.3), the
+    error handler and the status hooks (4.6) join it with their own tasks.
 
-  **Done when:** `vix.new(&App{db: db})`, one route, and a fake adapter can serve a request.
+  **Done when:** `vix.new(&App{db: db})`, one route, and a request reaches it in process (the
+  fake adapter that does the same through `App.run()` arrives with 4.3).
 
 - [ ] **4.2 `options.v`**
   `Options{addr, env, workers, reuse_ctx, shutdown_timeout, limits}` with env overrides
@@ -714,7 +721,8 @@ test client (phase 5) needs an `App` to drive.
   ```
 
   One adapter is enough for v0.1; the registry exists so `nethttp` can be added in v0.2
-  without touching the app (D2).
+  without touching the app (D2). `listen`, `run` and the fake adapter land here, because they
+  need the interface and `Options`; the fake adapter closes the request-serving half of 4.1.
 
   **Done when:** the fake adapter registers under `'fake'` and `App.run()` dispatches to it.
 
