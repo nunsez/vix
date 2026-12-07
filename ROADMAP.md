@@ -300,11 +300,12 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** JSON encoding goes through `json2` (E14: the `json` module no longer exists),
   `sizeof(Response)` is pinned by a test (88 B, E83), and the headers are a slice, not a map.
 
-- [ ] **1.8 `error.v` — errors**
+- [x] **1.8 `error.v` — errors**
 
   ```v
-  pub struct HttpError {
-  	Error              // must embed the builtin Error (E58)
+  pub enum Env { dev, prod }
+
+  pub struct HttpError implements IError {
   	status  int
   	code    string
   	kind    string
@@ -312,17 +313,27 @@ decided here and cannot be fixed later without breaking the API.
   }
 
   pub fn (e HttpError) msg() string { return e.message }
-  pub fn fail(status int, code string, message string) HttpError
+  pub fn (e HttpError) code() int { return e.status }
+
+  @[params]
+  pub struct FailOpts { status int = 500, code string, message string }
+  pub fn fail(opts FailOpts) HttpError
   ```
 
   - A struct cannot be named `Error` at all (`cannot register struct 'Error'`, E61), and
-    `builtin.Error` cannot be qualified — hence `HttpError` embedding it.
-  - The field must not be named `msg`: it collides with the `msg()` method (E58).
-  - `render(err IError, accept string) Response` — `application/problem+json` for APIs, an
-    HTML page for browsers, plain text otherwise (D14).
+    `builtin.Error` cannot be qualified — hence `HttpError`. It does **not** embed `Error`: it
+    declares `implements IError`, which the compiler checks at the declaration (E87).
+  - The field must not be named `msg`: it collides with the `msg()` method (E58). The field
+    `code` coexists with `code() int`, which returns the status (E86).
+  - `render(err IError, opts RenderOpts) Response` with `@[params] RenderOpts{ accept, env }` —
+    `application/problem+json` for APIs, an HTML page for browsers, plain text otherwise (D14,
+    D66).
+  - `fail` takes `@[params] FailOpts`, so a status, a code and a message are named at the call
+    site and cannot be swapped by position (E63). An omitted status is a 500.
   - Dev mode shows the message; prod shows only `code` (an unknown error becomes
     `500 internal`).
-  - Anything that is not an `HttpError` becomes a 500 and is logged with the stack.
+  - Anything that is not an `HttpError` becomes a 500 and is logged with its message; a stack
+    trace needs the panic-recovery path (D66).
 
   **Done when:** tests cover `fail(404, ...)` rendering as JSON/HTML/text, an arbitrary error
   becoming 500, and prod mode hiding the message.
@@ -353,8 +364,8 @@ decided here and cannot be fixed later without breaking the API.
   and accessor cost.
 
 **Public API:** `Ctx`, `Response`, `Body`, `Text`, `File`, `Stream`, `CookieOpts`, `SameSite`,
-`HttpError`, `Handler`, `Plug`, `before`, `json`, `text`, `html`, `redirect`, `no_content`,
-`file`, `fail`.
+`HttpError`, `Env`, `FailOpts`, `Handler`, `Plug`, `before`, `json`, `text`, `html`,
+`redirect`, `no_content`, `file`, `fail`.
 
 **Gate**
 
