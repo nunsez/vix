@@ -2,6 +2,7 @@ module vix
 
 import strconv
 import strings
+import time
 
 // RawRequest is the adapter-owned request data borrowed for one request. The
 // adapter keeps it on the heap and reuses it across requests, so a handler must
@@ -14,6 +15,10 @@ pub mut:
 	query   []u8
 	headers []u8 // raw header block, "Name: value\r\n" lines
 	body    []u8
+	// header_count is the number of lines in `headers`, which the adapter knows
+	// from its own parse. Zero means "not supplied" and the dispatcher counts the
+	// lines itself, so a hand-built request is still checked.
+	header_count int
 }
 
 // Ctx carries one request through the plug chain. It borrows the request data
@@ -34,6 +39,7 @@ mut:
 	body_ready    bool
 	headers_ready bool
 	expired       bool
+	deadline      u64 // monotonic nanoseconds, 0 when no deadline was set
 }
 
 // reset prepares a reused Ctx for the next request: it drops the path
@@ -54,6 +60,7 @@ pub fn (mut c Ctx) reset() {
 	c.body_ready = false
 	c.headers_ready = false
 	c.expired = false
+	c.deadline = 0
 }
 
 // missing_param builds the message the strict accessors return for an absent,
@@ -81,6 +88,29 @@ fn (mut c Ctx) materialize_headers() {
 		return
 	}
 	split_headers(c.raw.headers, mut c.headers)
+}
+
+// remaining returns how much of the request deadline is left, or 0 when the
+// request has no deadline or has already passed it. It is what a handler hands to
+// a dependency that accepts a timeout; the deadline is monotonic, so a clock
+// adjustment cannot extend or shorten the request.
+pub fn (c &Ctx) remaining() time.Duration {
+	if c.deadline == 0 {
+		return 0
+	}
+	now := time.sys_mono_now()
+	if now >= c.deadline {
+		return 0
+	}
+	return time.Duration(c.deadline - now)
+}
+
+// timed_out reports whether the request outlived its deadline. The dispatcher
+// renders a timed-out request as a 504, so a handler that returns after the
+// deadline has already lost its response; the check is for a handler that wants
+// to stop its own work early.
+pub fn (c &Ctx) timed_out() bool {
+	return c.deadline != 0 && time.sys_mono_now() >= c.deadline
 }
 
 // query returns the decoded value of a query parameter, or `''` when the

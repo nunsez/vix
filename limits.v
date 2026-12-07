@@ -1,0 +1,163 @@
+module vix
+
+import time
+
+// The defaults a zero field of Limits resolves to. They are constants, not struct
+// defaults, because a zero has to stay distinguishable from a setting: a field
+// set in code wins over the default, and a field left alone keeps it.
+const default_max_body_size = i64(4 << 20)
+const default_max_header_count = 100
+const default_max_header_size = 64 * 1024
+const default_request_timeout = 30 * time.second
+const default_max_concurrent = 1024
+
+// Limits is the per-request budget of an application: the largest body, the
+// number of header lines and the size of the raw header block, the deadline of a
+// request and how many requests it serves at once. Every limit is on by default,
+// and a violation is an `HttpError` the chain never runs for.
+//
+// The defaults are 4 MiB of body, 100 headers in a 64 KiB block, a 30 s deadline
+// and 1024 requests at once.
+//
+// A zero field means "the default" — a limit is never off. To change one limit,
+// set only that field:
+//
+//	app.configure(limits: Limits{max_body_size: 8 << 20})
+@[params]
+pub struct Limits {
+pub mut:
+	max_body_size    i64 // bytes
+	max_header_count int // header lines
+	max_header_size  int // bytes of the raw header block
+	request_timeout  time.Duration
+	max_concurrent   int
+}
+
+// merged returns `l` with every field `other` set, and `l`'s field otherwise. A
+// zero field of `other` means "leave it alone", so several `configure` calls
+// accumulate instead of resetting each other.
+fn (l Limits) merged(other Limits) Limits {
+	mut out := l
+	if other.max_body_size != 0 {
+		out.max_body_size = other.max_body_size
+	}
+	if other.max_header_count != 0 {
+		out.max_header_count = other.max_header_count
+	}
+	if other.max_header_size != 0 {
+		out.max_header_size = other.max_header_size
+	}
+	if other.request_timeout != 0 {
+		out.request_timeout = other.request_timeout
+	}
+	if other.max_concurrent != 0 {
+		out.max_concurrent = other.max_concurrent
+	}
+	return out
+}
+
+// resolved replaces every unset field with its default. A non-positive value is
+// not a setting either — there is no "unlimited" — so it resolves like a zero.
+fn (l Limits) resolved() Limits {
+	mut out := l
+	if out.max_body_size <= 0 {
+		out.max_body_size = default_max_body_size
+	}
+	if out.max_header_count <= 0 {
+		out.max_header_count = default_max_header_count
+	}
+	if out.max_header_size <= 0 {
+		out.max_header_size = default_max_header_size
+	}
+	if out.request_timeout <= 0 {
+		out.request_timeout = default_request_timeout
+	}
+	if out.max_concurrent <= 0 {
+		out.max_concurrent = default_max_concurrent
+	}
+	return out
+}
+
+// check_body_size returns the error a body of `length` bytes violates against the
+// application limit, or none. It is the check for a caller that does not know the
+// matched route; `App.check_body_size` is the one that takes a route into account.
+pub fn (l Limits) check_body_size(length i64) ?HttpError {
+	resolved := l.resolved()
+	return resolved.body_error(length, resolved.max_body_size)
+}
+
+// body_error is the body check of a resolved Limits against `max`: the dispatcher
+// and the route-aware check resolve once and then ask the fields they need.
+fn (l Limits) body_error(length i64, max i64) ?HttpError {
+	if length <= max {
+		return none
+	}
+	return fail(
+		status:  413
+		code:    'payload_too_large'
+		message: 'request body is ${length} bytes, the limit is ${max}'
+	)
+}
+
+// check_headers returns the error a header block of `count` lines and `size`
+// bytes violates, or none. An adapter calls it while it parses the block, so a
+// request with too many or too large headers is rejected before it reaches the
+// chain.
+pub fn (l Limits) check_headers(count int, size int) ?HttpError {
+	return l.resolved().headers_error(count, size)
+}
+
+// headers_error is check_headers on a resolved Limits.
+fn (l Limits) headers_error(count int, size int) ?HttpError {
+	if size > l.max_header_size {
+		return fail(
+			status:  431
+			code:    'headers_too_large'
+			message: 'request headers are ${size} bytes, the limit is ${l.max_header_size}'
+		)
+	}
+	if count > l.max_header_count {
+		return fail(
+			status:  431
+			code:    'headers_too_large'
+			message: 'request has ${count} headers, the limit is ${l.max_header_count}'
+		)
+	}
+	return none
+}
+
+// timeout_error is the failure of a request that outlived its deadline.
+fn (l Limits) timeout_error() HttpError {
+	return fail(
+		status:  504
+		code:    'request_timeout'
+		message: 'request took longer than ${l.request_timeout}'
+	)
+}
+
+// busy_error is the failure of a request that arrived while every concurrency
+// slot was taken.
+fn (l Limits) busy_error() HttpError {
+	return fail(
+		status:  503
+		code:    'too_many_requests'
+		message: 'server is serving ${l.max_concurrent} requests, retry later'
+	)
+}
+
+// header_count counts the lines of a raw header block. A block that does not end
+// with a newline still counts its last line. It is the fallback for a request
+// whose adapter did not supply the count, and it walks the block by index: an
+// element-wise `for b in raw` loop over `[]u8` is an order of magnitude slower.
+fn header_count(raw []u8) int {
+	mut count := 0
+	for i in 0 .. raw.len {
+		if raw[i] == `\n` {
+			count++
+		}
+	}
+	if raw.len > 0 && raw[raw.len - 1] != `\n` {
+		count++
+	}
+	return count
+}

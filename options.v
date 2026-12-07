@@ -11,11 +11,8 @@ import time
 // `env` and `reuse_ctx` are optional because their zero values are settings of
 // their own: `none` means "take it from the environment", while `.dev`, `.prod`,
 // `true` and `false` are decisions the code made and the environment cannot
-// override. The other three have a zero that is not a setting — an empty address,
-// no worker count, no timeout — so their zero means "unset".
-//
-// The limits of a request arrive with their own type; this struct does not
-// pre-empt them.
+// override. The other four have a zero that is not a setting — an empty address,
+// no worker count, no timeout, a zero limit — so their zero means "unset".
 //
 // The type is `@[params]`, so a caller sets only the fields it means:
 //
@@ -29,6 +26,7 @@ pub mut:
 	workers          int
 	reuse_ctx        ?bool
 	shutdown_timeout time.Duration
+	limits           Limits
 }
 
 // from_env returns a copy of `o` with every field the code left unset — `none` for

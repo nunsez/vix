@@ -1,9 +1,12 @@
 module vix
 
+import sync.stdatomic
+import time
+
 // App is one application: the router, the pointer to the user's own struct, the
-// closure that keeps that struct reachable and the deployment settings. It must
-// be created with `new`; `listen` and `configure` set the settings and `run`
-// serves the application through a server adapter.
+// closure that keeps that struct reachable, the deployment settings and the
+// request limits. It must be created with `new`; `listen` and `configure` set the
+// settings and `run` serves the application through a server adapter.
 @[heap]
 pub struct App {
 mut:
@@ -11,6 +14,8 @@ mut:
 	app_raw   voidptr
 	keepalive fn () = unsafe { nil }
 	opts      Options
+	limits    Limits // resolved once, so a request reads no defaults
+	inflight  u64    // concurrency slots in use, changed with atomics
 }
 
 // new returns an application whose handler state is the user's struct, reachable
@@ -22,6 +27,7 @@ pub fn new[A](app &A) &App {
 		app_raw:   voidptr(app)
 		router:    new_router()
 		keepalive: fn [app] [A]() {}
+		limits:    Limits{}.resolved()
 	}
 }
 
@@ -39,12 +45,14 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 
 // configure sets deployment settings in code and returns the app, so the
 // bootstrap reads top to bottom. A field left at its unset value — an empty
-// address, no worker count, no timeout, `none` for `env` and `reuse_ctx` — is
-// ignored, so `configure` and `listen` can be called in either order.
+// address, no worker count, no timeout, `none` for `env` and `reuse_ctx`, a zero
+// limit — is ignored, so `configure` and `listen` can be called in either order
+// and several `configure` calls accumulate.
 // Whatever is still unset when `run` starts is taken from the environment, and a
 // value written here always wins over it.
 //
 //	app.configure(workers: 4).listen(':8080')
+//	app.configure(limits: Limits{max_body_size: 8 << 20})
 pub fn (mut a App) configure(opts Options) &App {
 	if opts.addr != '' {
 		a.opts.addr = opts.addr
@@ -61,6 +69,8 @@ pub fn (mut a App) configure(opts Options) &App {
 	if opts.shutdown_timeout != 0 {
 		a.opts.shutdown_timeout = opts.shutdown_timeout
 	}
+	a.opts.limits = a.opts.limits.merged(opts.limits)
+	a.limits = a.opts.limits.resolved()
 	return a
 }
 
@@ -79,6 +89,7 @@ pub fn (mut a App) listen(addr string) &App {
 //	app.listen(':8080').run(fast.new())!
 pub fn (mut a App) run(server Server) ! {
 	a.opts = a.opts.from_env()!
+	a.opts.limits = a.limits
 	// The interface methods are mutable, and a mutable method cannot be called on
 	// an immutable binding.
 	mut adapter := server
@@ -99,21 +110,96 @@ pub fn (a &App) serve(raw &RawRequest) Response {
 }
 
 // serve_into is `serve` for a caller that owns the context: it resets `c`, points
-// it at `raw` and marks it expired once the response is built, so a retained
-// `&Ctx` cannot read request data that the adapter has already reused. An adapter
-// with `reuse_ctx` on keeps one `Ctx` per worker and passes it here; correctness
-// must not depend on whether it does (D18).
+// it at `raw`, enforces the request limits and marks it expired once the response
+// is built, so a retained `&Ctx` cannot read request data that the adapter has
+// already reused. An adapter with `reuse_ctx` on keeps one `Ctx` per worker and
+// passes it here; correctness must not depend on whether it does (D18).
+//
+// A request that violates a limit never reaches the chain: an oversized header
+// block or too many headers is a 431, a request that finds every concurrency slot
+// taken a 503 and a request that outlives its deadline a 504. The body limit needs
+// the matched route, so it is checked in the dispatch; the error is rendered by
+// the same renderer as any other failure.
 pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
 	c.reset()
 	c.app_raw = a.app_raw
 	c.raw = raw
-	response := a.dispatch_into(mut c, raw)
-	c.expired = true
+	// The expiry mark is set on every path out of this function, including the
+	// limit rejections, so a retained `&Ctx` can never read reused request data.
+	defer {
+		c.expired = true
+	}
+	limits := a.limits
+	count := if raw.header_count > 0 { raw.header_count } else { header_count(raw.headers) }
+	if err := limits.headers_error(count, raw.headers.len) {
+		return render(err, RenderOpts{})
+	}
+	if !a.acquire(limits.max_concurrent) {
+		return render(limits.busy_error(), RenderOpts{})
+	}
+	// The slot is returned on every path out of the function after the acquire, so
+	// an early return or a recovered panic cannot leak one.
+	defer {
+		a.release()
+	}
+	c.deadline = time.sys_mono_now() + u64(limits.request_timeout)
+	mut response := a.dispatch_into(mut c, raw)
+	if c.timed_out() {
+		response = render(limits.timeout_error(), RenderOpts{})
+	}
 	return response
 }
 
-// dispatch_into is the match-and-render half of `serve_into`, split out so the
-// expiry mark is set in exactly one place.
+// check_body_size returns the error a body of `length` bytes violates for the route
+// that `method` and `path` match, or none. An adapter calls it after parsing the
+// request line and before reading the body, so a body above the limit of the
+// matched route is rejected instead of buffered; a path that matches no route gets
+// the application limit. The match it needs is why only a declared length above
+// the application limit is worth asking about.
+pub fn (a &App) check_body_size(method []u8, path []u8, length i64) ?HttpError {
+	resolved := method_from(method.bytestr()) or {
+		return a.limits.body_error(length, a.limits.max_body_size)
+	}
+	return a.limits.body_error(length, a.matched_body_limit(a.router.trie.match(resolved,
+		path)))
+}
+
+// matched_body_limit resolves the body limit a match is held to: the route's own
+// when it raised it, and the application limit for a route that kept it and for a
+// path that matches nothing.
+fn (a &App) matched_body_limit(result MatchResult) i64 {
+	if result.kind == .hit {
+		route_max := a.router.routes[result.handler].max_body_size
+		if route_max > 0 {
+			return route_max
+		}
+	}
+	return a.limits.max_body_size
+}
+
+// acquire takes one concurrency slot, or reports that every slot is busy. It is
+// two atomic operations instead of a lock and a queue, so a request that finds
+// the server full gets its 503 immediately instead of waiting behind the others;
+// the count may overshoot the limit for the moment the rejected request needs to
+// put its slot back, and no request is ever admitted past the limit.
+fn (a &App) acquire(max int) bool {
+	taken := stdatomic.add_u64(&a.inflight, 1) - 1
+	if taken >= u64(max) {
+		stdatomic.sub_u64(&a.inflight, 1)
+		return false
+	}
+	return true
+}
+
+// release returns the concurrency slot acquire took.
+fn (a &App) release() {
+	stdatomic.sub_u64(&a.inflight, 1)
+}
+
+// dispatch_into is the match-and-render half of `serve_into`. The body limit is
+// checked here rather than before the match, because the limit belongs to the
+// route: an upload route raises it, and a request that matches nothing gets the
+// application limit.
 fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 	method := method_from(raw.method.bytestr()) or {
 		return render(fail(status: 405, code: 'method_not_allowed', message: err.msg()),
@@ -122,6 +208,9 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 	c.method = method
 	c.params.clear()
 	result := a.router.trie.match(method, raw.path)
+	if err := a.limits.body_error(i64(raw.body.len), a.matched_body_limit(result)) {
+		return render(err, RenderOpts{})
+	}
 	match result.kind {
 		.hit {
 			entry := a.router.routes[result.handler]

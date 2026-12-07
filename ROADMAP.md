@@ -805,13 +805,13 @@ that has to assemble a fake transport checks the transport, not the limit.
   Measured: +667 KB then −465 KB in a dev build, +774 KB then −365 KB under `-prod`, so the
   second batch is flat and 256 KB still catches a leak of 52 bytes per request.
 
-- [ ] **4.7 `limits.v` — limits and timeouts**
+- [x] **4.7 `limits.v` — limits and timeouts**
   All on by default, all configurable, each violation a typed `HttpError` (not a dropped
   socket):
 
   | limit | status | note |
   | --- | --- | --- |
-  | body size | 413 | checked before reading, not after |
+  | body size | 413 | checked before reading, not after; the limit belongs to the route (4.10) |
   | header count/size | 431 | |
   | request deadline | 504 | deadline propagated via `Ctx` |
   | concurrent requests | 503 | a semaphore, not a queue |
@@ -836,8 +836,23 @@ that has to assemble a fake transport checks the transport, not the limit.
   **Done when:** a panicking handler returns 500 with a logged stack, and a panic during a
   stream closes the connection without corrupting the response.
 
+- [x] **4.10 Per-route body limit**
+  `RouteOpts.max_body_size` and `Group.max_body_size(limit)` set the largest body a route accepts;
+  zero keeps the application limit and a route value wins over its group. The dispatcher checks
+  the body after the match, so a miss gets the application limit, and
+  `App.check_body_size(method []u8, path []u8, length i64)` lets an adapter reject an oversized
+  body **before** it reads it. Only the body limit is per route: headers, deadline and
+  concurrency are application-wide.
+
+  **Done when:** a route with a raised limit accepts a body above the application limit, a
+  sibling without one still gets a 413, a group limit applies and a route value wins over it,
+  `App.check_body_size` answers for the matched route without running a handler, and a path
+  that matches nothing gets the application limit.
+
 **Public API:** `App`, `new`, `Options`, `Server`, `configure`, `serve`, `serve_into`,
-`vix.test.new`, `Client`, `TestResponse`, `Limits`.
+`vix.test.new`, `Client`, `TestResponse`, `Limits`, `Limits.check_body_size`,
+`Limits.check_headers`, `App.check_body_size`, `RouteOpts.max_body_size`,
+`Group.max_body_size`, `Ctx.remaining`, `Ctx.timed_out`.
 
 **Gate**
 
@@ -1019,7 +1034,7 @@ CI. This phase produces the artifacts an outside user actually sees.
   Plus links to `SPECIFICATION.md` and `ROADMAP.md`.
 
 - [ ] **7.3 Benchmarks**
-  `benchmarks/` — ctx, plugs, e2e, soak; the router bench stays a root-module
+  `benchmarks/` — ctx, dispatch, plugs, e2e, soak; the router bench stays a root-module
   `router_bench_test.v` because the matcher is private (2.7); a `make bench` script; numbers
   copied into `SPECIFICATION.md`. Which home a benchmark gets is decided by what it must
   reach, never by widening the API — see *Benchmarks* in `CONTRIBUTING.md`.
@@ -1093,6 +1108,7 @@ and covered by a test. Remove what
 | 2 | 1000 routes within 20% of 10 routes (E93) |
 | 3 | chain composed once; 3 plugs ≈ 9 ns |
 | 4 | `reset()` complete after 10k client requests |
+| 4 | each limit trips with its status and returns its concurrency slot |
 | 5 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
 | 5 | `worker_state` is leased per request, never thread-local (D65) |
 | 7 | every example builds with `-prod` on linux and macos |
@@ -1176,3 +1192,5 @@ gap; a phase with no decision is scope creep.
 | D69 `RouteOpts`, generic `handle`, fallible groups, nil-safe accessors | 1.3, 2.3, 3.1, 4.1 |
 | D72 adapters are values, no registry | 4.3 |
 | D73 `configure` merges the unset options | 4.3 |
+| D76 request limits are enforced by the dispatcher | 4.7 |
+| D77 a route declares its own body limit | 4.10 |

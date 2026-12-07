@@ -131,11 +131,12 @@ pub fn (mut c Client) form(fields map[string]string) &Client {
 fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 	path, query := split_target(target)
 	raw := &vix.RawRequest{
-		method:  method.str().bytes()
-		path:    path.bytes()
-		query:   query.bytes()
-		headers: c.raw_headers()
-		body:    c.payload.clone()
+		method:       method.str().bytes()
+		path:         path.bytes()
+		query:        query.bytes()
+		headers:      c.raw_headers()
+		body:         c.payload.clone()
+		header_count: c.header_count()
 	}
 	response := c.app.serve_into(mut c.ctx, raw)
 	c.headers.clear()
@@ -144,6 +145,12 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 	return &TestResponse{
 		response: response
 	}
+}
+
+// header_count returns the number of lines `raw_headers` writes, so the client
+// does not make the dispatcher count them again.
+fn (c &Client) header_count() int {
+	return c.headers.len + if c.cookies.len > 0 { 1 } else { 0 }
 }
 
 // raw_headers renders the accumulated headers as the raw block an adapter

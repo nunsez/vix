@@ -52,7 +52,8 @@ fn test_ctx_size() {
 }
 
 fn test_raw_request_size() {
-	assert sizeof(RawRequest) == 5 * sizeof([]u8)
+	// five borrowed slices and the header count the adapter supplies
+	assert sizeof(RawRequest) == 5 * sizeof([]u8) + sizeof(i64)
 }
 
 fn test_param_table() {
