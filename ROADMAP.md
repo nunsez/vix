@@ -104,7 +104,7 @@ imported as `vix.adapter.fast`), which is the only layout that avoids `vix.vix`.
   `LICENSE`, `CONTRIBUTING.md` and `AGENTS.md` already exist; they document the exact gate
   below, keep all three in sync.
 
-- [ ] **0.4 CI**
+- [x] **0.4 CI**
 
   `.github/workflows/ci.yml`, matrix `ubuntu-latest` + `macos-latest`, V pinned to 0.5.3.
   Steps: `v fmt -verify .`, `v vet -W .`, `v test .`, `v check-md .`,
