@@ -14,13 +14,13 @@ pub struct Path {
 	value string
 }
 
-// Opts configures one registration. Both fields are optional, and the named
+// RouteOpts configures one registration. Both fields are optional, and the named
 // arguments of a `@[params]` struct are checked by the compiler:
 //
 //	r.get('/health', h)
 //	r.get('/users', h, name: 'users', plugs: [auth])
 @[params]
-pub struct Opts {
+pub struct RouteOpts {
 pub:
 	name  string
 	plugs []Plug
@@ -63,52 +63,54 @@ pub fn (mut r Router) use(plug Plug) {
 	r.global << plug
 }
 
-// handle registers `h` for `method` and a literal `path`. The method name is
-// case-insensitive and must be one of the seven the router supports; anything
-// else is an error.
-pub fn (mut r Router) handle(method string, path string, h Handler, opts Opts) !void {
-	return r.register(method_from(method)!, path, h, opts, RouteChain{})
+// handle registers `h` for `method` and a target, which is either a path or a
+// member of a route-name enum, exactly like the verb methods. It exists for
+// registration driven by a table or a config file, where the method is a string.
+// The name is case-insensitive and must be one of the seven the router supports;
+// anything else is an error.
+pub fn (mut r Router) handle[T](method string, target T, h Handler, opts RouteOpts) !void {
+	return r.register(method_from(method)!, target, h, opts, RouteChain{})
 }
 
 // get registers a GET route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
-pub fn (mut r Router) get[T](target T, h Handler, opts Opts) !void {
+pub fn (mut r Router) get[T](target T, h Handler, opts RouteOpts) !void {
 	return r.register(.get, target, h, opts, RouteChain{})
 }
 
 // post registers a POST route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
-pub fn (mut r Router) post[T](target T, h Handler, opts Opts) !void {
+pub fn (mut r Router) post[T](target T, h Handler, opts RouteOpts) !void {
 	return r.register(.post, target, h, opts, RouteChain{})
 }
 
 // put registers a PUT route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
-pub fn (mut r Router) put[T](target T, h Handler, opts Opts) !void {
+pub fn (mut r Router) put[T](target T, h Handler, opts RouteOpts) !void {
 	return r.register(.put, target, h, opts, RouteChain{})
 }
 
 // patch registers a PATCH route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
-pub fn (mut r Router) patch[T](target T, h Handler, opts Opts) !void {
+pub fn (mut r Router) patch[T](target T, h Handler, opts RouteOpts) !void {
 	return r.register(.patch, target, h, opts, RouteChain{})
 }
 
 // delete registers a DELETE route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
-pub fn (mut r Router) delete[T](target T, h Handler, opts Opts) !void {
+pub fn (mut r Router) delete[T](target T, h Handler, opts RouteOpts) !void {
 	return r.register(.delete, target, h, opts, RouteChain{})
 }
 
 // head registers a HEAD route. The target is either a path or a member of a
 // route-name enum carrying a `@[Path]` attribute.
-pub fn (mut r Router) head[T](target T, h Handler, opts Opts) !void {
+pub fn (mut r Router) head[T](target T, h Handler, opts RouteOpts) !void {
 	return r.register(.head, target, h, opts, RouteChain{})
 }
 
 // options registers an OPTIONS route. The target is either a path or a member
 // of a route-name enum carrying a `@[Path]` attribute.
-pub fn (mut r Router) options[T](target T, h Handler, opts Opts) !void {
+pub fn (mut r Router) options[T](target T, h Handler, opts RouteOpts) !void {
 	return r.register(.options, target, h, opts, RouteChain{})
 }
 
@@ -117,7 +119,7 @@ pub fn (mut r Router) options[T](target T, h Handler, opts Opts) !void {
 // registration leaves the router unchanged — and stores the handler with the
 // whole chain already composed around it: global plugs, the pipelines the group
 // named, the group plugs from the outermost inward, then the route plugs.
-fn (mut r Router) register[T](method Method, target T, h Handler, opts Opts, chain RouteChain) !void {
+fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts, chain RouteChain) !void {
 	resolved := resolve_target[T](target)!
 	if resolved.path.len == 0 || resolved.path[0] != `/` {
 		return error('route path `${resolved.path}` must start with /')

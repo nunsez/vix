@@ -77,45 +77,52 @@ pub fn (mut g Group) pipe(name string) !void {
 	g.pipes << name
 }
 
+// handle registers `h` for a method name and a target in the group, exactly like
+// the verb methods. It exists for registration driven by a table or a config
+// file, where the method is a string.
+pub fn (mut g Group) handle[T](method string, target T, h Handler, opts RouteOpts) !void {
+	return g.router.register(method_from(method)!, target, h, opts, g.chain())
+}
+
 // get registers a GET route in the group. The target is either a path relative to
 // the mount point or a member of a route-name enum.
-pub fn (mut g Group) get[T](target T, h Handler, opts Opts) !void {
+pub fn (mut g Group) get[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.get, target, h, opts, g.chain())
 }
 
 // post registers a POST route in the group. The target is either a path relative
 // to the mount point or a member of a route-name enum.
-pub fn (mut g Group) post[T](target T, h Handler, opts Opts) !void {
+pub fn (mut g Group) post[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.post, target, h, opts, g.chain())
 }
 
 // put registers a PUT route in the group. The target is either a path relative to
 // the mount point or a member of a route-name enum.
-pub fn (mut g Group) put[T](target T, h Handler, opts Opts) !void {
+pub fn (mut g Group) put[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.put, target, h, opts, g.chain())
 }
 
 // patch registers a PATCH route in the group. The target is either a path
 // relative to the mount point or a member of a route-name enum.
-pub fn (mut g Group) patch[T](target T, h Handler, opts Opts) !void {
+pub fn (mut g Group) patch[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.patch, target, h, opts, g.chain())
 }
 
 // delete registers a DELETE route in the group. The target is either a path
 // relative to the mount point or a member of a route-name enum.
-pub fn (mut g Group) delete[T](target T, h Handler, opts Opts) !void {
+pub fn (mut g Group) delete[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.delete, target, h, opts, g.chain())
 }
 
 // head registers a HEAD route in the group. The target is either a path relative
 // to the mount point or a member of a route-name enum.
-pub fn (mut g Group) head[T](target T, h Handler, opts Opts) !void {
+pub fn (mut g Group) head[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.head, target, h, opts, g.chain())
 }
 
 // options registers an OPTIONS route in the group. The target is either a path
 // relative to the mount point or a member of a route-name enum.
-pub fn (mut g Group) options[T](target T, h Handler, opts Opts) !void {
+pub fn (mut g Group) options[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.options, target, h, opts, g.chain())
 }
 

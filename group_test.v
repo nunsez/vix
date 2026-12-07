@@ -253,3 +253,20 @@ fn test_a_nested_group_reports_its_error_to_the_outer_group() {
 	}
 	assert false, 'a nested group error must reach the caller'
 }
+
+fn test_group_handle_takes_a_method_name_and_an_enum_target() {
+	mut r := new_router()
+	r.group('/api', fn (mut g Group) ! {
+		g.handle('post', GroupRoute.users, group_ok_handler)!
+	})!
+	assert r.routes[0].path == '/api/users', r.routes[0].path
+	assert r.trie.match(.post, '/api/users'.bytes()).kind == .hit
+	assert r.trie.match(.get, '/api/users'.bytes()).kind == .method_not_allowed
+}
+
+fn test_router_handle_takes_an_enum_target() {
+	mut r := new_router()
+	r.handle('get', GroupRoute.users, group_ok_handler)!
+	assert r.routes[0].name == 'vix.GroupRoute.users', r.routes[0].name
+	assert r.trie.match(.get, '/users'.bytes()).kind == .hit
+}
