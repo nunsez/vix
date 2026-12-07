@@ -34,7 +34,9 @@ pub:
 // Stream is a response body produced after the headers are written. The body
 // carries no content type: set a `Content-Type` header before the stream
 // starts, and the adapter writes `application/octet-stream` when none is set.
-// The producer and the writer belong to the adapter.
+// The status is written with the headers, so a plug can still change it while it
+// holds the response and a change after the stream starts is lost. The producer
+// and the writer belong to the adapter.
 pub struct Stream {}
 
 // SameSite is the `SameSite` cookie attribute. `none` means the attribute value

@@ -94,6 +94,56 @@ fn note_hook(log &Log) fn (mut c Ctx) ! {
 	}
 }
 
+// auth_hook returns a `before` hook that rejects the request, the way a plug
+// reading a token does.
+fn auth_hook(log &Log) fn (mut c Ctx) ! {
+	return fn [log] (mut _ Ctx) ! {
+		log.add('auth')
+		return fail(status: 401, code: 'unauthorized', message: 'no token')
+	}
+}
+
+// observing_plug records the status of an inner error and passes the error
+// through unchanged: an around plug is the only layer that sees a handler
+// failure.
+fn observing_plug(log &Log) Plug {
+	return fn [log] (next Handler) Handler {
+		return fn [log, next] (mut c Ctx) !Response {
+			resp := next(mut c) or {
+				if err is HttpError {
+					log.add('observed ${err.status}')
+				}
+				return err
+			}
+			return resp
+		}
+	}
+}
+
+// stream_status_plug rewrites the status of a stream response. The rewrite has
+// to happen before the adapter writes the headers, which is while the plug still
+// holds the response value.
+fn stream_status_plug(log &Log, code int) Plug {
+	return fn [log, code] (next Handler) Handler {
+		return fn [log, code, next] (mut c Ctx) !Response {
+			resp := next(mut c)!
+			if resp.body is Stream {
+				log.add('before-start')
+				return resp.status(code)
+			}
+			return resp
+		}
+	}
+}
+
+// stream_handler returns a response whose body the adapter produces after the
+// headers are written.
+fn stream_handler(mut _ Ctx) !Response {
+	return Response{
+		body: Stream{}
+	}
+}
+
 fn test_compose_builds_each_layer_once() {
 	mut factories := &Counter{}
 	chain := [counting_plug(factories), counting_plug(factories), counting_plug(factories)]
@@ -191,4 +241,40 @@ fn test_a_plug_outlives_the_function_that_created_it() {
 	h := build_chain(log)
 	h(mut Ctx{})!
 	assert log.entries == ['late-in', 'late-out'], 'the plug read a stale capture, got ${log.entries}'
+}
+
+fn test_before_returning_401_stops_the_handler() {
+	mut log := &Log{}
+	mut calls := &Counter{}
+	h := compose([tracing_plug(log, 'outer'), before(auth_hook(log))], counting_handler(calls))
+	h(mut Ctx{}) or {
+		assert err is HttpError, 'a rejected before hook must stay an HttpError'
+		e := err as HttpError
+		assert e.status == 401, 'expected 401, got ${e.status}'
+		assert calls.n == 0, 'the handler must not run after a before hook rejects'
+		assert log.entries == ['outer-in', 'auth', 'outer-err'], log.entries.str()
+		return
+	}
+	assert false, 'a before hook returning 401 must fail the request'
+}
+
+fn test_an_around_plug_observes_the_500_from_the_handler() {
+	mut log := &Log{}
+	h := compose([observing_plug(log)], failing_handler)
+	h(mut Ctx{}) or {
+		assert err is HttpError, 'the handler failure must stay an HttpError'
+		assert (err as HttpError).status == 500, 'expected 500, got ${(err as HttpError).status}'
+		assert log.entries == ['observed 500'], log.entries.str()
+		return
+	}
+	assert false, 'the handler error must not become a response'
+}
+
+fn test_a_plug_rewrites_the_status_of_a_stream_before_it_starts() {
+	mut log := &Log{}
+	h := compose([stream_status_plug(log, 206)], stream_handler)
+	resp := h(mut Ctx{})!
+	assert resp.status == 206, 'expected 206, got ${resp.status}'
+	assert resp.body is Stream, 'the rewrite must keep the stream body'
+	assert log.entries == ['before-start'], log.entries.str()
 }

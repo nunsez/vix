@@ -638,7 +638,7 @@ socket.
   **Done when:** a controller with mutable state is registered, two requests see the state
   change, and the no-`@[heap]` workaround is covered by a test too.
 
-- [ ] **3.4 Short-circuit and unwinding**
+- [x] **3.4 Short-circuit and unwinding**
   A plug that does not call `next` short-circuits the rest of the chain. An around plug sees
   the error returned by inner plugs and can rewrite it.
 
