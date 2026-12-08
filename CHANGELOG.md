@@ -27,6 +27,9 @@ The first release is `0.1.0`.
   `Client.header_custom(name, value)`; `TestResponse` gains `header_values`, `has_header` and
   `stream()`.
 
+- **The header-count limit is enforced with a bounded scan.** A block too small to break the limit is
+  not counted, and a larger one stops counting at the limit instead of reading to the end.
+
 ### Removed
 
 - `Options.reuse_ctx` and `VIX_REUSE_CTX`. The adapter no longer keeps one `Ctx` per worker: a
