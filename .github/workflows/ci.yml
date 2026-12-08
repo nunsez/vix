@@ -6,11 +6,13 @@ on:
       - main
     paths-ignore:
       - "**.md"
+      - "benchmarks/**"
   pull_request:
     branches:
       - main
     paths-ignore:
       - "**.md"
+      - "benchmarks/**"
 
 permissions:
   contents: read
