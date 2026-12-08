@@ -15,8 +15,10 @@ vix is designed around a few ideas:
 
 ## Status
 
-Pre-release. The repository currently contains the module manifest and a hello example; the
-core is not implemented yet. The plan to `v0.1.0` is in `ROADMAP.md`.
+Pre-release. The core (routing, plugs, pipelines, `Ctx`, responses, limits, shutdown and the
+in-process test client) and the `fasthttp` adapter are implemented. The serializer, file and
+stream responses, context reuse and the example server are still open. The plan to `v0.1.0` is
+in `ROADMAP.md`.
 
 ## Documentation
 

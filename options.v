@@ -22,6 +22,10 @@ const default_shutdown_timeout = 10 * time.second
 //
 //	app.configure(workers: 4)
 //	Options{addr: ':8080'}.from_env()!
+//
+// `workers` is resolved and passed to the adapter, but the `fasthttp` adapter
+// ignores it: its pool size is fixed by the transport. It is still resolved so an
+// adapter with a configurable pool, and the test client, see the same value.
 @[params]
 pub struct Options {
 pub mut:
