@@ -16,6 +16,7 @@ import vix
 struct State {
 	file_path string
 	stream    &StreamProbe = unsafe { nil }
+	entered   u64 // 1 once the slow handler started, read by the shutdown test
 }
 
 // StreamProbe is what the streaming routes report: how many chunks a producer
@@ -94,6 +95,17 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 				w.write('data: one\n\n'.bytes())!
 				panic('boom')
 			})
+		})!
+		r.post('/body', fn (mut c vix.Ctx) !vix.Response {
+			return vix.text(c.body_str())
+		})!
+		r.post('/raw-body', fn (mut c vix.Ctx) !vix.Response {
+			return vix.text(c.raw_body().bytestr())
+		})!
+		r.get('/slow', fn [state] (mut c vix.Ctx) !vix.Response {
+			stdatomic.store_u64(&state.entered, 1)
+			time.sleep(100 * time.millisecond)
+			return vix.text('done')
 		})!
 	})!
 	return app
@@ -320,6 +332,156 @@ fn test_a_panic_inside_a_started_stream_closes_the_connection() {
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
+// test_a_chunked_request_body_reaches_the_handler proves the adapter removes the
+// chunk framing the transport leaves in place: the handler sees the body the
+// client sent, not the chunks.
+fn test_a_chunked_request_body_reaches_the_handler() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('POST /body HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n' +
+		'4\r\nWiki\r\n5;ext=1\r\npedia\r\n0\r\nX-Trailer: v\r\n\r\n')!
+	response := read_response(mut conn)!
+	assert response.ends_with('\r\n\r\nWikipedia'), 'expected the decoded body, got ${response}'
+
+	// The borrowed accessor sees the decoded bytes too, so the handler that avoids a
+	// copy still gets the body the client sent.
+	conn.write_string('POST /raw-body HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n' +
+		'4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n')!
+	raw := read_response(mut conn)!
+	assert raw.ends_with('\r\n\r\nWikipedia'), 'expected the borrowed body, got ${raw}'
+
+	// An empty chunked body decodes to an empty body, and the connection survives
+	// it, so the decoding cannot have consumed bytes outside the request.
+	conn.write_string('POST /body HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n')!
+	empty := read_response(mut conn)!
+	conn.close()!
+	assert empty.contains('Content-Length: 0\r\n'), 'expected a zero length, got ${empty}'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_keep_alive_answers_pipelined_requests proves one connection serves more
+// than one request: both requests of a single write are answered, in order, and
+// the connection is not closed.
+fn test_keep_alive_answers_pipelined_requests() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /probe HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+		'GET /echo HTTP/1.1\r\nHost: localhost\r\nX-Probe-19: second\r\n\r\n')!
+	// The reactor answers a batch in one send, so one read may hold both
+	// responses; the helper waits for the second one instead of assuming a split.
+	text := read_responses(mut conn, 2)!
+	conn.close()!
+	first := text.index('HTTP/1.1 ') or { -1 }
+	second := text.last_index('HTTP/1.1 ') or { -1 }
+	assert first >= 0 && second > first, 'expected two responses, got ${text}'
+	assert text[first..second].ends_with('\r\n\r\nno-copies'), 'expected the first response, got ${text}'
+	assert text[second..].ends_with('\r\n\r\nsecond'), 'expected the second response, got ${text}'
+	assert !text.contains('Connection: close'), 'expected a kept-alive connection, got ${text}'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_wrong_method_answers_405_with_allow is the wire half of the 405: the
+// status line, the `Allow` header and the rendered body reach the client.
+fn test_a_wrong_method_answers_405_with_allow() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /body HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	response := read_response(mut conn)!
+	conn.close()!
+	assert response.starts_with('HTTP/1.1 405 Method Not Allowed\r\n'), 'expected a 405, got ${response[..40]}'
+	assert response.contains('Allow: POST, OPTIONS\r\n'), 'expected the allowed methods, got ${response}'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_options_lists_the_allowed_methods proves the dispatcher answers OPTIONS
+// for a path without a registered handler: a 204 with `Allow`, no body and a
+// reusable connection.
+fn test_options_lists_the_allowed_methods() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('OPTIONS /body HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 204 No Content\r\n'), 'expected a 204, got ${head[..40]}'
+	assert head.contains('Allow: POST, OPTIONS\r\n'), 'expected the allowed methods, got ${head}'
+	assert !head.contains('Content-Length'), 'expected no body framing, got ${head}'
+
+	// A 204 carries no body, so the next request on the same connection must not
+	// read one as part of the previous response.
+	conn.write_string('POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nhi')!
+	after := read_response(mut conn)!
+	conn.close()!
+	assert after.ends_with('\r\n\r\nhi'), 'expected the connection to survive OPTIONS, got ${after}'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_shutdown_lets_the_running_request_finish is the adapter half of the
+// graceful shutdown: a request that is already running completes, and the
+// listener is closed once the shutdown returns.
+fn test_a_shutdown_lets_the_running_request_finish() {
+	state := &State{}
+	app, addr, done := start_state(vix.Limits{}, state)!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	mut entered := false
+	for _ in 0 .. 400 {
+		if stdatomic.load_u64(&state.entered) != 0 {
+			entered = true
+			break
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	assert entered, 'the slow handler did not start'
+
+	mut stopped := chan string{}
+	spawn stop_server(app, stopped)
+	response := read_response(mut conn)!
+	conn.close()!
+	assert response.ends_with('\r\n\r\ndone'), 'expected the running request to finish, got ${response}'
+	stop_error := <-stopped
+	assert stop_error == '', 'expected a clean shutdown, got ${stop_error}'
+
+	mut refused := false
+	if mut fresh := net.dial_tcp(addr) {
+		fresh.close() or {}
+	} else {
+		refused = true
+	}
+	assert refused, 'expected the listener to be closed after a shutdown'
+
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// stop_server waits for the shutdown and reports the error it returned, so the
+// test can prove the drain was clean and not only that the request arrived.
+fn stop_server(app &vix.App, finished chan string) {
+	mut message := ''
+	app.stop() or { message = err.msg() }
+	finished <- message
+}
+
 fn run_server(app &vix.App, done chan string) {
 	mut message := ''
 	app.run(new()) or { message = err.msg() }
@@ -376,6 +538,24 @@ fn read_head(mut conn net.TcpConn) !string {
 		if text.contains('\r\n\r\n') {
 			return text
 		}
+	}
+}
+
+// read_responses reads until `count` responses arrived on a kept-alive
+// connection, including the ones the server batched into a single send.
+fn read_responses(mut conn net.TcpConn, count int) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 4096}
+	for {
+		text := acc.bytestr()
+		if text.count('HTTP/1.1 ') >= count {
+			return text
+		}
+		n := conn.read(mut buf)!
+		if n <= 0 {
+			return error('connection closed after ${text.count('HTTP/1.1 ')} of ${count} responses')
+		}
+		acc << buf[..n]
 	}
 }
 
@@ -516,7 +696,7 @@ fn wait_listening(addr string, done chan string) !bool {
 fn test_map_request_splits_the_target() {
 	req := fasthttp.decode_http_request('GET /users/42?page=2&x=%2F HTTP/1.1\r\nHost: example\r\n\r\n'.bytes())!
 	mut raw := vix.RawRequest{}
-	map_request(mut raw, req)
+	map_request(mut raw, req)!
 	assert raw.method == 'GET'.bytes(), 'expected GET, got ${raw.method.bytestr()}'
 	assert raw.path == '/users/42'.bytes(), 'expected /users/42, got ${raw.path.bytestr()}'
 	assert raw.query == 'page=2&x=%2F'.bytes(), 'expected the bare query, got ${raw.query.bytestr()}'
@@ -526,7 +706,7 @@ fn test_map_request_splits_the_target() {
 fn test_map_request_without_a_query() {
 	req := fasthttp.decode_http_request('GET /health HTTP/1.1\r\n\r\n'.bytes())!
 	mut raw := vix.RawRequest{}
-	map_request(mut raw, req)
+	map_request(mut raw, req)!
 	assert raw.path == '/health'.bytes(), 'expected /health, got ${raw.path.bytestr()}'
 	assert raw.query.len == 0, 'expected no query, got ${raw.query.bytestr()}'
 }
@@ -534,8 +714,36 @@ fn test_map_request_without_a_query() {
 fn test_map_request_borrows_the_body() {
 	req := fasthttp.decode_http_request('POST /upload HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello'.bytes())!
 	mut raw := vix.RawRequest{}
-	map_request(mut raw, req)
+	map_request(mut raw, req)!
 	assert raw.body == 'hello'.bytes(), 'expected the body, got ${raw.body.bytestr()}'
+}
+
+fn test_map_request_decodes_a_chunked_body() {
+	req := fasthttp.decode_http_request('POST /upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n'.bytes())!
+	mut raw := vix.RawRequest{}
+	map_request(mut raw, req)!
+	assert raw.body == 'Wikipedia'.bytes(), 'expected the decoded body, got ${raw.body.bytestr()}'
+}
+
+fn test_chunked_request_reads_the_header_name() {
+	assert chunked_request('Transfer-Encoding: chunked'.bytes())
+	assert chunked_request('Host: x\r\nTRANSFER-ENCODING: chunked'.bytes())
+	assert !chunked_request('Host: x\r\nX-Transfer-Encoding: chunked'.bytes())
+	assert !chunked_request('Content-Length: 3'.bytes())
+}
+
+fn test_dechunk_decodes_uppercase_sizes_in_place() {
+	mut body := '4\r\nWiki\r\nA\r\n0123456789\r\n0\r\n\r\n'.bytes()
+	length := dechunk(mut body)!
+	assert length == 14, 'expected 14 bytes, got ${length}'
+	assert body[..length] == 'Wiki0123456789'.bytes(), 'expected the decoded body, got ${body[..length].bytestr()}'
+}
+
+fn test_dechunk_rejects_a_truncated_chunk() {
+	mut body := '5\r\nWiki\r\n'.bytes()
+	mut failed := false
+	dechunk(mut body) or { failed = true }
+	assert failed, 'expected a truncated chunk to be an error'
 }
 
 fn test_write_response_drops_a_header_with_a_line_break() {

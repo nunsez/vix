@@ -123,8 +123,14 @@ fn (mut f Fast) shutdown() ! {
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	endpoint := unsafe { &Endpoint(req.user_data) }
 	w := unsafe { &Worker(worker) }
+	// The mapping allocates nothing — it borrows the transport's bytes and decodes a
+	// chunked body in place — so it runs before the arena opens, which keeps the
+	// rejection below on the normal heap.
+	map_request(mut w.raw, req) or {
+		write_response(mut out, vix.text('malformed chunked request body').status(400), w.raw.method)
+		return .done
+	}
 	arena := arena_begin()
-	map_request(mut w.raw, req)
 	mut response := vix.Response{}
 	if endpoint.reuse_ctx && !arena_active() {
 		response = endpoint.app.serve_into(mut w.ctx, &w.raw)
@@ -230,8 +236,14 @@ fn stable_path(mut buf []u8, arena voidptr, s string) string {
 
 // map_request points the raw request at the bytes fasthttp already parsed. Every
 // field is a subslice of `req.buffer`: no header, body or path byte is copied,
-// and the slices stay valid for the duration of the handler call.
-fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest) {
+// and the slices stay valid for the duration of the handler call. A chunked body
+// arrives with its framing still in place, because the transport frames the
+// request without decoding it; `dechunk` removes it in place, so the handler sees
+// the body the client sent. The chunked path is behind two cheap checks — the
+// body must end with the terminator's empty line and the header block must
+// declare the coding — so a request with a plain body pays four byte comparisons
+// and no scan.
+fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest) ! {
 	buf := req.buffer
 	raw.method = borrowed(buf, req.method)
 	target := borrowed(buf, req.path)
@@ -244,12 +256,153 @@ fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest) {
 		raw.query = target[at + 1..]
 	}
 	raw.headers = borrowed(buf, req.header_fields)
-	raw.body = borrowed(buf, req.body)
+	mut body := borrowed(buf, req.body)
+	if body.len >= 4 && chunked_tail(body) && chunked_request(raw.headers) {
+		length := dechunk(mut body)!
+		body = body[..length]
+	}
+	raw.body = body
 	// fasthttp exposes the header block but not its line count, so the adapter
 	// leaves `header_count` at zero and the dispatcher counts the block itself.
 	// Duplicating the scan here would not make it cheaper, only harder to keep in
 	// one place.
 	raw.header_count = 0
+}
+
+// chunked_tail reports whether the body ends with the empty line that terminates
+// a chunked body: the last chunk is always followed by a trailer section, which
+// ends with CRLF CRLF. It is the cheap pre-filter of the chunked path, so a body
+// that cannot be chunked skips the header scan — four byte comparisons instead of
+// a scan of the whole header block.
+@[inline]
+fn chunked_tail(body []u8) bool {
+	if body.len < 4 {
+		return false
+	}
+	last := body.len - 1
+	return body[last - 3] == `\r` && body[last - 2] == `\n` && body[last - 1] == `\r`
+		&& body[last] == `\n`
+}
+
+// chunked_request reports whether the raw header block declares a chunked body.
+// The transport rejects a transfer-encoded request whose final coding is not
+// chunked, so the presence of the header is the whole test. It runs only for a
+// body that already passed the tail check, and it allocates nothing.
+fn chunked_request(headers []u8) bool {
+	mut at := 0
+	for at < headers.len {
+		end := line_end(headers, at)
+		colon := index_byte(headers[at..end], `:`)
+		if colon > 0 && ci_eq(headers[at..at + colon], 'transfer-encoding') {
+			return true
+		}
+		at = end + 1
+	}
+	return false
+}
+
+// dechunk removes the chunk framing of a request body in place and returns the
+// length of the decoded body. Decoding in place is what makes it free: the
+// decoded bytes are never longer than the encoded ones, so the write position
+// never overtakes the read position and no buffer is allocated. The body is the
+// transport's own read buffer, which nothing else reads for the rest of the
+// request.
+fn dechunk(mut body []u8) !int {
+	mut read := 0
+	mut write := 0
+	for {
+		size, data := chunk_size(body, read)!
+		if size == 0 {
+			// The trailers after the last chunk belong to no handler, so they are
+			// dropped with the framing.
+			return write
+		}
+		// The ranges always overlap, because a chunk is written at or before where it
+		// was read, so the copy is a memmove and not a memcpy.
+		if write != data {
+			unsafe { vmemmove(&u8(body.data) + write, &u8(body.data) + data, size) }
+		}
+		write += size
+		read = data + size
+		if read + 1 >= body.len || body[read] != `\r` || body[read + 1] != `\n` {
+			return error('chunk without a trailing CRLF')
+		}
+		read += 2
+	}
+}
+
+// chunk_size reads the size line of one chunk at `at` and returns the size and
+// the offset of its data. The line is hexadecimal digits, an optional chunk
+// extension and a CRLF; a size larger than the body itself is a malformed
+// request, not a length to allocate for.
+fn chunk_size(body []u8, at int) !(int, int) {
+	mut size := 0
+	mut pos := at
+	for pos < body.len {
+		digit := hex_value(body[pos])
+		if digit < 0 {
+			break
+		}
+		size = size * 16 + digit
+		if size > body.len {
+			return error('chunk size exceeds the body')
+		}
+		pos++
+	}
+	if pos == at {
+		return error('missing chunk size')
+	}
+	for pos < body.len && body[pos] != `\r` {
+		pos++
+	}
+	if pos + 1 >= body.len || body[pos + 1] != `\n` {
+		return error('chunk size without a CRLF')
+	}
+	return size, pos + 2
+}
+
+// hex_value returns the value of one hexadecimal digit, or -1 when `c` is not
+// one.
+@[inline]
+fn hex_value(c u8) int {
+	if c >= `0` && c <= `9` {
+		return int(c - `0`)
+	}
+	if c >= `a` && c <= `f` {
+		return int(c - `a` + 10)
+	}
+	if c >= `A` && c <= `F` {
+		return int(c - `A` + 10)
+	}
+	return -1
+}
+
+// line_end returns the offset of the `\n` that ends the line starting at `from`,
+// or the length of `raw` when the last line has none.
+@[inline]
+fn line_end(raw []u8, from int) int {
+	for i in from .. raw.len {
+		if raw[i] == `\n` {
+			return i
+		}
+	}
+	return raw.len
+}
+
+// ci_eq compares ASCII bytes with a name case-insensitively, without allocating
+// the string a lower-cased comparison would need.
+fn ci_eq(raw []u8, name string) bool {
+	if raw.len != name.len {
+		return false
+	}
+	for i in 0 .. raw.len {
+		c := raw[i]
+		lowered := if c >= `A` && c <= `Z` { c + 32 } else { c }
+		if lowered != name[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // index_byte returns the offset of `b` in `raw`, or -1 when it is absent. The

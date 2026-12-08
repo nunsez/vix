@@ -27,6 +27,9 @@ fn build_prealloc() !&vix.App {
 		r.get('/ok', fn (mut c vix.Ctx) !vix.Response {
 			return vix.text('ok')
 		})!
+		r.post('/body', fn (mut c vix.Ctx) !vix.Response {
+			return vix.text(c.body_str())
+		})!
 		r.get('/events', fn (mut c vix.Ctx) !vix.Response {
 			return vix.sse(fn (mut w vix.StreamWriter) ! {
 				for i in 1 .. 4 {
@@ -212,6 +215,27 @@ fn test_a_takeover_stream_serves_under_the_arena() {
 	message := <-done
 	assert message == '', 'expected a clean shutdown, got ${message}'
 	assert ok, 'expected three SSE events and a terminator'
+}
+
+// test_a_chunked_body_decodes_before_the_arena proves the dechunk pass runs on the
+// transport's own bytes and needs no arena: the handler sees the decoded body, and
+// the request that follows it on the same connection is unaffected.
+fn test_a_chunked_body_decodes_before_the_arena() {
+	app, addr, done := start()!
+	mut conn := net.dial_tcp(addr)!
+	scope := unsafe { prealloc_scope_begin() }
+	conn.write_string('POST /body HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n' +
+		'4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n')!
+	response := read_response(mut conn)!
+	conn.write_string('POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nplain')!
+	after := read_response(mut conn)!
+	unsafe { prealloc_scope_end(scope) }
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+	assert response.ends_with('\r\n\r\nWikipedia'), 'expected the decoded body, got ${response}'
+	assert after.ends_with('\r\n\r\nplain'), 'expected the next request intact, got ${after}'
 }
 
 // test_ten_thousand_requests_do_not_grow_rss serves 10 000 requests through one
