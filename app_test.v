@@ -83,6 +83,98 @@ fn test_the_app_pointer_reaches_the_handler() {
 	assert app.serve(raw_request('GET', '/x')).status == 200
 }
 
+// AppLinkRoute is the route-name enum of the dispatcher tests.
+enum AppLinkRoute {
+	user  @[Path: '/users/{id}']
+}
+
+// test_a_handler_builds_a_link_from_the_app_it_captured is the documented way to
+// link from a handler: the closure captures the `App` pointer, so the link sees
+// every route, including the one registered after the handler.
+fn test_a_handler_builds_a_link_from_the_app_it_captured() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn [app] (mut r Router) ! {
+		r.get(AppLinkRoute.user, fn [app] (mut c Ctx) ! {
+			c.text(app.path_for('later', {})!)
+		})!
+		r.get('/later', app_ok_handler, name: 'later')!
+	})!
+	resp := app.serve(raw_request('GET', '/users/7'))
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert app_body_text(resp) == '/later', app_body_text(resp)
+}
+
+// app_link_handler is the factory shape: a named function that returns a handler
+// which captured the app, so a route needs no inline closure.
+fn app_link_handler(app &App) Handler {
+	return fn [app] (mut c Ctx) ! {
+		c.text(app.path_for('later', {})!)
+	}
+}
+
+fn test_a_named_handler_reaches_the_app_through_a_factory() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn [app] (mut r Router) ! {
+		r.get(AppLinkRoute.user, app_link_handler(app))!
+		r.get('/later', app_ok_handler, name: 'later')!
+	})!
+	assert app_body_text(app.serve(raw_request('GET', '/users/7'))) == '/later'
+}
+
+fn test_path_for_on_the_app_needs_no_request() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get(AppLinkRoute.user, app_ok_handler)!
+	})!
+	assert app.path_for(AppLinkRoute.user, {
+		'id': '42'
+	})! == '/users/42'
+}
+
+fn test_url_for_joins_the_base_url_and_the_path() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	}).configure(base_url: 'https://api.example.com/')
+	app.routes(fn (mut r Router) ! {
+		r.get(AppLinkRoute.user, app_ok_handler)!
+	})!
+	assert app.url_for(AppLinkRoute.user, {
+		'id': '42'
+	})! == 'https://api.example.com/users/42'
+}
+
+fn test_url_for_without_a_base_url_is_an_error() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get(AppLinkRoute.user, app_ok_handler)!
+	})!
+	url := app.url_for(AppLinkRoute.user, {
+		'id': '42'
+	}) or { err.msg() }
+	assert url.contains('base_url'), url
+}
+
+fn test_url_for_rejects_a_base_url_that_is_not_an_origin() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	}).configure(base_url: 'api.example.com')
+	app.routes(fn (mut r Router) ! {
+		r.get(AppLinkRoute.user, app_ok_handler)!
+	})!
+	url := app.url_for(AppLinkRoute.user, {
+		'id': '42'
+	}) or { err.msg() }
+	assert url.contains('must start with'), url
+}
+
 fn test_an_unknown_path_is_a_404() {
 	app := app_fixture(&TestDB{})!
 	resp := app.serve(raw_request('GET', '/nope'))
@@ -223,6 +315,6 @@ fn test_new_sets_the_keepalive_anchor() {
 	})
 	// The anchor is what keeps the user's struct reachable once the caller holds
 	// only the App; the collector itself cannot be observed from here, because it
-	// scans the `app_raw` pointer conservatively.
+	// scans the `App.user_state_ptr` pointer conservatively.
 	assert !isnil(app.keepalive), 'new must anchor the user app'
 }

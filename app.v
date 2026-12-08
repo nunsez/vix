@@ -66,10 +66,44 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 	f(mut a.router)!
 }
 
+// path_for returns the absolute path of a named route, with every `{param}` and
+// `{*rest}` placeholder filled from `params`. It is the same builder a handler
+// calls, and it needs no request:
+//
+//	println(app.path_for(Route.user, {'id': '42'})!)   // /users/42
+//
+// Inside a handler call the context form, `c.path_for`, which needs no captured
+// pointer:
+//
+//	fn show(mut c vix.Ctx) ! {
+//		c.redirect(c.path_for(Route.users, {})!)!
+//	}
+pub fn (a &App) path_for[T](name T, params map[string]string) !string {
+	return a.router.path_for(name, params)
+}
+
+// url_for returns `base_url` followed by the path of the named route, so the
+// result is an absolute URL a client outside this request can follow — a link in
+// an email, a webhook payload, a canonical tag. `base_url` comes from
+// `Options.base_url` (or `VIX_BASE_URL`); without it, and for a value that is not
+// an `http://` or `https://` origin, `url_for` is an error instead of a guess.
+//
+//	println(app.url_for(Route.user, {'id': '42'})!)   // https://api.example.com/users/42
+pub fn (a &App) url_for[T](name T, params map[string]string) !string {
+	base := a.opts.base_url
+	if base == '' {
+		return error('vix: url_for needs Options.base_url (or VIX_BASE_URL); use path_for for a path')
+	}
+	if !base.starts_with('http://') && !base.starts_with('https://') {
+		return error('vix: base_url `${base}` must start with http:// or https://')
+	}
+	return base + a.router.path_for(name, params)!
+}
+
 // configure sets deployment settings in code and returns the app, so the
 // bootstrap reads top to bottom. A field left at its unset value — an empty
-// address, no worker count, no timeout, `none` for `env`, a zero limit — is
-// ignored, so `configure` and `listen` can be called in either order
+// address, no base URL, no worker count, no timeout, `none` for `env`, a zero
+// limit — is ignored, so `configure` and `listen` can be called in either order
 // and several `configure` calls accumulate.
 // Whatever is still unset when `run` starts is taken from the environment, and a
 // value written here always wins over it.
@@ -88,6 +122,9 @@ pub fn (mut a App) configure(opts Options) &App {
 	}
 	if opts.shutdown_timeout != 0 {
 		a.opts.shutdown_timeout = opts.shutdown_timeout
+	}
+	if opts.base_url != '' {
+		a.opts.base_url = trim_trailing_slashes(opts.base_url)
 	}
 	a.opts.limits = a.opts.limits.merged(opts.limits)
 	a.limits = a.opts.limits.resolved()
@@ -171,6 +208,7 @@ pub fn (mut a App) worker_state(factory fn () voidptr) &App {
 // logged, not fatal — the adapter has already been told to stop.
 pub fn (mut a App) run(server Server) ! {
 	a.opts = a.opts.from_env()!
+	a.opts.base_url = trim_trailing_slashes(a.opts.base_url)
 	a.opts.limits = a.limits
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
 	a.env = a.opts.env or { Env.dev }

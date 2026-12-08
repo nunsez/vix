@@ -87,12 +87,12 @@ fn test_an_enum_route_is_relative_to_the_mount_point() {
 	assert r.trie.match(.get, '/api/v1/users/7'.bytes()).kind == .hit
 }
 
-fn test_url_for_returns_the_mounted_path() {
+fn test_path_for_returns_the_mounted_path() {
 	mut r := new_router()
 	r.group('/api/v1', fn (mut g Group) ! {
 		g.get(GroupRoute.user, group_ok_handler)!
 	})!
-	url := r.url_for(GroupRoute.user, {
+	url := r.path_for(GroupRoute.user, {
 		'id': '42'
 	})!
 	assert url == '/api/v1/users/42', url

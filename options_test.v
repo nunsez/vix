@@ -14,11 +14,13 @@ fn vars_lookup(vars map[string]string) fn (key string) string {
 fn test_from_env_fills_every_field() {
 	got := Options{}.from_lookup(vars_lookup({
 		'VIX_ADDR':             ':9000'
+		'VIX_BASE_URL':         'https://api.example.com'
 		'VIX_ENV':              'prod'
 		'VIX_WORKERS':          '4'
 		'VIX_SHUTDOWN_TIMEOUT': '1m30s'
 	}))!
 	assert got.addr == ':9000', got.addr
+	assert got.base_url == 'https://api.example.com', got.base_url
 	assert (got.env or { Env.dev }) == .prod, 'expected prod, got ${got.env}'
 	assert got.workers == 4, 'expected 4 workers, got ${got.workers}'
 	assert got.shutdown_timeout == 90 * time.second, got.shutdown_timeout.str()
@@ -27,6 +29,7 @@ fn test_from_env_fills_every_field() {
 fn test_an_unset_environment_leaves_the_zero_value() {
 	got := Options{}.from_lookup(vars_lookup({}))!
 	assert got.addr == '', got.addr
+	assert got.base_url == '', got.base_url
 	assert got.env == none, 'an unset env must stay none, got ${got.env}'
 	assert got.workers == 0
 	assert got.shutdown_timeout == 0
@@ -35,17 +38,20 @@ fn test_an_unset_environment_leaves_the_zero_value() {
 fn test_code_values_win_over_the_environment() {
 	code := Options{
 		addr:             '127.0.0.1:8080'
+		base_url:         'https://code.example.com'
 		env:              .prod
 		workers:          2
 		shutdown_timeout: 5 * time.second
 	}
 	got := code.from_lookup(vars_lookup({
 		'VIX_ADDR':             ':9000'
+		'VIX_BASE_URL':         'https://env.example.com'
 		'VIX_ENV':              'dev'
 		'VIX_WORKERS':          '8'
 		'VIX_SHUTDOWN_TIMEOUT': '1s'
 	}))!
 	assert got.addr == '127.0.0.1:8080', got.addr
+	assert got.base_url == 'https://code.example.com', got.base_url
 	assert (got.env or { Env.dev }) == .prod, 'expected prod, got ${got.env}'
 	assert got.workers == 2, 'expected 2 workers, got ${got.workers}'
 	assert got.shutdown_timeout == 5 * time.second, got.shutdown_timeout.str()
