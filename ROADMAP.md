@@ -876,7 +876,8 @@ performance claims.
 
 **Depends on:** phase 4.
 
-**Files:** `adapter/fast/{fast.v,write.v,stream.v}`, tests, `benchmarks/{e2e.v,soak.v}`.
+**Files:** `adapter/fast/{fast.v,write.v,stream.v}`, tests,
+`benchmarks/{e2e.v,soak.v,wire/wire.v}`.
 
 - [x] **5.1 Map the request into `Ctx`**
   From `fasthttp.HttpRequest`: method, raw path, raw query, body, headers — as borrowed slices,
@@ -997,13 +998,28 @@ performance claims.
   `HeaderName` and reads the request header through `vix.request_header`, so the adapter
   keeps no second parser (D91).
 
-- [ ] **5.8 GC soak and e2e benchmark**
+- [x] **5.8 GC soak and e2e benchmark**
   `benchmarks/soak.v`: 60 s at fixed RPS, sampling `gc_heap_usage()` every 1 000 requests,
   recording a latency histogram. Gate: `heap_size` flat after warmup, p99 stable,
   `bytes_since_gc` not growing. Run twice — default GC and `-prealloc` (D48, E73).
 
   `benchmarks/e2e.v`: hello world, JSON, 5 plugs, 1 param. Record the numbers in
   `SPECIFICATION.md` as new `E*` entries.
+
+  Delivered as two `module main` programs plus `benchmarks/wire/`, a keep-alive client that
+  reuses its request, read and response buffers, so neither program measures its own
+  allocator. The soak paces on an absolute schedule (sleep for the bulk of the gap, spin for
+  the last 100 µs), keeps every latency in a preallocated slice for exact percentiles, and
+  gates the live heap, `bytes_since_gc`, the p99 of the second half against the first and the
+  resident set; the GC heap checks are skipped under `-prealloc` (E85) and the RSS check is
+  skipped on BSD there, because the transport does not reclaim its output buffer (E115). The
+  default rate is 5 000 req/s: a rate far below one connection's capacity measures the
+  poller's idle wakeup instead of the request path. The numbers are E118 and E119.
+
+  The soak found that `vix.json` segfaults under `-prealloc` (E117): `json2` initializes its
+  field-info cache through a function-static on the first call, which happens inside the
+  request arena and is freed with it. The benchmark route therefore builds its body with a
+  `strings.Builder`, and the defect is recorded as G10 instead of being hidden by the gate.
 
 **Public API:** `adapter.fast.new`, `adapter.fast.Fast`, `vix.stream`, `vix.sse`,
 `vix.StreamWriter`, `vix.StreamProducer`, `App.worker_state`, `Ctx.worker_state`,

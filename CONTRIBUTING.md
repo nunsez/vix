@@ -166,7 +166,9 @@ A benchmark lives in one of two places, and which one is decided by what it need
   `env VIX_BENCH=1 v -prod -stats test router_bench_test.v`. A benchmark is never a reason to
   make a symbol `pub`.
 - **Public API only** — a program under `benchmarks/` (`module main`), run with
-  `v -prod run benchmarks/<name>.v`, which is the command an `E*` entry cites.
+  `v -prod run benchmarks/<name>.v`, which is the command an `E*` entry cites. A helper two
+  benchmark programs share lives in `benchmarks/wire/` (`module wire`): `v run benchmarks/x.v`
+  compiles that file alone, so a sibling `.v` file would not be part of the program.
 
 A benchmark measures its table twice and reports the second pass: the first pass pays for the
 CPU frequency ramp, which is worth 2x on a row that costs nanoseconds (E93).
