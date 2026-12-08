@@ -34,11 +34,11 @@ mut:
 	serving   u64 // 1 between `run` taking the adapter and releasing it
 	env       Env // resolved run mode, read by the error renderer
 	server    Server
-	on_signal os.SignalHandler                = unsafe { nil }
-	prev_term os.SignalHandler                = unsafe { nil }
-	prev_int  os.SignalHandler                = unsafe { nil }
-	error_fn  fn (mut Ctx, IError) Response   = unsafe { nil }
-	status_fn fn (mut Ctx, Response) Response = unsafe { nil }
+	on_signal os.SignalHandler     = unsafe { nil }
+	prev_term os.SignalHandler     = unsafe { nil }
+	prev_int  os.SignalHandler     = unsafe { nil }
+	error_fn  fn (mut Ctx, IError) = unsafe { nil }
+	status_fn fn (mut Ctx)         = unsafe { nil }
 }
 
 // new returns an application whose handler state is the user's struct, reachable
@@ -110,15 +110,16 @@ pub fn (mut a App) listen(addr string) &App {
 // and a recovered panic — and a panic inside the hook itself is logged and falls
 // back to the built-in renderer instead of escaping:
 //
-//	app.error_handler(fn (mut c vix.Ctx, err IError) vix.Response {
-//		return vix.text(err.msg()).status(500)
+//	app.error_handler(fn (mut c vix.Ctx, err IError) {
+//		c.status(500)
+//		c.text(err.msg())
 //	})
 //
 // The context is mutable, so the hook reads the request the way a plug does —
 // `c.header(.accept)`, `c.param('id')` — and a header lookup materializes the
 // header slice only if the hook asks for it. A hook that wants the status an
 // `HttpError` carries recovers it with `err is vix.HttpError`.
-pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError) Response) &App {
+pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
 	a.error_fn = f
 	return a
 }
@@ -130,13 +131,13 @@ pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError) Response) &App {
 // carries. A panic inside the hook is logged and the response it was given is
 // kept:
 //
-//	app.on_status(fn (mut c vix.Ctx, resp vix.Response) vix.Response {
-//		return resp.header_custom('X-Request-ID', c.header_custom('X-Request-ID'))
+//	app.on_status(fn (mut c vix.Ctx) {
+//		c.append_header_custom('X-Request-ID', c.header(.accept)) or {}
 //	})
 //
 // Like `error_handler`, the context is mutable: a response header derived from the
 // request is the reason the hook exists.
-pub fn (mut a App) on_status(f fn (mut c Ctx, resp Response) Response) &App {
+pub fn (mut a App) on_status(f fn (mut c Ctx)) &App {
 	a.status_fn = f
 	return a
 }
@@ -289,7 +290,8 @@ fn (a &App) drain() ! {
 // a test exercises the same dispatch a socket does.
 pub fn (a &App) serve(raw &RawRequest) Response {
 	mut c := Ctx{}
-	return a.serve_into(mut c, raw)
+	a.serve_into(mut c, raw)
+	return c.snapshot()
 }
 
 // serve_into is `serve` for a caller that owns the context: it resets `c`, points
@@ -313,13 +315,12 @@ pub fn (a &App) serve(raw &RawRequest) Response {
 // touching the chain, and a panic anywhere below this point is rendered as a 500
 // instead of reaching the adapter. Every response, on every path, passes through
 // the `on_status` hook once.
-pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
+pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.reset()
 	c.app_raw = a.app_raw
 	c.raw = raw
-	mut response := Response{}
 	if stdatomic.load_u64(&a.stopping) != 0 {
-		response = a.fail_response(mut c, fail(
+		a.fail_response(mut c, fail(
 			status:  503
 			code:    'shutting_down'
 			message: 'server is shutting down'
@@ -328,14 +329,14 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
 		limits := a.limits
 		count := if raw.header_count > 0 { raw.header_count } else { header_count(raw.headers) }
 		if err := limits.headers_error(count, raw.headers.len) {
-			response = a.fail_response(mut c, err)
+			a.fail_response(mut c, err)
 		} else if err := limits.body_error(i64(raw.body.len)) {
-			response = a.fail_response(mut c, err)
+			a.fail_response(mut c, err)
 		} else if !a.acquire(limits.max_concurrent) {
-			response = a.fail_response(mut c, limits.busy_error())
+			a.fail_response(mut c, limits.busy_error())
 		} else {
 			c.deadline = time.sys_mono_now() + u64(limits.request_timeout)
-			a.dispatch_guarded(mut c, raw, &response)
+			a.dispatch_guarded(mut c, raw)
 			// The slot is returned in a straight line, next to the concurrency slot and
 			// for the same reason: the panic guard above never lets an unwind past it. A
 			// factory that panicked left `worker_raw` nil, so the release is a no-op and
@@ -346,104 +347,109 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
 			a.release()
 		}
 	}
-	// The hook gets its own copy of the response, so a hook that panics leaves the
-	// original in place; a request without a hook pays no copy.
 	if a.status_fn != unsafe { nil } {
-		mut hooked := response
-		a.status_guarded(mut c, response, &hooked)
-		response = hooked
+		a.status_guarded(mut c)
 	}
 	// The expiry mark is set on the single path out of the function, after the
 	// hooks, so a retained `&Ctx` can never read reused request data. Every call
 	// below this point is under its own recover frame, so no panic skips it.
 	c.expired = true
-	return response
 }
 
 // dispatch_guarded leases the worker slot, then runs the match and the chain,
-// under the one recover frame of a request. `recover()` must be called directly
-// in a defer block, and a function that recovers returns the zero value of its
-// result type, so the response is written through a pointer instead of returned.
-// A panic that reaches here is logged with the request identity and rendered as a
-// 500: the adapter sees a normal response, and the concurrency slot is still
-// released by the caller.
+// under the one recover frame of a request. A panic that reaches here is logged
+// with the request identity and rendered as a 500 into the context: the adapter
+// sees a normal response, and the concurrency slot is still released by the
+// caller.
 //
 // The lease is inside the frame because the factory is user code: a factory that
 // panics must not escape to the adapter, which does not recover, and must not cost
 // the request its concurrency slot.
-fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest, out &Response) {
+fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest) {
 	defer {
 		if msg := recover() {
-			unsafe {
-				*out = a.panic_response(mut c, msg)
-			}
+			a.panic_response(mut c, msg)
 		}
 	}
 	mut workers := &a.workers
 	c.worker_raw = workers.lease()
-	mut response := a.dispatch_into(mut c, raw)
+	a.dispatch_into(mut c, raw)
 	if c.timed_out() {
-		response = a.fail_response(mut c, a.limits.timeout_error())
-	}
-	unsafe {
-		*out = response
+		a.fail_response(mut c, a.limits.timeout_error())
 	}
 }
 
 // status_guarded applies the `on_status` hook under its own recover frame: a hook
-// that panics is logged and the response it was given is kept, because a
-// post-processing failure must not turn a 200 into an empty one. `out` starts as
-// the unmodified response for exactly that case.
-fn (a &App) status_guarded(mut c Ctx, response Response, out &Response) {
+// that panics is logged and the response it was given is restored, because a
+// post-processing failure must not turn a 200 into an empty one. The snapshot is
+// taken before the hook and costs nothing on the normal path beyond three values
+// and a header block copy.
+fn (a &App) status_guarded(mut c Ctx) {
 	if a.status_fn == unsafe { nil } {
 		return
 	}
+	status := c.status
+	body := c.body
+	ct := c.content_type
+	headers := c.resp_headers.clone()
 	defer {
 		if msg := recover() {
 			eprintln('${err_prefix}on_status panicked: ${msg}')
+			c.status = status
+			c.body = body
+			c.content_type = ct
+			c.resp_headers = headers
 		}
 	}
-	unsafe {
-		*out = a.status_fn(mut c, response)
-	}
+	a.status_fn(mut c)
 }
 
-// fail_response renders a failure: the `error_handler` hook when one is set and
-// the built-in renderer otherwise. The hook runs under its own recover frame, so a
-// panicking error handler is logged and the built-in body is what the client gets.
-fn (a &App) fail_response(mut c Ctx, err IError) Response {
+// fail_response renders a failure into the context: the `error_handler` hook when
+// one is set and the built-in renderer otherwise. An error response replaces
+// whatever the chain wrote, so a header the handler set before it failed does not
+// leak into the error.
+fn (a &App) fail_response(mut c Ctx, err IError) {
+	c.resp_headers.clear()
+	c.content_type_set = false
 	opts := RenderOpts{
 		accept: c.header(.accept)
 		env:    a.env
 	}
+	out := render(err, opts)
+	c.status = out.status
+	c.body = out.body
+	c.content_type = out.content_type
 	if a.error_fn == unsafe { nil } {
-		return render(err, opts)
+		return
 	}
-	// The built-in body is rendered first and kept if the hook panics.
-	mut out := render(err, opts)
-	a.error_guarded(mut c, err, &out)
-	return out
+	a.error_guarded(mut c, err)
 }
 
-// error_guarded calls the `error_handler` hook inside a recover frame. `out` holds
-// the built-in body before the call, so a panicking hook leaves it in place.
-fn (a &App) error_guarded(mut c Ctx, err IError, out &Response) {
+// error_guarded calls the `error_handler` hook inside a recover frame. The
+// built-in response is already in the context, so a panicking hook restores it.
+fn (a &App) error_guarded(mut c Ctx, err IError) {
+	status := c.status
+	body := c.body
+	ct := c.content_type
+	headers := c.resp_headers.clone()
 	defer {
 		if msg := recover() {
 			eprintln('${err_prefix}error_handler panicked: ${msg}')
+			c.status = status
+			c.body = body
+			c.content_type = ct
+			c.resp_headers = headers
 		}
 	}
-	unsafe {
-		*out = a.error_fn(mut c, err)
-	}
+	a.error_fn(mut c, err)
 }
 
 // panic_response turns a recovered panic into a 500. V's `recover()` returns only
 // the message, so the log line carries the request identity instead of a stack
 // trace: the method and the route pattern say where the panic happened.
-fn (a &App) panic_response(mut c Ctx, msg string) Response {
+fn (a &App) panic_response(mut c Ctx, msg string) {
 	eprintln('${err_prefix}panic on ${c.method().str()} ${c.route()}: ${msg}')
-	return a.fail_response(mut c, fail(
+	a.fail_response(mut c, fail(
 		status:  500
 		code:    'internal'
 		message: msg
@@ -487,13 +493,14 @@ fn allow_value(allowed []string) string {
 // dispatch_into is the match-and-render half of `serve_into`. The request limits
 // are already applied by the caller, so this function only resolves the method,
 // matches the path and runs the chain of the route that matched.
-fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
+fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) {
 	method := method_from(raw.method.bytestr()) or {
-		return a.fail_response(mut c, fail(
+		a.fail_response(mut c, fail(
 			status:  405
 			code:    'method_not_allowed'
 			message: err.msg()
 		))
+		return
 	}
 	c.method = method
 	c.params.clear()
@@ -505,25 +512,27 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 			if entry.has_params {
 				extract_params(entry.segments, raw.path, mut c.params)
 			}
-			return entry.handler(mut c) or { a.fail_response(mut c, err) }
+			entry.handler(mut c) or { a.fail_response(mut c, err) }
+			return
 		}
 		.method_not_allowed {
 			allow := allow_value(result.allowed)
 			// OPTIONS is answered for every path the router knows, so a client never
 			// has to register a handler that only repeats `Allow`.
 			if method == .options {
-				return Response{
-					status: 204
-				}.header(.allow, allow)
+				c.status = 204
+				c.append_header(.allow, allow) or {}
+				return
 			}
-			return a.fail_response(mut c, fail(
+			a.fail_response(mut c, fail(
 				status:  405
 				code:    'method_not_allowed'
 				message: 'route does not accept ${method.str()}'
-			)).header(.allow, allow)
+			))
+			c.append_header(.allow, allow) or {}
 		}
 		.not_found {
-			return a.fail_response(mut c, fail(
+			a.fail_response(mut c, fail(
 				status:  404
 				code:    'not_found'
 				message: 'no route for ${raw.path.bytestr()}'

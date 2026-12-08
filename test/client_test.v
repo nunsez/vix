@@ -16,28 +16,40 @@ struct User {
 fn fixture() !&vix.App {
 	app := vix.new(&State{})
 	app.routes(fn (mut r vix.Router) ! {
-		r.get('/hello', fn (mut _ vix.Ctx) !vix.Response {
-			return vix.text('hello')
+		r.get('/hello', fn (mut c vix.Ctx) ! {
+			c.text('hello')
 		})!
-		r.get('/query', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text(c.query('page'))
+		r.get('/query', fn (mut c vix.Ctx) ! {
+			c.text(c.query('page'))
 		})!
-		r.post('/echo', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text(c.body_str())
+		r.post('/echo', fn (mut c vix.Ctx) ! {
+			c.text(c.body_str())
 		})!
-		r.post('/typed', fn (mut _ vix.Ctx) !vix.Response {
-			return vix.json(User{
+		r.post('/typed', fn (mut c vix.Ctx) ! {
+			c.status(201)
+			c.json(User{
 				name: 'ada'
-			}).status(201)
+			})
 		})!
-		r.post('/raw', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text('${c.body_str().len}')
+		r.post('/raw', fn (mut c vix.Ctx) ! {
+			c.text('${c.body_str().len}')
 		})!
-		r.get('/file', fn (mut _ vix.Ctx) !vix.Response {
-			return vix.file('/dev/null')
+		r.get('/file', fn (mut c vix.Ctx) ! {
+			c.file('/dev/null')
 		})!
-		r.get('/echo-headers', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text('${c.header_custom('X-Test')}|${c.cookie('session')}')
+		r.get('/echo-headers', fn (mut c vix.Ctx) ! {
+			c.text('${c.header_custom('X-Test')}|${c.cookie('session')}')
+		})!
+		r.get('/cookies', fn (mut c vix.Ctx) ! {
+			c.append_header(.set_cookie, 'a=1')!
+			c.append_header(.set_cookie, 'b=2')!
+			c.text('two')
+		})!
+		r.get('/events', fn (mut c vix.Ctx) ! {
+			c.sse(fn (mut w vix.StreamWriter) ! {
+				w.write('data: one\n\n'.bytes())!
+				w.write('data: two\n\n'.bytes())!
+			})!
 		})!
 	})!
 	return app
@@ -101,7 +113,7 @@ fn test_a_file_body_is_visible_in_the_raw_response() {
 
 fn test_a_request_header_and_a_cookie_reach_the_handler() {
 	mut c := new(fixture()!)
-	r := c.header('X-Test', 'yes').cookie('session', 'abc').get('/echo-headers')
+	r := c.header_custom('X-Test', 'yes').cookie('session', 'abc').get('/echo-headers')
 	assert r.text() == 'yes|abc', 'expected the header and the cookie, got "${r.text()}"'
 }
 
@@ -109,9 +121,25 @@ fn test_a_response_header_is_found_in_any_case() {
 	mut c := new(fixture()!)
 	r := c.post('/typed')
 	assert r.status() == 201, 'expected 201, got ${r.status()}'
-	assert r.header('content-type').starts_with('application/json'), r.header('content-type')
-	assert r.has_header('Content-Type')
-	assert !r.has_header('X-Missing')
+	assert r.header(.content_type).starts_with('application/json'), r.header(.content_type)
+	assert r.has_header(.content_type)
+	assert !r.has_header_custom('X-Missing')
+}
+
+fn test_repeated_response_headers_are_all_readable() {
+	mut c := new(fixture()!)
+	r := c.get('/cookies')
+	assert r.header_values(.set_cookie) == ['a=1', 'b=2'], r.header_values(.set_cookie).str()
+	assert r.header(.set_cookie) == 'a=1', 'the single-value reader returns the first'
+}
+
+fn test_a_stream_body_is_runnable_without_a_socket() {
+	mut c := new(fixture()!)
+	r := c.get('/events')
+	assert r.header(.content_type) == 'text/event-stream', r.header(.content_type)
+	assert r.stream()! == 'data: one\n\ndata: two\n\n'
+	// A body that is not a stream has nothing to run.
+	assert c.get('/hello').stream()! == ''
 }
 
 fn test_json_decodes_the_response_body() {
@@ -124,12 +152,12 @@ fn test_a_miss_and_a_wrong_method_are_rendered() {
 	mut c := new(fixture()!)
 	assert c.get('/nope').status() == 404
 	assert c.post('/hello').status() == 405
-	assert c.post('/hello').header('Allow') == 'GET, OPTIONS'
+	assert c.post('/hello').header(.allow) == 'GET, OPTIONS'
 }
 
 fn test_the_client_resets_between_requests() {
 	mut c := new(fixture()!)
-	c.header('X-Test', 'first').get('/hello')
+	c.header_custom('X-Test', 'first').get('/hello')
 	// Neither the header nor a body may leak into the next request.
 	r := c.get('/echo-headers')
 	assert r.text() == '|', 'expected an empty header and cookie, got "${r.text()}"'

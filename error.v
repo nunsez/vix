@@ -148,8 +148,8 @@ fn error_format(accept string) ErrorFormat {
 // dev.
 fn render_problem(e HttpError, message string) Response {
 	return Response{
-		status:  e.status
-		body:    Text{
+		status:       e.status
+		body:         Text{
 			value: json2.encode(Problem{
 				status:  e.status
 				code:    e.code
@@ -157,7 +157,7 @@ fn render_problem(e HttpError, message string) Response {
 				message: message
 			})
 		}
-		headers: single_header(.content_type, content_type_problem)
+		content_type: content_type_problem
 	}
 }
 
@@ -170,11 +170,11 @@ fn render_text(e HttpError, message string) Response {
 		'${e.status} ${e.code}: ${message}'
 	}
 	return Response{
-		status:  e.status
-		body:    Text{
+		status:       e.status
+		body:         Text{
 			value: value
 		}
-		headers: single_header(.content_type, content_type_text)
+		content_type: content_type_text
 	}
 }
 
@@ -197,10 +197,10 @@ fn render_html(e HttpError, message string) Response {
 	}
 	sb.write_string('</body></html>\n')
 	return Response{
-		status:  e.status
-		body:    Text{
+		status:       e.status
+		body:         Text{
 			value: sb.str()
 		}
-		headers: single_header(.content_type, content_type_html)
+		content_type: content_type_html
 	}
 }

@@ -14,8 +14,8 @@ const bench_iters = 300_000
 // bench_route_count is the table size of each row.
 const bench_route_counts = [10, 100, 1_000, 10_000]
 
-fn bench_handler(mut _ Ctx) !Response {
-	return text('ok')
+fn bench_handler(mut c Ctx) ! {
+	c.text('ok')
 }
 
 // bench_router registers `routes` distinct static patterns.

@@ -20,17 +20,17 @@ fn limit_app(state &LimitState, limits Limits) !&App {
 	app := new(state)
 	app.configure(limits: limits)
 	app.routes(fn (mut r Router) ! {
-		r.get('/hit', fn (mut c Ctx) !Response {
+		r.get('/hit', fn (mut c Ctx) ! {
 			c.app[LimitState]().hit()
-			return text('ok')
+			c.text('ok')
 		})!
-		r.get('/slow', fn (mut c Ctx) !Response {
+		r.get('/slow', fn (mut c Ctx) ! {
 			c.app[LimitState]().hit()
 			time.sleep(50 * time.millisecond)
-			return text('slow')
+			c.text('slow')
 		})!
-		r.get('/budget', fn (mut c Ctx) !Response {
-			return text('${c.remaining() > 0}')
+		r.get('/budget', fn (mut c Ctx) ! {
+			c.text('${c.remaining() > 0}')
 		})!
 	})!
 	return app

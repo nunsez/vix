@@ -14,8 +14,8 @@ struct UrlForCase {
 	expected string
 }
 
-fn link_handler(mut _ Ctx) !Response {
-	return text('ok')
+fn link_handler(mut c Ctx) ! {
+	c.text('ok')
 }
 
 fn new_link_router() Router {

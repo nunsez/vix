@@ -91,14 +91,12 @@ fn stop_async(app &App, done chan bool) {
 	done <- true
 }
 
-// server_header returns the first value of `name` in a response, or `''`.
-fn server_header(r Response, name string) string {
-	for h in r.headers {
-		if h.key == name {
-			return h.value
-		}
-	}
-	return ''
+// serve_with_headers serves a request through its own context and returns the
+// response together with the header block the chain wrote.
+fn serve_with_headers(app &App, raw &RawRequest) (Response, []u8) {
+	mut c := Ctx{}
+	app.serve_into(mut c, raw)
+	return c.snapshot(), c.resp_headers.clone()
 }
 
 // wait_until polls `check` until it is true or the deadline passes. The shutdown
@@ -119,9 +117,9 @@ fn wait_until(check fn () bool, timeout time.Duration) bool {
 fn server_app(state &ServerState) !&App {
 	app := new(state)
 	app.routes(fn (mut r Router) ! {
-		r.get('/users', fn (mut c Ctx) !Response {
+		r.get('/users', fn (mut c Ctx) ! {
 			c.app[ServerState]().hit()
-			return text('${c.method().str()} ${c.route()}')
+			c.text('${c.method().str()} ${c.route()}')
 		})!
 	})!
 	return app
@@ -207,15 +205,15 @@ fn test_run_reports_a_broken_environment() {
 fn slow_app(state &ServerState, started chan bool, released chan bool) !&App {
 	app := new(state)
 	app.routes(fn [started, released] (mut r Router) ! {
-		r.get('/slow', fn [started, released] (mut c Ctx) !Response {
+		r.get('/slow', fn [started, released] (mut c Ctx) ! {
 			started <- true
 			_ := <-released
 			c.app[ServerState]().hit()
-			return text('slow')
+			c.text('slow')
 		})!
-		r.get('/users', fn (mut c Ctx) !Response {
+		r.get('/users', fn (mut c Ctx) ! {
 			c.app[ServerState]().hit()
-			return text('users')
+			c.text('users')
 		})!
 	})!
 	return app
@@ -224,7 +222,7 @@ fn slow_app(state &ServerState, started chan bool, released chan bool) !&App {
 // panicking_plug is the plug that proves the panic guard covers the chain and not
 // only the handler.
 fn panicking_plug(_ Handler) Handler {
-	return fn (mut _ Ctx) !Response {
+	return fn (mut c Ctx) ! {
 		panic('plug boom')
 	}
 }
@@ -332,21 +330,37 @@ fn test_sigterm_stops_the_server() {
 fn test_panic_in_a_handler_becomes_500() {
 	app := new(&ServerState{})
 	app.routes(fn (mut r Router) ! {
-		r.get('/boom', fn (mut _ Ctx) !Response {
+		r.get('/boom', fn (mut c Ctx) ! {
 			panic('kaboom')
 		})!
 	})!
 	resp := app.serve(server_request('GET', '/boom'))
 	assert resp.status == 500, 'expected 500, got ${resp.status}'
 	assert server_body_text(resp).contains('kaboom'), server_body_text(resp)
-	assert resp.headers.len == 1, 'the panic response must carry a content type'
+	assert resp.content_type != '', 'the panic response must carry a content type'
+}
+
+// test_an_error_response_drops_the_headers_the_handler_set pins the replacement
+// semantics: a handler that writes a header and then fails must not leak it into
+// the rendered error.
+fn test_an_error_response_drops_the_headers_the_handler_set() {
+	app := new(&ServerState{})
+	app.routes(fn (mut r Router) ! {
+		r.get('/boom', fn (mut c Ctx) ! {
+			c.append_header_custom('X-Leak', '1')!
+			return error('kaboom')
+		})!
+	})!
+	resp, headers := serve_with_headers(app, server_request('GET', '/boom'))
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+	assert header_value(headers, 'X-Leak') == '', 'the error must not carry the handler header'
 }
 
 fn test_panic_in_a_plug_becomes_500() {
 	app := new(&ServerState{})
 	app.routes(fn (mut r Router) ! {
-		r.get('/boom', fn (mut _ Ctx) !Response {
-			return text('unreachable')
+		r.get('/boom', fn (mut c Ctx) ! {
+			c.text('unreachable')
 		}, plugs: [panicking_plug])!
 	})!
 	resp := app.serve(server_request('GET', '/boom'))
@@ -356,14 +370,15 @@ fn test_panic_in_a_plug_becomes_500() {
 
 fn test_error_handler_renders_every_failure() {
 	app := new(&ServerState{})
-	app.error_handler(fn (mut _ Ctx, err IError) Response {
-		return text('custom: ${err.msg()}').status(418)
+	app.error_handler(fn (mut c Ctx, err IError) {
+		c.status(418)
+		c.text('custom: ${err.msg()}')
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/gone', fn (mut _ Ctx) !Response {
+		r.get('/gone', fn (mut c Ctx) ! {
 			return fail(status: 404, code: 'gone', message: 'the thing is gone')
 		})!
-		r.get('/boom', fn (mut _ Ctx) !Response {
+		r.get('/boom', fn (mut c Ctx) ! {
 			panic('kaboom')
 		})!
 	})!
@@ -379,24 +394,25 @@ fn test_error_handler_renders_every_failure() {
 
 fn test_on_status_sees_every_response() {
 	app := new(&ServerState{})
-	app.on_status(fn (mut _ Ctx, resp Response) Response {
-		return resp.header_custom('X-Request-ID', 'abc')
+	app.on_status(fn (mut c Ctx) {
+		c.append_header_custom('X-Request-ID', 'abc') or {}
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/users', fn (mut _ Ctx) !Response {
-			return text('ok')
+		r.get('/users', fn (mut c Ctx) ! {
+			c.text('ok')
 		})!
 	})!
-	hit := app.serve(server_request('GET', '/users'))
-	assert server_header(hit, 'X-Request-ID') == 'abc', server_header(hit, 'X-Request-ID')
-	miss := app.serve(server_request('GET', '/nope'))
+	hit, hit_headers := serve_with_headers(app, server_request('GET', '/users'))
+	assert header_value(hit_headers, 'X-Request-ID') == 'abc', header_value(hit_headers,
+		'X-Request-ID')
+	miss, miss_headers := serve_with_headers(app, server_request('GET', '/nope'))
 	assert miss.status == 404, 'expected 404, got ${miss.status}'
-	assert server_header(miss, 'X-Request-ID') == 'abc', 'the hook must see a rendered error too'
+	assert header_value(miss_headers, 'X-Request-ID') == 'abc', 'the hook must see a rendered error too'
 }
 
 fn test_a_panicking_error_handler_falls_back() {
 	app := new(&ServerState{})
-	app.error_handler(fn (mut _ Ctx, _ IError) Response {
+	app.error_handler(fn (mut _ Ctx, _ IError) {
 		panic('handler boom')
 	})
 	miss := app.serve(server_request('GET', '/nope'))
@@ -406,12 +422,12 @@ fn test_a_panicking_error_handler_falls_back() {
 
 fn test_a_panicking_on_status_keeps_the_response() {
 	app := new(&ServerState{})
-	app.on_status(fn (mut _ Ctx, _ Response) Response {
+	app.on_status(fn (mut _ Ctx) {
 		panic('hook boom')
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/users', fn (mut _ Ctx) !Response {
-			return text('ok')
+		r.get('/users', fn (mut c Ctx) ! {
+			c.text('ok')
 		})!
 	})!
 	resp := app.serve(server_request('GET', '/users'))
@@ -428,30 +444,30 @@ fn test_the_dispatcher_negotiates_the_error_body() {
 	}
 	resp := app.serve(raw)
 	assert resp.status == 404, 'expected 404, got ${resp.status}'
-	assert server_header(resp, 'Content-Type').starts_with('application/problem+json'), server_header(resp,
-		'Content-Type')
+	assert resp.content_type.starts_with('application/problem+json'), resp.content_type
 	assert server_body_text(resp).contains('"code":"not_found"'), server_body_text(resp)
 }
 
 fn test_a_hook_reads_the_request_headers() {
 	app := new(&ServerState{})
-	app.on_status(fn (mut c Ctx, resp Response) Response {
-		return resp.header_custom('X-Seen', c.header(.user_agent))
+	app.on_status(fn (mut c Ctx) {
+		c.append_header_custom('X-Seen', c.header(.user_agent)) or {}
 	})
-	app.error_handler(fn (mut c Ctx, err IError) Response {
-		return text('${err.code()} for ${c.header(.accept)}').status(err.code())
+	app.error_handler(fn (mut c Ctx, err IError) {
+		c.status(err.code())
+		c.text('${err.code()} for ${c.header(.accept)}')
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/users', fn (mut _ Ctx) !Response {
-			return text('ok')
+		r.get('/users', fn (mut c Ctx) ! {
+			c.text('ok')
 		})!
 	})!
-	hit := app.serve(&RawRequest{
+	hit, hit_headers := serve_with_headers(app, &RawRequest{
 		method:  'GET'.bytes()
 		path:    '/users'.bytes()
 		headers: 'User-Agent: probe\r\n'.bytes()
 	})
-	assert server_header(hit, 'X-Seen') == 'probe', server_header(hit, 'X-Seen')
+	assert header_value(hit_headers, 'X-Seen') == 'probe', header_value(hit_headers, 'X-Seen')
 	miss := app.serve(&RawRequest{
 		method:  'GET'.bytes()
 		path:    '/nope'.bytes()

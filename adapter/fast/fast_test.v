@@ -49,39 +49,39 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 	app := vix.new(state)
 	app.configure(limits: limits)
 	app.routes(fn [state] (mut r vix.Router) ! {
-		r.get('/probe', fn (mut c vix.Ctx) !vix.Response {
+		r.get('/probe', fn (mut c vix.Ctx) ! {
 			// Nothing in this chain reads a header, so the raw block must not have
 			// been split into HeaderKV. A non-zero slice means a copy happened.
 			if c.headers.len != 0 {
-				return vix.text('copied')
+				c.text('copied')
 			}
-			return vix.text('no-copies')
+			c.text('no-copies')
 		})!
-		r.get('/state-set', fn (mut c vix.Ctx) !vix.Response {
+		r.get('/state-set', fn (mut c vix.Ctx) ! {
 			c.set('probe', &Probe{})
-			return vix.text('set')
+			c.text('set')
 		})!
-		r.get('/state-count', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text('${c.state.len}')
+		r.get('/state-count', fn (mut c vix.Ctx) ! {
+			c.text('${c.state.len}')
 		})!
-		r.get('/echo', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text(c.header_custom('X-Probe-19'))
+		r.get('/echo', fn (mut c vix.Ctx) ! {
+			c.text(c.header_custom('X-Probe-19'))
 		})!
-		r.get('/file', fn [state] (mut c vix.Ctx) !vix.Response {
-			return vix.file(state.file_path)
+		r.get('/file', fn [state] (mut c vix.Ctx) ! {
+			c.file(state.file_path)
 		})!
-		r.head('/file', fn [state] (mut c vix.Ctx) !vix.Response {
-			return vix.file(state.file_path)
+		r.head('/file', fn [state] (mut c vix.Ctx) ! {
+			c.file(state.file_path)
 		})!
-		r.get('/events', fn (mut c vix.Ctx) !vix.Response {
-			return vix.sse(fn (mut w vix.StreamWriter) ! {
+		r.get('/events', fn (mut c vix.Ctx) ! {
+			c.sse(fn (mut w vix.StreamWriter) ! {
 				for i in 1 .. 4 {
 					w.write('data: event-${i}\n\n'.bytes())!
 				}
-			})
+			})!
 		})!
-		r.get('/forever', fn [state] (mut c vix.Ctx) !vix.Response {
-			return vix.stream(fn [state] (mut w vix.StreamWriter) ! {
+		r.get('/forever', fn [state] (mut c vix.Ctx) ! {
+			c.stream(fn [state] (mut w vix.StreamWriter) ! {
 				for _ in 0 .. 1000 {
 					w.write('tick\n'.bytes()) or { break }
 					stdatomic.fetch_add_u64(&state.stream.chunks, 1)
@@ -90,25 +90,25 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 				stdatomic.store_u64(&state.stream.stopped, 1)
 			})
 		})!
-		r.get('/panic', fn (mut c vix.Ctx) !vix.Response {
-			return vix.stream(fn (mut w vix.StreamWriter) ! {
+		r.get('/panic', fn (mut c vix.Ctx) ! {
+			c.stream(fn (mut w vix.StreamWriter) ! {
 				w.write('data: one\n\n'.bytes())!
 				panic('boom')
 			})
 		})!
-		r.post('/body', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text(c.body_str())
+		r.post('/body', fn (mut c vix.Ctx) ! {
+			c.text(c.body_str())
 		})!
-		r.post('/raw-body', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text(c.raw_body().bytestr())
+		r.post('/raw-body', fn (mut c vix.Ctx) ! {
+			c.text(c.raw_body().bytestr())
 		})!
-		r.get('/range', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text(c.header(.range))
+		r.get('/range', fn (mut c vix.Ctx) ! {
+			c.text(c.header(.range))
 		})!
-		r.get('/slow', fn [state] (mut c vix.Ctx) !vix.Response {
+		r.get('/slow', fn [state] (mut c vix.Ctx) ! {
 			stdatomic.store_u64(&state.entered, 1)
 			time.sleep(100 * time.millisecond)
-			return vix.text('done')
+			c.text('done')
 		})!
 	})!
 	return app
@@ -778,6 +778,66 @@ fn test_chunked_request_reads_the_header_name() {
 	assert !chunked_request('Content-Length: 3'.bytes())
 }
 
+// write_simple serializes an in-memory response whose headers live nowhere: the
+// writer tests check the framing, not the header block.
+fn text_resp(s string) vix.Response {
+	return vix.Response{
+		body:         vix.Text{
+			value: s
+		}
+		content_type: 'text/plain; charset=utf-8'
+	}
+}
+
+fn file_resp(path string) vix.Response {
+	return vix.Response{
+		body: vix.File{
+			path: path
+		}
+	}
+}
+
+fn stream_resp(produce vix.StreamProducer) vix.Response {
+	return vix.Response{
+		body: vix.Stream{
+			produce: produce
+		}
+	}
+}
+
+fn with_status(r vix.Response, code int) vix.Response {
+	mut out := r
+	out.status = code
+	return out
+}
+
+// ctx_of copies a response snapshot into a context, so a writer test can call the
+// real writer with the shape the dispatcher produces.
+fn ctx_of(response vix.Response) vix.Ctx {
+	mut c := vix.Ctx{}
+	c.status = response.status
+	c.body = response.body
+	c.content_type = response.content_type
+	return c
+}
+
+fn write_simple(mut out []u8, response vix.Response, method []u8) {
+	mut c := ctx_of(response)
+	write_response(mut out, &c, method)
+}
+
+// write_file_simple is `write_file` for a response without a header block.
+fn write_file_simple(mut out []u8, response vix.Response, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
+	mut c := ctx_of(response)
+	write_file(mut out, &c, raw, mut ctl, path)
+}
+
+// write_stream_simple is `write_stream` for a response without a header block.
+fn write_stream_simple(mut out []u8, response vix.Response, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
+	mut c := ctx_of(response)
+	write_stream(mut out, &c, method, req, mut ctl, arena)
+}
+
 fn test_dechunk_decodes_uppercase_sizes_in_place() {
 	mut body := '4\r\nWiki\r\nA\r\n0123456789\r\n0\r\n\r\n'.bytes()
 	length := dechunk(mut body)!
@@ -794,7 +854,10 @@ fn test_dechunk_rejects_a_truncated_chunk() {
 
 fn test_write_response_drops_a_header_with_a_line_break() {
 	mut out := []u8{}
-	write_response(mut out, vix.text('ok').header_custom('X-Bad', 'a\r\nInjected: 1'), 'GET'.bytes())
+	mut c := vix.Ctx{}
+	c.append_header_custom('X-Bad', 'a\r\nInjected: 1') or {}
+	c.text('ok')
+	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert !text.contains('Injected'), 'expected the line break to be rejected, got ${text}'
 	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a status line, got ${text}'
@@ -803,7 +866,10 @@ fn test_write_response_drops_a_header_with_a_line_break() {
 
 fn test_write_response_writes_content_length_once() {
 	mut out := []u8{}
-	write_response(mut out, vix.text('hi').header_custom('Content-Length', '99'), 'GET'.bytes())
+	mut c := vix.Ctx{}
+	c.append_header(.content_length, '99')!
+	c.text('hi')
+	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert text.count('Content-Length') == 1, 'expected one Content-Length, got ${text}'
 	assert text.ends_with('Content-Length: 2\r\n\r\nhi'), 'expected the real length, got ${text}'
@@ -811,7 +877,7 @@ fn test_write_response_writes_content_length_once() {
 
 fn test_write_response_keeps_the_length_but_not_the_body_for_head() {
 	mut out := []u8{}
-	write_response(mut out, vix.text('hello'), 'HEAD'.bytes())
+	write_simple(mut out, text_resp('hello'), 'HEAD'.bytes())
 	text := out.bytestr()
 	assert text.contains('Content-Length: 5\r\n'), 'expected the GET length, got ${text}'
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
@@ -819,7 +885,7 @@ fn test_write_response_keeps_the_length_but_not_the_body_for_head() {
 
 fn test_write_response_omits_the_length_for_no_content() {
 	mut out := []u8{}
-	write_response(mut out, vix.no_content(), 'GET'.bytes())
+	write_simple(mut out, with_status(text_resp(''), 204), 'GET'.bytes())
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 204 No Content\r\n'), 'expected 204, got ${text}'
 	assert !text.contains('Content-Length'), 'expected no Content-Length, got ${text}'
@@ -833,7 +899,7 @@ fn test_write_file_sends_the_path_and_its_length() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), &vix.RawRequest{ method: 'GET'.bytes() }, mut ctl, path)
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{ method: 'GET'.bytes() }, mut ctl, path)
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${text}'
 	assert text.contains('Content-Length: 5\r\n'), 'expected the file length, got ${text}'
@@ -850,7 +916,7 @@ fn test_write_file_keeps_the_length_but_not_the_path_for_head() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), &vix.RawRequest{ method: 'HEAD'.bytes() }, mut ctl, path)
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{ method: 'HEAD'.bytes() }, mut ctl, path)
 	text := out.bytestr()
 	assert text.contains('Content-Length: 5\r\n'), 'expected the GET length, got ${text}'
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
@@ -864,7 +930,10 @@ fn test_write_file_lets_the_handler_override_the_type() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path).header(.content_type, 'text/x-custom'), &vix.RawRequest{
+	mut c := vix.Ctx{}
+	c.append_header(.content_type, 'text/x-custom')!
+	c.file(path)
+	write_file(mut out, &c, &vix.RawRequest{
 		method: 'GET'.bytes()
 	}, mut ctl, path)
 	text := out.bytestr()
@@ -883,7 +952,7 @@ fn test_write_file_answers_a_byte_range() {
 		method:  'GET'.bytes()
 		headers: 'Host: x\r\nRange: bytes=2-5\r\n'.bytes()
 	}
-	write_file(mut out, vix.file(path), raw, mut ctl, path)
+	write_file_simple(mut out, file_resp(path), raw, mut ctl, path)
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 206 Partial Content\r\n'), 'expected a 206, got ${text}'
 	assert text.contains('Content-Range: bytes 2-5/10\r\n'), 'expected the range, got ${text}'
@@ -899,7 +968,7 @@ fn test_write_file_answers_a_suffix_and_an_open_range() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), &vix.RawRequest{
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
 		method:  'GET'.bytes()
 		headers: 'Range: bytes=-3\r\n'.bytes()
 	}, mut ctl, path)
@@ -908,7 +977,7 @@ fn test_write_file_answers_a_suffix_and_an_open_range() {
 	assert text.ends_with('\r\n\r\n789'), 'expected the suffix bytes, got ${text}'
 
 	out.clear()
-	write_file(mut out, vix.file(path), &vix.RawRequest{
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
 		method:  'GET'.bytes()
 		headers: 'Range: bytes=7-\r\n'.bytes()
 	}, mut ctl, path)
@@ -924,7 +993,7 @@ fn test_write_file_answers_416_for_an_unsatisfiable_range() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), &vix.RawRequest{
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
 		method:  'GET'.bytes()
 		headers: 'Range: bytes=20-30\r\n'.bytes()
 	}, mut ctl, path)
@@ -942,7 +1011,7 @@ fn test_write_file_ignores_a_multi_range() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), &vix.RawRequest{
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
 		method:  'GET'.bytes()
 		headers: 'Range: bytes=0-1,3-4\r\n'.bytes()
 	}, mut ctl, path)
@@ -958,7 +1027,7 @@ fn test_write_file_keeps_the_range_head_for_head() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), &vix.RawRequest{
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
 		method:  'HEAD'.bytes()
 		headers: 'Range: bytes=2-5\r\n'.bytes()
 	}, mut ctl, path)
@@ -1007,7 +1076,7 @@ fn test_parse_range() {
 fn test_write_file_answers_500_for_an_unreadable_path() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file('/nonexistent/vix/file.txt'), &vix.RawRequest{
+	write_file_simple(mut out, file_resp('/nonexistent/vix/file.txt'), &vix.RawRequest{
 		method: 'GET'.bytes()
 	}, mut ctl, '/nonexistent/vix/file.txt')
 	text := out.bytestr()
@@ -1019,7 +1088,7 @@ fn test_write_stream_answers_500_without_a_producer() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
-	write_stream(mut out, vix.Response{
+	write_stream_simple(mut out, vix.Response{
 		body: vix.Stream{}
 	}, 'GET'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
@@ -1031,7 +1100,7 @@ fn test_write_stream_keeps_the_head_for_head() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
 	req := fasthttp.decode_http_request('HEAD /x HTTP/1.1\r\n\r\n'.bytes())!
-	write_stream(mut out, vix.stream(fn (mut w vix.StreamWriter) ! {
+	write_stream_simple(mut out, stream_resp(fn (mut w vix.StreamWriter) ! {
 		w.write('never'.bytes())!
 	}), 'HEAD'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
@@ -1046,9 +1115,9 @@ fn test_write_stream_omits_the_framing_for_no_content() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
-	write_stream(mut out, vix.stream(fn (mut w vix.StreamWriter) ! {
+	write_stream_simple(mut out, with_status(stream_resp(fn (mut w vix.StreamWriter) ! {
 		w.write('never'.bytes())!
-	}).status(204), 'GET'.bytes(), req, mut ctl, unsafe { nil })
+	}), 204), 'GET'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 204 No Content\r\n'), 'expected a 204, got ${text}'
 	assert !text.contains('Transfer-Encoding'), 'expected no framing, got ${text}'
@@ -1123,8 +1192,12 @@ fn temp_file(name string, content string) !string {
 // not keep. The names are matched case-insensitively, like any header lookup.
 fn test_write_response_drops_the_transport_headers() {
 	mut out := []u8{}
-	response := vix.text('hi').header_custom('Transfer-Encoding', 'chunked').header_custom('Connection', 'close').header_custom('content-length', '99')
-	write_response(mut out, response, 'GET'.bytes())
+	mut c := vix.Ctx{}
+	c.append_header(.transfer_encoding, 'chunked')!
+	c.append_header(.connection, 'close')!
+	c.append_header_custom('content-length', '99')!
+	c.text('hi')
+	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert !text.contains('Transfer-Encoding'), 'expected no Transfer-Encoding, got ${text}'
 	assert !text.contains('Connection'), 'expected no Connection, got ${text}'
@@ -1137,7 +1210,7 @@ fn test_write_response_drops_the_transport_headers() {
 // not a missing length that makes the body run to the end of the connection.
 fn test_write_response_writes_a_zero_length_for_an_empty_body() {
 	mut out := []u8{}
-	write_response(mut out, vix.Response{}, 'GET'.bytes())
+	write_simple(mut out, vix.Response{}, 'GET'.bytes())
 	assert out.bytestr().ends_with('Content-Length: 0\r\n\r\n'), 'expected a zero length, got ${out.bytestr()}'
 }
 
@@ -1146,8 +1219,10 @@ fn test_write_response_writes_a_zero_length_for_an_empty_body() {
 // or reorder them.
 fn test_write_response_keeps_repeated_headers_in_order() {
 	mut out := []u8{}
-	response := vix.Response{}.header_custom('Set-Cookie', 'a=1').header_custom('Set-Cookie', 'b=2')
-	write_response(mut out, response, 'GET'.bytes())
+	mut c := vix.Ctx{}
+	c.append_header(.set_cookie, 'a=1')!
+	c.append_header(.set_cookie, 'b=2')!
+	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert text.contains('Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n'), 'expected both cookies in order, got ${text}'
 }
@@ -1158,23 +1233,15 @@ fn test_write_response_keeps_repeated_headers_in_order() {
 // substring assertion would miss.
 fn test_write_response_matches_the_wire_bytes() {
 	mut out := []u8{}
-	response := vix.Response{
-		status:  201
-		body:    vix.Text{
-			value: 'hi'
-		}
-		headers: [
-			vix.HeaderKV{
-				key:   'Content-Type'
-				value: 'text/plain; charset=utf-8'
-			},
-			vix.HeaderKV{
-				key:   'X-Trace'
-				value: 'abc'
-			},
-		]
+	mut c := vix.Ctx{}
+	c.append_header(.content_type, 'text/plain; charset=utf-8')!
+	c.append_header_custom('X-Trace', 'abc')!
+	c.status = 201
+	c.body = vix.Text{
+		value: 'hi'
 	}
-	write_response(mut out, response, 'GET'.bytes())
+	c.content_type = ''
+	write_response(mut out, &c, 'GET'.bytes())
 	expected := 'HTTP/1.1 201 Created\r\n' +
 		'Content-Type: text/plain; charset=utf-8\r\n' +
 		'X-Trace: abc\r\n' +
@@ -1190,7 +1257,7 @@ fn test_write_response_matches_the_wire_bytes() {
 fn test_write_response_appends_to_the_connection_buffer() {
 	mut out := []u8{}
 	out << 'earlier'.bytes()
-	write_response(mut out, vix.text('ok'), 'GET'.bytes())
+	write_simple(mut out, text_resp('ok'), 'GET'.bytes())
 	text := out.bytestr()
 	assert text.starts_with('earlierHTTP/1.1 200 OK\r\n'), 'expected the earlier bytes to survive, got ${text}'
 	assert text.ends_with('\r\n\r\nok'), 'expected the body last, got ${text}'
@@ -1198,7 +1265,7 @@ fn test_write_response_appends_to_the_connection_buffer() {
 
 fn test_write_response_answers_an_unknown_status_with_a_generic_phrase() {
 	mut out := []u8{}
-	write_response(mut out, vix.text('x').status(599), 'GET'.bytes())
+	write_simple(mut out, with_status(text_resp('x'), 599), 'GET'.bytes())
 	assert out.bytestr().starts_with('HTTP/1.1 599 Unknown\r\n'), 'expected a generic phrase, got ${out.bytestr()}'
 }
 

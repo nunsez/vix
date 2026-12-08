@@ -54,6 +54,11 @@ mut:
 	raw      vix.RawRequest
 	ctx      vix.Ctx
 	path_buf []u8 // stable copy of an arena-owned file path, reused per worker
+	// headers is the response header block, reused across requests so a fresh
+	// `Ctx` per request does not allocate one. It lives outside the arena: the
+	// block is written by the chain and read by the serializer, both on this
+	// thread, and the capacity must survive the request.
+	headers []u8
 }
 
 // make_worker is the `make_state` hook of `fasthttp`: it runs once per worker
@@ -122,42 +127,48 @@ fn (mut f Fast) shutdown() ! {
 // request.
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	endpoint := unsafe { &Endpoint(req.user_data) }
-	w := unsafe { &Worker(worker) }
+	mut w := unsafe { &Worker(worker) }
 	// The mapping allocates nothing — it borrows the transport's bytes and decodes a
 	// chunked body in place — so it runs before the arena opens, which keeps the
 	// rejection below on the normal heap.
 	map_request(mut w.raw, req) or {
-		write_response(mut out, vix.text('malformed chunked request body').status(400), w.raw.method)
+		mut bad := vix.Ctx{}
+		bad.status = 400
+		bad.text('malformed chunked request body')
+		write_response(mut out, &bad, w.raw.method)
 		return .done
 	}
 	arena := arena_begin()
-	mut response := vix.Response{}
-	if endpoint.reuse_ctx && !arena_active() {
-		response = endpoint.app.serve_into(mut w.ctx, &w.raw)
+	mut ctx := vix.Ctx{}
+	reused := endpoint.reuse_ctx && !arena_active()
+	if reused {
+		endpoint.app.serve_into(mut w.ctx, &w.raw)
 	} else {
-		mut ctx := vix.Ctx{}
-		response = endpoint.app.serve_into(mut ctx, &w.raw)
+		ctx.resp_headers = w.headers
+		endpoint.app.serve_into(mut ctx, &w.raw)
+		w.headers = ctx.resp_headers
 	}
-	match response.body {
+	served := if reused { &w.ctx } else { &ctx }
+	match served.body {
 		vix.File {
 			// The reactor opens the file after this function returns, so a path that
 			// lives in the arena is copied into the worker buffer before the scope is
 			// freed.
 			arena_leave(arena)
-			path := stable_path(mut w.path_buf, arena, response.body.path)
-			write_file(mut out, response, &w.raw, mut ctl, path)
+			path := stable_path(mut w.path_buf, arena, served.body.path)
+			write_file(mut out, served, &w.raw, mut ctl, path)
 			arena_free_after(arena)
 		}
 		vix.Stream {
 			// The writer leaves the arena itself when it appends a head to the
 			// connection buffer and keeps it current while a takeover producer runs,
 			// so the producer's allocations are freed with the request.
-			write_stream(mut out, response, w.raw.method, req, mut ctl, arena)
+			write_stream(mut out, served, w.raw.method, req, mut ctl, arena)
 			arena_end(arena)
 		}
 		vix.Text {
 			arena_leave(arena)
-			write_response(mut out, response, w.raw.method)
+			write_response(mut out, served, w.raw.method)
 			arena_free_after(arena)
 		}
 	}

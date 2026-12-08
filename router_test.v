@@ -16,19 +16,18 @@ fn (mut l RouterLog) add(entry string) {
 	l.entries << entry
 }
 
-fn router_ok_handler(mut _ Ctx) !Response {
-	return text('ok')
+fn router_ok_handler(mut c Ctx) ! {
+	c.text('ok')
 }
 
 // router_tracing_plug records entry and exit around the inner handler. The log
 // pointer is captured by value, so the plug survives the function that made it.
 fn router_tracing_plug(log &RouterLog, name string) Plug {
 	return fn [log, name] (next Handler) Handler {
-		return fn [log, name, next] (mut c Ctx) !Response {
+		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
-			resp := next(mut c)!
+			next(mut c)!
 			log.add('${name}-out')
-			return resp
 		}
 	}
 }
@@ -50,8 +49,9 @@ fn test_string_target_registers_a_working_route() {
 
 	res := r.trie.match(.get, '/health'.bytes())
 	assert res.kind == .hit, 'expected a hit, got ${res.kind}'
-	resp := r.routes[res.handler].handler(mut Ctx{})!
-	assert resp.status == 200
+	mut c := Ctx{}
+	r.routes[res.handler].handler(mut c)!
+	assert c.status == 200
 }
 
 fn test_enum_target_registers_the_same_path_as_the_string_form() {

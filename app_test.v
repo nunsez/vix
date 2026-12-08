@@ -24,9 +24,9 @@ fn app_fixture(db &TestDB) !&App {
 		db: db
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/users', fn (mut c Ctx) !Response {
+		r.get('/users', fn (mut c Ctx) ! {
 			c.app[TestApp]().db.hit()
-			return text('${c.method().str()} ${c.route()}')
+			c.text('${c.method().str()} ${c.route()}')
 		})!
 	})!
 	return app
@@ -48,18 +48,8 @@ fn app_body_text(r Response) string {
 	}
 }
 
-// response_header returns the first value of `name`, or `''`.
-fn response_header(r Response, name string) string {
-	for h in r.headers {
-		if h.key == name {
-			return h.value
-		}
-	}
-	return ''
-}
-
-fn app_ok_handler(mut _ Ctx) !Response {
-	return text('ok')
+fn app_ok_handler(mut c Ctx) ! {
+	c.text('ok')
 }
 
 fn test_dispatch_serves_a_registered_route() {
@@ -85,9 +75,9 @@ fn test_the_app_pointer_reaches_the_handler() {
 	}
 	app := new(state)
 	app.routes(fn [state] (mut r Router) ! {
-		r.get('/x', fn [state] (mut c Ctx) !Response {
+		r.get('/x', fn [state] (mut c Ctx) ! {
 			assert c.app[TestApp]() == state, 'the handler must see the struct passed to new'
-			return text('ok')
+			c.text('ok')
 		})!
 	})!
 	assert app.serve(raw_request('GET', '/x')).status == 200
@@ -101,9 +91,12 @@ fn test_an_unknown_path_is_a_404() {
 
 fn test_a_wrong_method_is_a_405_with_allow() {
 	app := app_fixture(&TestDB{})!
-	resp := app.serve(raw_request('POST', '/users'))
+	mut c := Ctx{}
+	app.serve_into(mut c, raw_request('POST', '/users'))
+	resp := c.snapshot()
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
-	assert response_header(resp, 'Allow') == 'GET, OPTIONS', response_header(resp, 'Allow')
+	assert header_value(c.resp_headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp_headers,
+		'Allow')
 }
 
 // test_options_is_answered_with_allow proves the dispatcher answers OPTIONS for a
@@ -111,9 +104,12 @@ fn test_a_wrong_method_is_a_405_with_allow() {
 // the methods of a resource.
 fn test_options_is_answered_with_allow() {
 	app := app_fixture(&TestDB{})!
-	resp := app.serve(raw_request('OPTIONS', '/users'))
+	mut c := Ctx{}
+	app.serve_into(mut c, raw_request('OPTIONS', '/users'))
+	resp := c.snapshot()
 	assert resp.status == 204, 'expected 204, got ${resp.status}'
-	assert response_header(resp, 'Allow') == 'GET, OPTIONS', response_header(resp, 'Allow')
+	assert header_value(c.resp_headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp_headers,
+		'Allow')
 }
 
 fn test_a_registered_options_route_wins() {
@@ -121,19 +117,21 @@ fn test_a_registered_options_route_wins() {
 		db: &TestDB{}
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/users', fn (mut c Ctx) !Response {
-			return text('get')
+		r.get('/users', fn (mut c Ctx) ! {
+			c.text('get')
 		})!
-		r.options('/users', fn (mut c Ctx) !Response {
-			return text('explicit')
+		r.options('/users', fn (mut c Ctx) ! {
+			c.text('explicit')
 		})!
 	})!
 	resp := app.serve(raw_request('OPTIONS', '/users'))
 	assert resp.status == 200, 'expected the handler to answer, got ${resp.status}'
 	assert app_body_text(resp) == 'explicit', app_body_text(resp)
 	// The 405 of the same path lists the registered OPTIONS once.
-	wrong := app.serve(raw_request('POST', '/users'))
-	assert response_header(wrong, 'Allow') == 'GET, OPTIONS', response_header(wrong, 'Allow')
+	mut wrong_ctx := Ctx{}
+	app.serve_into(mut wrong_ctx, raw_request('POST', '/users'))
+	assert header_value(wrong_ctx.resp_headers, 'Allow') == 'GET, OPTIONS', header_value(wrong_ctx.resp_headers,
+		'Allow')
 }
 
 // test_allow_lists_every_method_of_the_path pins the order of a multi-method
@@ -143,18 +141,22 @@ fn test_allow_lists_every_method_of_the_path() {
 		db: &TestDB{}
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/users', fn (mut c Ctx) !Response {
-			return text('get')
+		r.get('/users', fn (mut c Ctx) ! {
+			c.text('get')
 		})!
-		r.post('/users', fn (mut c Ctx) !Response {
-			return text('post')
+		r.post('/users', fn (mut c Ctx) ! {
+			c.text('post')
 		})!
 	})!
-	wrong := app.serve(raw_request('DELETE', '/users'))
-	assert response_header(wrong, 'Allow') == 'GET, POST, OPTIONS', response_header(wrong, 'Allow')
-	options := app.serve(raw_request('OPTIONS', '/users'))
-	assert options.status == 204, 'expected 204, got ${options.status}'
-	assert response_header(options, 'Allow') == 'GET, POST, OPTIONS', response_header(options, 'Allow')
+	mut wrong_ctx := Ctx{}
+	app.serve_into(mut wrong_ctx, raw_request('DELETE', '/users'))
+	assert header_value(wrong_ctx.resp_headers, 'Allow') == 'GET, POST, OPTIONS', header_value(wrong_ctx.resp_headers,
+		'Allow')
+	mut options_ctx := Ctx{}
+	app.serve_into(mut options_ctx, raw_request('OPTIONS', '/users'))
+	assert options_ctx.status == 204, 'expected 204, got ${options_ctx.status}'
+	assert header_value(options_ctx.resp_headers, 'Allow') == 'GET, POST, OPTIONS', header_value(options_ctx.resp_headers,
+		'Allow')
 }
 
 fn test_options_on_an_unknown_path_is_a_404() {
@@ -176,8 +178,8 @@ fn test_a_path_parameter_reaches_the_handler() {
 		db: &TestDB{}
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/users/{id}', fn (mut c Ctx) !Response {
-			return text(c.param('id'))
+		r.get('/users/{id}', fn (mut c Ctx) ! {
+			c.text(c.param('id'))
 		})!
 	})!
 	resp := app.serve(raw_request('GET', '/users/42'))
@@ -193,7 +195,7 @@ fn test_a_handler_error_is_rendered() {
 		db: &TestDB{}
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/fail', fn (mut _ Ctx) !Response {
+		r.get('/fail', fn (mut c Ctx) ! {
 			return fail(status: 418, code: 'teapot', message: 'short and stout')
 		})!
 	})!

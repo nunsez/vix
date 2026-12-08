@@ -12,6 +12,7 @@ const content_type_binary = 'application/octet-stream'
 const chunked_header = '${vix.HeaderName.transfer_encoding.str()}: chunked\r\n'
 const close_header = '${vix.HeaderName.connection.str()}: close\r\n'
 const content_length_prefix = '${vix.HeaderName.content_length.str()}: '
+const content_type_prefix = '${vix.HeaderName.content_type.str()}: '
 const stream_terminator = '0\r\n\r\n'
 
 // stream_write_timeout bounds one write of a stream. The connection descriptor
@@ -25,11 +26,13 @@ const stream_write_timeout = 30 * time.second
 // needs; a bodyless status carries neither, and `close` tells the client the
 // connection ends after the body.
 struct Head {
-	status  int
-	headers []vix.HeaderKV
-	length  i64
-	chunked bool
-	close   bool
+	status       int
+	headers      []u8
+	content_type string
+	extra        string
+	length       i64
+	chunked      bool
+	close        bool
 }
 
 // write_response serializes a response whose body is in memory. The whole
@@ -40,22 +43,27 @@ struct Head {
 // A `File` and a `Stream` have their own writers, because neither body is in
 // memory; a `Response` whose body is one of them reaches this function only as a
 // replacement it built itself.
-fn write_response(mut out []u8, response vix.Response, method []u8) {
-	body := match response.body {
-		vix.Text { response.body.value }
+fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
+	body := match c.body {
+		vix.Text { c.body.value }
 		else { '' }
 	}
 	head := Head{
-		status:  response.status
-		headers: response.headers
-		length:  i64(body.len)
+		status:       c.status
+		headers:      c.resp_headers
+		content_type: c.resp_content_type(c.content_type)
+		length:       i64(body.len)
 	}
 	// A 204 and a 304 are terminated by the header section and must not carry a
 	// body. The check is on the final status, so a replacement response keeps its
 	// own framing.
-	with_body := !bodyless(response.status) && !is_head(method)
-	size := head_size(head) + if with_body { body.len } else { 0 }
-	out.ensure_cap(out.len + size)
+	with_body := !bodyless(c.status) && !is_head(method)
+	// One pass: the header block is already a byte slice, so the only unknown is
+	// the fixed part of the head — the status line, the framing and the closing
+	// line — which is bounded by 128 bytes. Reserving it up front removes the
+	// sizing pass without an unchecked write.
+	out.ensure_cap(out.len + head.headers.len + head.content_type.len + head.extra.len + 128 +
+		if with_body { body.len } else { 0 })
 	mut at := unsafe { put_head(out, out.len, head) }
 	if with_body {
 		at = unsafe { put_bytes(out, at, body) }
@@ -85,27 +93,32 @@ fn write_head(mut out []u8, head Head) {
 // be read is a 500, because the handler promised a body the adapter cannot
 // produce; a static middleware decides what a missing file means before the
 // response is built.
-fn write_file(mut out []u8, response vix.Response, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
+fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
 	info := os.stat(path) or {
 		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
-		write_response(mut out, vix.text('the file cannot be read').status(500), raw.method)
+		mut fail := vix.Ctx{}
+		fail.status = 500
+		fail.text('the file cannot be read')
+		write_response(mut out, &fail, raw.method)
 		return
 	}
 	size := info.size
-	headers := with_default_type(response.headers, mime_for(path))
+	content_type := c.resp_content_type(c.content_type)
+	resolved_type := resolve_content_type(c.resp_headers, content_type, mime_for(path))
 	// Range applies to a plain 200 only: a status the handler chose, and a 204 or
 	// 304, keep their own framing.
-	if response.status == 200 && !bodyless(response.status) {
+	if c.status == 200 && !bodyless(c.status) {
 		rng := parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
 		match rng.kind {
 			.partial {
-				write_range(mut out, raw.method, headers, rng, size, path)
+				write_range(mut out, raw.method, c.resp_headers, resolved_type, rng, size, path)
 				return
 			}
 			.unsatisfiable {
 				head := Head{
 					status:  416
-					headers: with_header(headers, vix.HeaderName.content_range.str(), 'bytes */${size}')
+					headers: c.resp_headers
+					extra:   '${vix.HeaderName.content_range.str()}: bytes */${size}\r\n'
 				}
 				write_head(mut out, head)
 				return
@@ -114,14 +127,16 @@ fn write_file(mut out []u8, response vix.Response, raw &vix.RawRequest, mut ctl 
 		}
 	}
 	head := Head{
-		status:  response.status
-		headers: with_header(headers, vix.HeaderName.accept_ranges.str(), 'bytes')
-		length:  size
+		status:       c.status
+		headers:      c.resp_headers
+		content_type: resolved_type
+		extra:        '${vix.HeaderName.accept_ranges.str()}: bytes\r\n'
+		length:       size
 	}
 	write_head(mut out, head)
 	// HEAD carries the length of the GET response and no body, and a bodyless
 	// status has no body either, so neither asks the transport for the file.
-	if !bodyless(response.status) && !is_head(raw.method) && size > 0 {
+	if !bodyless(c.status) && !is_head(raw.method) && size > 0 {
 		ctl.file_path = path
 	}
 }
@@ -129,12 +144,14 @@ fn write_file(mut out []u8, response vix.Response, raw &vix.RawRequest, mut ctl 
 // write_range answers a satisfiable byte range. A GET reads the slice before the
 // head is written, so a read failure is still a 500 instead of a 206 whose
 // `Content-Length` the body does not honour; a HEAD writes the head only.
-fn write_range(mut out []u8, method []u8, headers []vix.HeaderKV, rng RangeSpec, size i64, path string) {
+fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng RangeSpec, size i64, path string) {
 	last := rng.start + rng.length - 1
 	head := Head{
-		status:  206
-		headers: with_header(headers, vix.HeaderName.content_range.str(), 'bytes ${rng.start}-${last}/${size}')
-		length:  rng.length
+		status:       206
+		headers:      headers
+		content_type: content_type
+		extra:        '${vix.HeaderName.content_range.str()}: bytes ${rng.start}-${last}/${size}\r\n'
+		length:       rng.length
 	}
 	// HEAD carries the head only, so it must not read the slice it will not send.
 	if is_head(method) {
@@ -143,7 +160,10 @@ fn write_range(mut out []u8, method []u8, headers []vix.HeaderKV, rng RangeSpec,
 	}
 	body := read_file_range(path, rng.start, int(rng.length)) or {
 		eprintln('${err_prefix}cannot read "${path}" bytes ${rng.start}-${last}: ${err.msg()}')
-		write_response(mut out, vix.text('the file cannot be read').status(500), method)
+		mut fail := vix.Ctx{}
+		fail.status = 500
+		fail.text('the file cannot be read')
+		write_response(mut out, &fail, method)
 		return
 	}
 	write_head(mut out, head)
@@ -245,33 +265,6 @@ fn read_file_range(path string, start i64, length int) ![]u8 {
 	return body
 }
 
-// with_header returns `headers` with `name` set to `value`, replacing an existing
-// value case-insensitively so the response carries the header once.
-fn with_header(headers []vix.HeaderKV, name string, value string) []vix.HeaderKV {
-	mut out := []vix.HeaderKV{cap: headers.len + 1}
-	mut replaced := false
-	for header in headers {
-		if strings.equal_fold(header.key, name) {
-			if !replaced {
-				out << vix.HeaderKV{
-					key:   header.key
-					value: value
-				}
-				replaced = true
-			}
-			continue
-		}
-		out << header
-	}
-	if !replaced {
-		out << vix.HeaderKV{
-			key:   name
-			value: value
-		}
-	}
-	return out
-}
-
 // write_stream answers a `Stream` body. The head and every chunk go straight to
 // the socket: a takeover connection must not leave bytes in the reactor's write
 // buffer, because the reactor recycles that buffer without flushing it. `manual`
@@ -287,26 +280,31 @@ fn with_header(headers []vix.HeaderKV, name string, value string) []vix.HeaderKV
 // freed with the request; a path that appends a head to `out` leaves it first,
 // because `out` is the connection buffer and must not live in the scope that is
 // about to be freed. The caller frees the scope afterwards either way.
-fn write_stream(mut out []u8, response vix.Response, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
-	produce := match response.body {
-		vix.Stream { response.body.produce }
+fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
+	produce := match c.body {
+		vix.Stream { c.body.produce }
 		else { vix.StreamProducer(unsafe { nil }) }
 	}
 	if produce == unsafe { nil } {
 		eprintln('${err_prefix}a Stream response carries no producer')
 		arena_leave(arena)
-		write_response(mut out, vix.text('the stream has no producer').status(500), method)
+		mut fail := vix.Ctx{}
+		fail.status = 500
+		fail.text('the stream has no producer')
+		write_response(mut out, &fail, method)
 		return
 	}
 	// A HEAD and a bodyless status end at the empty line: the connection stays with
 	// the reactor, so the response must not promise a close the adapter does not
 	// perform.
-	close := !bodyless(response.status) && !is_head(method)
+	close := !bodyless(c.status) && !is_head(method)
 	head := Head{
-		status:  response.status
-		headers: with_default_type(response.headers, content_type_binary)
-		chunked: !bodyless(response.status)
-		close:   close
+		status:       c.status
+		headers:      c.resp_headers
+		content_type: resolve_content_type(c.resp_headers, c.resp_content_type(c.content_type),
+			content_type_binary)
+		chunked:      !bodyless(c.status)
+		close:        close
 	}
 	if !close {
 		arena_leave(arena)
@@ -431,16 +429,11 @@ fn put_hex(mut out []u8, n int) {
 fn head_size(head Head) int {
 	phrase := reason(head.status)
 	mut size := 9 + decimal_len(i64(head.status)) + 1 + phrase.len + 2 // "HTTP/1.1 " status " " phrase CRLF
-	for header in head.headers {
-		if !valid_header(header.key, header.value) {
-			eprintln('${err_prefix}skipping a response header with a line break')
-			continue
-		}
-		if transport_header(header.key) {
-			continue
-		}
-		size += header.key.len + 2 + header.value.len + 2 // name ": " value CRLF
+	size += head.headers.len
+	if head.content_type != '' {
+		size += content_type_prefix.len + head.content_type.len + 2
 	}
+	size += head.extra.len
 	if !bodyless(head.status) {
 		if head.chunked {
 			size += chunked_header.len
@@ -465,15 +458,13 @@ fn put_head(out []u8, at int, head Head) int {
 		pos = put_bytes(out, pos, ' ')
 		pos = put_bytes(out, pos, reason(head.status))
 		pos = put_bytes(out, pos, '\r\n')
-		for header in head.headers {
-			if !valid_header(header.key, header.value) || transport_header(header.key) {
-				continue
-			}
-			pos = put_bytes(out, pos, header.key)
-			pos = put_bytes(out, pos, ': ')
-			pos = put_bytes(out, pos, header.value)
+		pos = put_bytes(out, pos, head.headers.bytestr())
+		if head.content_type != '' {
+			pos = put_bytes(out, pos, content_type_prefix)
+			pos = put_bytes(out, pos, head.content_type)
 			pos = put_bytes(out, pos, '\r\n')
 		}
+		pos = put_bytes(out, pos, head.extra)
 		if !bodyless(head.status) {
 			if head.chunked {
 				pos = put_bytes(out, pos, chunked_header)
@@ -564,41 +555,50 @@ fn is_head(method []u8) bool {
 		&& method[3] == `D`
 }
 
-// with_default_type returns `headers` with a `Content-Type` added when the
-// response carries none. A header the handler set always wins, so the media type
-// has one source of truth.
-fn with_default_type(headers []vix.HeaderKV, default string) []vix.HeaderKV {
-	for header in headers {
-		if strings.equal_fold(header.key, vix.HeaderName.content_type.str()) {
-			return headers
+// resolve_content_type picks the `Content-Type` the adapter writes: the value the
+// response carries, then the one a handler set in the block, then the adapter's
+// default. The block is scanned only when the response carries none, which is
+// the file and stream path, not the hot in-memory one.
+fn resolve_content_type(headers []u8, preferred string, fallback string) string {
+	if preferred != '' {
+		return preferred
+	}
+	if has_header(headers, vix.HeaderName.content_type.str()) {
+		return ''
+	}
+	return fallback
+}
+
+// has_header reports whether the raw block carries `name`, compared
+// case-insensitively.
+fn has_header(headers []u8, name string) bool {
+	mut at := 0
+	for at < headers.len {
+		mut end := at
+		for end + 1 < headers.len {
+			if headers[end] == `\r` && headers[end + 1] == `\n` {
+				break
+			}
+			end++
 		}
+		if end - at > name.len && headers[at + name.len] == `:` {
+			mut ok := true
+			for i in 0 .. name.len {
+				c := headers[at + i]
+				lowered := if c >= `A` && c <= `Z` { c + 32 } else { c }
+				n := if name[i] >= `A` && name[i] <= `Z` { name[i] + 32 } else { name[i] }
+				if lowered != n {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return true
+			}
+		}
+		at = end + 2
 	}
-	mut out := []vix.HeaderKV{cap: headers.len + 1}
-	out << headers
-	out << vix.HeaderKV{
-		key:   vix.HeaderName.content_type.str()
-		value: default
-	}
-	return out
-}
-
-// transport_header reports whether the adapter owns the header, so a value a
-// handler set cannot contradict what the transport writes: `Content-Length` is
-// always the real length, `Transfer-Encoding` would ask for a framing the writer
-// does not produce (and next to a `Content-Length` it is a smuggling pair), and
-// the connection lifetime is `ResponseControl.should_close`, not a header.
-fn transport_header(key string) bool {
-	return strings.equal_fold(key, vix.HeaderName.content_length.str())
-		|| strings.equal_fold(key, vix.HeaderName.transfer_encoding.str())
-		|| strings.equal_fold(key, vix.HeaderName.connection.str())
-}
-
-// valid_header rejects a name or a value that contains a line break. A `\r\n` in
-// either one is response splitting, and the serializer is the last place that can
-// see every header, including the ones middleware added.
-fn valid_header(key string, value string) bool {
-	return !key.contains('\r') && !key.contains('\n') && !value.contains('\r')
-		&& !value.contains('\n')
+	return false
 }
 
 // reason returns the reason phrase of a status code. An unknown code gets a

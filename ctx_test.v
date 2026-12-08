@@ -48,7 +48,10 @@ fn testsuite_begin() {
 }
 
 fn test_ctx_size() {
-	assert sizeof(Ctx) <= 256
+	// The response lives in the context, so the budget covers the request, the
+	// header block and the status/body/content-type triple. A new field has to be
+	// paid for here.
+	assert sizeof(Ctx) <= 384
 }
 
 fn test_raw_request_size() {

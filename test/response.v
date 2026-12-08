@@ -3,11 +3,12 @@ module test
 import json2
 import vix
 
-// TestResponse is the answer a `Client` got back: the status, the body and the
-// headers of the `vix.Response` the chain produced, with the assertions a test
-// needs.
+// TestResponse is the answer a `Client` got back: the status and the body of the
+// `vix.Response` the chain produced, plus a copy of the response header block the
+// handler wrote through the context, with the assertions a test needs.
 pub struct TestResponse {
 	response vix.Response
+	headers  []u8
 }
 
 // status returns the response status code.
@@ -41,19 +42,72 @@ pub fn (r &TestResponse) raw() vix.Response {
 
 // header returns the first value of `name`, compared case-insensitively, or `''`
 // when the header is absent.
-pub fn (r &TestResponse) header(name string) string {
-	lowered := name.to_lower()
-	for h in r.response.headers {
-		if h.key.to_lower() == lowered {
-			return h.value
-		}
+pub fn (r &TestResponse) header(name vix.HeaderName) string {
+	return r.header_custom(name.str())
+}
+
+// header_custom is `header` for a name `HeaderName` does not spell.
+pub fn (r &TestResponse) header_custom(name string) string {
+	value := vix.header_value(r.headers, name)
+	if value != '' {
+		return value
+	}
+	// A handler's content type is a default, not a header, so a response that did
+	// not set one still reports what the adapter writes.
+	if name.to_lower() == 'content-type' {
+		return r.response.content_type
 	}
 	return ''
 }
 
+// header_values returns every value of `name` in order, which is what a repeated
+// header such as `Set-Cookie` needs.
+pub fn (r &TestResponse) header_values(name vix.HeaderName) []string {
+	return r.header_values_custom(name.str())
+}
+
+// header_values_custom is `header_values` for a name `HeaderName` does not spell.
+pub fn (r &TestResponse) header_values_custom(name string) []string {
+	return vix.header_values(r.headers, name)
+}
+
 // has_header reports whether the response carries `name`, in any case.
-pub fn (r &TestResponse) has_header(name string) bool {
+pub fn (r &TestResponse) has_header(name vix.HeaderName) bool {
 	return r.header(name) != ''
+}
+
+// has_header_custom is `has_header` for a name `HeaderName` does not spell.
+pub fn (r &TestResponse) has_header_custom(name string) bool {
+	return r.header_custom(name) != ''
+}
+
+// stream runs the producer of a `Stream` body against a recorder and returns
+// every chunk joined, so a streaming handler is checked without a socket. It
+// returns `''` for a body that is not a stream, and an error when the producer
+// fails.
+pub fn (r &TestResponse) stream() !string {
+	produce := match r.response.body {
+		vix.Stream { r.response.body.produce }
+		else { return '' }
+	}
+	if produce == unsafe { nil } {
+		return ''
+	}
+	mut recorder := StreamRecorder{}
+	mut writer := vix.StreamWriter(&recorder)
+	produce(mut writer)!
+	return recorder.chunks.join('')
+}
+
+// StreamRecorder is the `StreamWriter` of `TestResponse.stream`: it keeps the
+// chunks in memory instead of sending them.
+struct StreamRecorder {
+mut:
+	chunks []string
+}
+
+fn (mut r StreamRecorder) write(chunk []u8) ! {
+	r.chunks << chunk.bytestr()
 }
 
 // json decodes the text body into `T`. A body that is not valid JSON, or does not

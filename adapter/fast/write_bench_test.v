@@ -16,7 +16,9 @@ fn test_write_response_bench() {
 	if os.getenv('VIX_BENCH') == '' {
 		return
 	}
-	response := vix.text('hello, world')
+	mut c := vix.Ctx{}
+	c.append_header_custom('X-Trace', 'abc')!
+	c.text('hello, world')
 	method := 'GET'.bytes()
 	mut out := []u8{cap: 256}
 	// The first pass pays for the CPU frequency ramp, so the table is measured
@@ -26,14 +28,14 @@ fn test_write_response_bench() {
 		sw := time.new_stopwatch()
 		for _ in 0 .. write_bench_iters {
 			out.clear()
-			write_response(mut out, response, method)
+			write_response(mut out, &c, method)
 			sink += out.len
 		}
 		ns := sw.elapsed().nanoseconds() / write_bench_iters
 		sw2 := time.new_stopwatch()
 		for _ in 0 .. write_bench_iters {
 			out.clear()
-			write_response_interpolated(mut out, response, method)
+			write_response_interpolated(mut out, &c, method)
 			sink += out.len
 		}
 		rejected := sw2.elapsed().nanoseconds() / write_bench_iters
@@ -45,19 +47,18 @@ fn test_write_response_bench() {
 // so the comparison stays reproducible and a regression shows up as the two rows
 // converging. It builds the status line, every header and the length as
 // interpolated strings, so each part is allocated before it is copied into `out`.
-fn write_response_interpolated(mut out []u8, response vix.Response, method []u8) {
-	body := match response.body {
-		vix.Text { response.body.value }
+fn write_response_interpolated(mut out []u8, c &vix.Ctx, method []u8) {
+	body := match c.body {
+		vix.Text { c.body.value }
 		else { '' }
 	}
-	status := response.status
+	status := c.status
 	bodyless := status == 204 || status == 304
 	out << 'HTTP/1.1 ${status} ${reason(status)}\r\n'.bytes()
-	for header in response.headers {
-		if !valid_header(header.key, header.value) || transport_header(header.key) {
-			continue
-		}
-		out << '${header.key}: ${header.value}\r\n'.bytes()
+	out << c.resp_headers
+	content_type := c.resp_content_type(c.content_type)
+	if content_type != '' {
+		out << 'Content-Type: ${content_type}\r\n'.bytes()
 	}
 	if !bodyless {
 		out << 'Content-Length: ${body.len}\r\n'.bytes()

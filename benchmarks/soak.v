@@ -96,13 +96,13 @@ struct State {}
 // is what the heap gate watches. It deliberately does not use `vix.json`: `json2`
 // initializes a function-static field cache on the first call, and under
 // `-prealloc` that call happens inside the request arena, which is then freed.
-fn show_item(mut c vix.Ctx) !vix.Response {
+fn show_item(mut c vix.Ctx) ! {
 	id := c.param_int('id') or { 0 }
 	mut sb := strings.new_builder(48)
 	sb.write_string('{"id":')
 	sb.write_decimal(i64(id))
 	sb.write_string(',"name":"vix"}')
-	return vix.text(sb.str())
+	c.text(sb.str())
 }
 
 fn build() !&vix.App {

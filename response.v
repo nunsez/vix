@@ -3,15 +3,15 @@ module vix
 import json2
 import strings
 
-// Response is what a handler returns: a status, a body and the response
-// headers. It is passed by value on purpose — a reference buys nothing —
-// and a chainable method returns a modified copy, so an intermediate value is
-// still usable.
+// Response is a snapshot of the response a chain produced: the status, the body
+// and the default content type. A handler does not return it — it fills in `Ctx`
+// — and the type exists so `App.serve` and the in-process client can hand a
+// finished answer to a test without exposing the context.
 pub struct Response {
 pub mut:
-	status  int = 200
-	body    Body
-	headers []HeaderKV
+	status       int = 200
+	body         Body
+	content_type string
 }
 
 // Body is the response payload. The first variant is the zero value, so a
@@ -76,139 +76,80 @@ const content_type_html = 'text/html; charset=utf-8'
 const content_type_json = 'application/json; charset=utf-8'
 const content_type_events = 'text/event-stream'
 
-// single_header builds the one-element header list the builders use.
-fn single_header(name HeaderName, value string) []HeaderKV {
-	return [HeaderKV{
-		key:   name.str()
-		value: value
-	}]
+// status sets the response status. The zero value is 200, so a handler that
+// answers with the default never calls it.
+pub fn (mut c Ctx) status(code int) {
+	c.status = code
 }
 
-// json returns a 200 JSON response encoded with `json2`. The builder never
-// fails: a value the encoder cannot represent is written as `null`. Every builder
-// starts at 200, so another status is `.status(code)`:
+// json sets the body to `v` encoded with `json2` and the content type to JSON.
+// The encoder never fails: a value it cannot represent is written as `null`.
 //
-//	vix.json(user).status(201)
-pub fn json[T](v T) Response {
-	return Response{
-		body:    Text{
-			value: json2.encode[T](v)
-		}
-		headers: single_header(.content_type, content_type_json)
+//	c.status(201)
+//	c.json(user)
+pub fn (mut c Ctx) json[T](v T) {
+	c.body = Text{
+		value: json2.encode[T](v)
 	}
+	c.content_type = content_type_json
 }
 
-// text returns a plain-text response.
-pub fn text(s string) Response {
-	return Response{
-		body:    Text{
-			value: s
-		}
-		headers: single_header(.content_type, content_type_text)
+// text sets a plain-text body and its content type.
+pub fn (mut c Ctx) text(s string) {
+	c.body = Text{
+		value: s
 	}
+	c.content_type = content_type_text
 }
 
-// html returns an HTML response.
-pub fn html(s string) Response {
-	return Response{
-		body:    Text{
-			value: s
-		}
-		headers: single_header(.content_type, content_type_html)
+// html sets an HTML body and its content type.
+pub fn (mut c Ctx) html(s string) {
+	c.body = Text{
+		value: s
 	}
+	c.content_type = content_type_html
 }
 
-// redirect returns a 302 response with a `Location` header and an empty body.
-pub fn redirect(url string) Response {
-	return Response{
-		status:  302
-		headers: single_header(.location, url)
-	}
+// no_content answers with a 204 and no body.
+pub fn (mut c Ctx) no_content() {
+	c.status = 204
+	c.body = Text{}
+	c.content_type = ''
 }
 
-// no_content returns a 204 response with an empty body and no headers.
-pub fn no_content() Response {
-	return Response{
-		status: 204
+// file sets a body the adapter sends from disk. The content type is guessed from
+// the extension; a `Content-Type` header set through `Ctx` overrides it.
+pub fn (mut c Ctx) file(path string) {
+	c.body = File{
+		path: path
 	}
+	c.content_type = ''
 }
 
-// file returns a response that the adapter sends from disk. The content type is
-// guessed from the extension; add a `Content-Type` header to override it.
-pub fn file(path string) Response {
-	return Response{
-		body: File{
-			path: path
-		}
-	}
-}
-
-// stream returns a response whose body the adapter produces after the head is
-// written. Each `write` reaches the client as it happens, so the producer decides
-// the pace of the response:
+// stream sets a body the adapter produces after the head is written. Each
+// `write` reaches the client as it happens, so the producer decides the pace:
 //
-//	vix.stream(fn (mut w vix.StreamWriter) ! {
+//	c.stream(fn (mut w vix.StreamWriter) ! {
 //		w.write('hello'.bytes())!
 //	})
 //
 // The content type is `application/octet-stream` unless a `Content-Type` header
 // is set.
-pub fn stream(produce StreamProducer) Response {
+pub fn (mut c Ctx) stream(produce StreamProducer) {
+	c.body = Stream{
+		produce: produce
+	}
+	c.content_type = ''
+}
+
+// snapshot returns the finished response as a value. It is what `App.serve`
+// returns to a test; a handler never calls it.
+pub fn (c &Ctx) snapshot() Response {
 	return Response{
-		body: Stream{
-			produce: produce
-		}
+		status:       c.status
+		body:         c.body
+		content_type: c.content_type
 	}
-}
-
-// sse returns a server-sent-events response: `text/event-stream` and
-// `Cache-Control: no-cache`. The producer writes whole events, each one a
-// `data:` line and a blank line:
-//
-//	vix.sse(fn (mut w vix.StreamWriter) ! {
-//		w.write('data: hello\n\n'.bytes())!
-//	})
-pub fn sse(produce StreamProducer) Response {
-	return stream(produce).header(.content_type, content_type_events).header(.cache_control, 'no-cache')
-}
-
-// header appends a response header by its known name and returns the modified
-// copy. It is `header_custom` with the canonical spelling filled in.
-pub fn (r Response) header(name HeaderName, value string) Response {
-	return r.header_custom(name.str(), value)
-}
-
-// header_custom appends a response header for a name that has no `HeaderName`
-// and returns the modified copy. Repeated keys are kept in order, which is what
-// `Set-Cookie` needs. The result is a slice of exact length: with spare
-// capacity it would share its backing array with the value it came from, and
-// two chains from the same base would overwrite each other's last header.
-pub fn (r Response) header_custom(key string, value string) Response {
-	mut headers := []HeaderKV{cap: r.headers.len + 1}
-	headers << r.headers
-	headers << HeaderKV{
-		key:   key
-		value: value
-	}
-	mut out := r
-	out.headers = headers
-	return out
-}
-
-// status sets the status code and returns the modified copy.
-pub fn (r Response) status(code int) Response {
-	mut out := r
-	out.status = code
-	return out
-}
-
-// cookie appends a `Set-Cookie` header and returns the modified copy. Neither
-// the name nor the value is escaped: the name must be an HTTP token and the
-// value must not contain `;`, `,` or a space, otherwise the browser truncates
-// what it cannot parse. `same_site: .none` requires `secure: true`, otherwise
-// the browser drops the cookie; a negative `max_age` deletes it.
-pub fn (r Response) cookie(name string, value string, opts CookieOpts) Response {
-	return r.header(.set_cookie, cookie_header(name, value, opts))
 }
 
 // CookieOpts configures one cookie. The defaults produce a session cookie for
@@ -262,23 +203,35 @@ fn cookie_header(name string, value string, opts CookieOpts) string {
 	return sb.str()
 }
 
-// json returns a 200 JSON response; it is the method form of the builder, for
-// handlers that read better as `ctx.json(v).status(201)`.
-pub fn (_ &Ctx) json[T](v T) Response {
-	return json[T](v)
+// redirect answers with a 302 and a `Location` header, and no body.
+pub fn (mut c Ctx) redirect(url string) ! {
+	c.status = 302
+	c.body = Text{}
+	c.content_type = ''
+	c.append_header(.location, url)!
 }
 
-// text returns a plain-text response; it is the method form of the builder.
-pub fn (_ &Ctx) text(s string) Response {
-	return text(s)
+// sse answers with a server-sent-events stream: `text/event-stream` and
+// `Cache-Control: no-cache`. The producer writes whole events, each one a
+// `data:` line and a blank line:
+//
+//	c.sse(fn (mut w vix.StreamWriter) ! {
+//		w.write('data: hello\n\n'.bytes())!
+//	})!
+pub fn (mut c Ctx) sse(produce StreamProducer) ! {
+	c.append_header(.content_type, content_type_events)!
+	c.append_header(.cache_control, 'no-cache')!
+	c.body = Stream{
+		produce: produce
+	}
+	c.content_type = ''
 }
 
-// html returns an HTML response; it is the method form of the builder.
-pub fn (_ &Ctx) html(s string) Response {
-	return html(s)
-}
-
-// redirect returns a 302 response; it is the method form of the builder.
-pub fn (_ &Ctx) redirect(url string) Response {
-	return redirect(url)
+// set_cookie appends a `Set-Cookie` header. Neither the name nor the value is
+// escaped: the name must be an HTTP token and the value must not contain `;`,
+// `,` or a space, otherwise the browser truncates what it cannot parse.
+// `same_site: .none` requires `secure: true`, otherwise the browser drops the
+// cookie; a negative `max_age` deletes it.
+pub fn (mut c Ctx) set_cookie(name string, value string, opts CookieOpts) ! {
+	c.append_header(.set_cookie, cookie_header(name, value, opts))!
 }

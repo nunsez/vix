@@ -6,15 +6,10 @@ fn response_text(r Response) string {
 	return if r.body is Text { r.body.value } else { '' }
 }
 
-// content_type returns the `Content-Type` of a response, or `''` when it has
-// none.
+// content_type returns the default content type of a response, or `''` when it
+// has none. A header the handler set through `Ctx` is not part of the value.
 fn content_type(r Response) string {
-	for h in r.headers {
-		if h.key == 'Content-Type' {
-			return h.value
-		}
-	}
-	return ''
+	return r.content_type
 }
 
 fn test_fail_fills_kind_from_status() {

@@ -30,9 +30,9 @@ fn (mut s State) hit() {
 fn dispatch_app(state &State) !&vix.App {
 	app := vix.new(state)
 	app.routes(fn (mut r vix.Router) ! {
-		r.get('/users/{id}', fn (mut c vix.Ctx) !vix.Response {
+		r.get('/users/{id}', fn (mut c vix.Ctx) ! {
 			c.app[State]().hit()
-			return vix.text(c.param('id'))
+			c.text(c.param('id'))
 		})!
 	})!
 	return app

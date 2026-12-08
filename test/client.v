@@ -77,7 +77,12 @@ pub fn (mut c Client) options(target string) &TestResponse {
 
 // header adds a request header to the next request. A repeated name is sent
 // twice, exactly as an adapter would receive it.
-pub fn (mut c Client) header(name string, value string) &Client {
+pub fn (mut c Client) header(name vix.HeaderName, value string) &Client {
+	return c.header_custom(name.str(), value)
+}
+
+// header_custom is `header` for a name `HeaderName` does not spell.
+pub fn (mut c Client) header_custom(name string, value string) &Client {
 	c.headers << vix.HeaderKV{
 		key:   name
 		value: value
@@ -103,7 +108,7 @@ pub fn (mut c Client) body(data []u8) &Client {
 // must be encodable by `json2`.
 pub fn (mut c Client) json[T](body T) &Client {
 	c.payload = json2.encode(body).bytes()
-	c.header('Content-Type', 'application/json')
+	c.header(.content_type, 'application/json')
 	return c
 }
 
@@ -122,7 +127,7 @@ pub fn (mut c Client) form(fields map[string]string) &Client {
 		write_component(mut sb, value)
 	}
 	c.payload = sb.str().bytes()
-	c.header('Content-Type', 'application/x-www-form-urlencoded')
+	c.header(.content_type, 'application/x-www-form-urlencoded')
 	return c
 }
 
@@ -138,12 +143,15 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 		body:         c.payload.clone()
 		header_count: c.header_count()
 	}
-	response := c.app.serve_into(mut c.ctx, raw)
+	c.app.serve_into(mut c.ctx, raw)
+	response := c.ctx.snapshot()
+	headers := c.ctx.resp_headers.clone()
 	c.headers.clear()
 	c.cookies.clear()
 	c.payload = []u8{}
 	return &TestResponse{
 		response: response
+		headers:  headers
 	}
 }
 

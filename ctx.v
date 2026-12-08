@@ -29,21 +29,34 @@ pub mut:
 	headers []HeaderKV
 	state   []StateKV
 	app_raw voidptr
+	// resp_headers is the raw response header block, "Name: value\r\n" lines. The
+	// adapter owns the buffer and reuses it across requests; the core only appends
+	// to it. It is serialized after the chain returns, so a plug may add a header
+	// before or after `next`.
+	resp_headers []u8
+	// The response itself: a handler fills these in through the `Ctx` methods
+	// (`status`, `text`, `json`, ...) and the adapter writes them after the chain
+	// returns. Keeping the body here, not in a return value, is what makes the
+	// response one object and removes a copy per plug.
+	status       int = 200
+	content_type string
+	body         Body
 mut:
 	raw        &RawRequest = unsafe { nil }
 	worker_raw voidptr // leased per request, see worker.v
 	method     Method
 	// The flags follow the method so they fill its padding: the struct is pinned at
-	// 256 bytes by ctx_test, and in the old order — flags after the cached strings —
-	// it is 264.
-	path_ready    bool
-	body_ready    bool
-	headers_ready bool
-	expired       bool
-	route         string
-	cached_path   string
-	cached_body   string
-	deadline      u64 // monotonic nanoseconds, 0 when no deadline was set
+	// 320 bytes by ctx_test, which leaves room for the response header block and
+	// keeps the old order — flags after the cached strings — from costing 8 more.
+	path_ready       bool
+	body_ready       bool
+	headers_ready    bool
+	expired          bool
+	content_type_set bool
+	route            string
+	cached_path      string
+	cached_body      string
+	deadline         u64 // monotonic nanoseconds, 0 when no deadline was set
 }
 
 // reset prepares a reused Ctx for the next request: it drops the path
@@ -56,6 +69,11 @@ pub fn (mut c Ctx) reset() {
 	c.params.clear()
 	c.state.clear()
 	c.headers.clear()
+	c.resp_headers.clear()
+	c.status = 200
+	c.content_type = ''
+	c.body = Text{}
+	c.content_type_set = false
 	c.method = .get
 	c.route = ''
 	c.worker_raw = unsafe { nil }
@@ -195,7 +213,8 @@ pub fn (c &Ctx) param_i64(name string) !i64 {
 
 // header returns the value of a request header by its known name. It is
 // `header_custom` with the canonical spelling filled in, so a typo is a compile
-// error instead of an empty string.
+// error instead of an empty string. It reads the request: a response header is
+// written with `append_header`, `set_header` or `delete_header`.
 pub fn (mut c Ctx) header(name HeaderName) string {
 	return c.header_custom(name.str())
 }

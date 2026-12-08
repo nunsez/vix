@@ -23,18 +23,18 @@ fn (mut l Log) add(entry string) {
 	l.entries << entry
 }
 
-fn ok_handler(mut _ Ctx) !Response {
-	return text('ok')
+fn ok_handler(mut c Ctx) ! {
+	c.text('ok')
 }
 
 fn counting_handler(counter &Counter) Handler {
-	return fn [counter] (mut _ Ctx) !Response {
+	return fn [counter] (mut c Ctx) ! {
 		counter.inc()
-		return text('ok')
+		c.text('ok')
 	}
 }
 
-fn failing_handler(mut _ Ctx) !Response {
+fn failing_handler(mut _ Ctx) ! {
 	return fail(status: 500, code: 'boom', message: 'handler failed')
 }
 
@@ -50,14 +50,13 @@ fn counting_plug(counter &Counter) Plug {
 // tracing_plug records entry and exit around the inner handler.
 fn tracing_plug(log &Log, name string) Plug {
 	return fn [log, name] (next Handler) Handler {
-		return fn [log, name, next] (mut c Ctx) !Response {
+		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
-			resp := next(mut c) or {
+			next(mut c) or {
 				log.add('${name}-err')
 				return err
 			}
 			log.add('${name}-out')
-			return resp
 		}
 	}
 }
@@ -65,11 +64,9 @@ fn tracing_plug(log &Log, name string) Plug {
 // rejecting_plug stops the chain without calling next.
 fn rejecting_plug(log &Log) Plug {
 	return fn [log] (_ Handler) Handler {
-		return fn [log] (mut _ Ctx) !Response {
+		return fn [log] (mut c Ctx) ! {
 			log.add('rejected')
-			return Response{
-				status: 401
-			}
+			c.status(401)
 		}
 	}
 }
@@ -77,12 +74,11 @@ fn rejecting_plug(log &Log) Plug {
 // rewriting_plug observes the inner error and replaces it.
 fn rewriting_plug(log &Log) Plug {
 	return fn [log] (next Handler) Handler {
-		return fn [log, next] (mut c Ctx) !Response {
-			resp := next(mut c) or {
+		return fn [log, next] (mut c Ctx) ! {
+			next(mut c) or {
 				log.add('rewritten ${err.msg()}')
 				return fail(status: 503, code: 'unavailable', message: 'try later')
 			}
-			return resp
 		}
 	}
 }
@@ -108,40 +104,36 @@ fn auth_hook(log &Log) fn (mut c Ctx) ! {
 // failure.
 fn observing_plug(log &Log) Plug {
 	return fn [log] (next Handler) Handler {
-		return fn [log, next] (mut c Ctx) !Response {
-			resp := next(mut c) or {
+		return fn [log, next] (mut c Ctx) ! {
+			next(mut c) or {
 				if err is HttpError {
 					log.add('observed ${err.status}')
 				}
 				return err
 			}
-			return resp
 		}
 	}
 }
 
 // stream_status_plug rewrites the status of a stream response. The rewrite has
-// to happen before the adapter writes the headers, which is while the plug still
-// holds the response value.
+// to happen before the adapter writes the headers, which is after the chain
+// returns and before the producer starts.
 fn stream_status_plug(log &Log, code int) Plug {
 	return fn [log, code] (next Handler) Handler {
-		return fn [log, code, next] (mut c Ctx) !Response {
-			resp := next(mut c)!
-			if resp.body is Stream {
+		return fn [log, code, next] (mut c Ctx) ! {
+			next(mut c)!
+			if c.body is Stream {
 				log.add('before-start')
-				return resp.status(code)
+				c.status(code)
 			}
-			return resp
 		}
 	}
 }
 
 // stream_handler returns a response whose body the adapter produces after the
 // headers are written.
-fn stream_handler(mut _ Ctx) !Response {
-	return Response{
-		body: Stream{}
-	}
+fn stream_handler(mut c Ctx) ! {
+	c.stream(StreamProducer(unsafe { nil }))
 }
 
 fn test_compose_builds_each_layer_once() {
@@ -175,11 +167,12 @@ fn test_plug_short_circuits() {
 	mut calls := &Counter{}
 	chain := [rejecting_plug(log), tracing_plug(log, 'after')]
 	h := compose(chain, counting_handler(calls))
-	resp := h(mut Ctx{}) or {
+	mut c := Ctx{}
+	h(mut c) or {
 		assert false, 'the rejecting plug returns a response, not an error'
 		return
 	}
-	assert resp.status == 401
+	assert c.status == 401
 	assert calls.n == 0, 'the handler must not run after a short circuit'
 	assert log.entries == ['rejected'], log.entries.str()
 }
@@ -273,8 +266,9 @@ fn test_an_around_plug_observes_the_500_from_the_handler() {
 fn test_a_plug_rewrites_the_status_of_a_stream_before_it_starts() {
 	mut log := &Log{}
 	h := compose([stream_status_plug(log, 206)], stream_handler)
-	resp := h(mut Ctx{})!
-	assert resp.status == 206, 'expected 206, got ${resp.status}'
-	assert resp.body is Stream, 'the rewrite must keep the stream body'
+	mut c := Ctx{}
+	h(mut c)!
+	assert c.status == 206, 'expected 206, got ${c.status}'
+	assert c.body is Stream, 'the rewrite must keep the stream body'
 	assert log.entries == ['before-start'], log.entries.str()
 }

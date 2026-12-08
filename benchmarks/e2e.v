@@ -61,38 +61,33 @@ struct Measurement {
 	checksum int
 }
 
-fn hello(mut _ vix.Ctx) !vix.Response {
-	return vix.text('Hello, World!')
+fn hello(mut c vix.Ctx) ! {
+	c.text('Hello, World!')
 }
 
-fn json_route(mut _ vix.Ctx) !vix.Response {
-	return vix.json(Payload{
+fn json_route(mut c vix.Ctx) ! {
+	c.json(Payload{
 		id:   42
 		name: 'vix'
 	})
 }
 
-fn show_user(mut c vix.Ctx) !vix.Response {
-	return vix.text(c.param('id'))
+fn show_user(mut c vix.Ctx) ! {
+	c.text(c.param('id'))
 }
 
-fn plugs_handler(mut _ vix.Ctx) !vix.Response {
-	return vix.text('plugs')
+fn plugs_handler(mut c vix.Ctx) ! {
+	c.text('plugs')
 }
 
 // stamp is one middleware layer of the `/plugs` route: it adds a response header
-// and calls the next handler. The header value is built once, when the plug is
-// created, so the chain does not allocate per request.
+// through the context and calls the next handler. The header name is captured
+// once, when the plug is created.
 fn stamp(name string) vix.Plug {
-	header := vix.HeaderKV{
-		key:   name
-		value: '1'
-	}
-	return fn [header] (next vix.Handler) vix.Handler {
-		return fn [header, next] (mut c vix.Ctx) !vix.Response {
-			mut resp := next(mut c)!
-			resp.headers << header
-			return resp
+	return fn [name] (next vix.Handler) vix.Handler {
+		return fn [name, next] (mut c vix.Ctx) ! {
+			c.append_header_custom(name, '1')!
+			next(mut c)!!
 		}
 	}
 }

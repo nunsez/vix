@@ -24,18 +24,18 @@ struct PreState {}
 fn build_prealloc() !&vix.App {
 	app := vix.new(&PreState{})
 	app.routes(fn (mut r vix.Router) ! {
-		r.get('/ok', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text('ok')
+		r.get('/ok', fn (mut c vix.Ctx) ! {
+			c.text('ok')
 		})!
-		r.post('/body', fn (mut c vix.Ctx) !vix.Response {
-			return vix.text(c.body_str())
+		r.post('/body', fn (mut c vix.Ctx) ! {
+			c.text(c.body_str())
 		})!
-		r.get('/events', fn (mut c vix.Ctx) !vix.Response {
-			return vix.sse(fn (mut w vix.StreamWriter) ! {
+		r.get('/events', fn (mut c vix.Ctx) ! {
+			c.sse(fn (mut w vix.StreamWriter) ! {
 				for i in 1 .. 4 {
 					w.write('data: event-${i}\n\n'.bytes())!
 				}
-			})
+			})!
 		})!
 	})!
 	return app

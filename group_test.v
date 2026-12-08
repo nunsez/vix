@@ -17,8 +17,8 @@ fn (mut l GroupLog) add(entry string) {
 	l.entries << entry
 }
 
-fn group_ok_handler(mut _ Ctx) !Response {
-	return text('ok')
+fn group_ok_handler(mut c Ctx) ! {
+	c.text('ok')
 }
 
 // group_tracing_plug records entry and exit around the inner handler. The log
@@ -26,11 +26,10 @@ fn group_ok_handler(mut _ Ctx) !Response {
 // stack local that is gone by the time the handler runs.
 fn group_tracing_plug(log &GroupLog, name string) Plug {
 	return fn [log, name] (next Handler) Handler {
-		return fn [log, name, next] (mut c Ctx) !Response {
+		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
-			resp := next(mut c)!
+			next(mut c)!
 			log.add('${name}-out')
-			return resp
 		}
 	}
 }

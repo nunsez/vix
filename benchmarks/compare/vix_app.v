@@ -15,26 +15,21 @@ import vix.adapter.fast
 @[heap]
 struct State {}
 
-fn hello(mut _ vix.Ctx) !vix.Response {
-	return vix.text('Hello, World!')
+fn hello(mut c vix.Ctx) ! {
+	c.text('Hello, World!')
 }
 
-fn plugs_handler(mut _ vix.Ctx) !vix.Response {
-	return vix.text('plugs')
+fn plugs_handler(mut c vix.Ctx) ! {
+	c.text('plugs')
 }
 
-// stamp is one middleware layer: it adds a header to the response and returns it.
-// The header is built once, when the plug is created.
+// stamp is one middleware layer: it adds a header through the context and passes
+// the request on.
 fn stamp(name string) vix.Plug {
-	header := vix.HeaderKV{
-		key:   name
-		value: '1'
-	}
-	return fn [header] (next vix.Handler) vix.Handler {
-		return fn [header, next] (mut c vix.Ctx) !vix.Response {
-			mut resp := next(mut c)!
-			resp.headers << header
-			return resp
+	return fn [name] (next vix.Handler) vix.Handler {
+		return fn [name, next] (mut c vix.Ctx) ! {
+			c.append_header_custom(name, '1')!
+			next(mut c)!!
 		}
 	}
 }

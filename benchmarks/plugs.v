@@ -12,18 +12,18 @@ const iters = 1_000_000
 
 // handler is the end of every chain. It returns a zero response, so a row
 // measures the chain and nothing else.
-fn handler(mut _ vix.Ctx) !vix.Response {
+fn handler(mut c vix.Ctx) ! {
 	return vix.Response{}
 }
 
 // gate is one plug layer with a captured value, like real middleware.
 fn gate(enabled bool) vix.Plug {
 	return fn [enabled] (next vix.Handler) vix.Handler {
-		return fn [enabled, next] (mut c vix.Ctx) !vix.Response {
+		return fn [enabled, next] (mut c vix.Ctx) ! {
 			if enabled {
-				return next(mut c)
+				next(mut c)!
 			}
-			return vix.text('blocked')
+			c.text('blocked')
 		}
 	}
 }

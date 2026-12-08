@@ -77,7 +77,7 @@ fn test_worker_state_leases_a_slot_per_request() {
 		return voidptr(&WorkerBuf{})
 	})
 	app.routes(fn [probe] (mut r Router) ! {
-		r.get('/slot', fn [probe] (mut c Ctx) !Response {
+		r.get('/slot', fn [probe] (mut c Ctx) ! {
 			probe.record(voidptr(c.worker_state[WorkerBuf]()))
 			// Neither request may return before both hold a slot, so a shared slot
 			// cannot hide behind a scheduling accident.
@@ -85,7 +85,7 @@ fn test_worker_state_leases_a_slot_per_request() {
 			if !worker_wait(&probe.arrived, 2) {
 				return fail(status: 500, message: 'the second request never arrived')
 			}
-			return text('ok')
+			c.text('ok')
 		})!
 	})!
 	done := chan Response{}
@@ -109,10 +109,10 @@ fn test_worker_state_is_returned_to_the_pool() {
 		return voidptr(&WorkerBuf{})
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/slot', fn (mut c Ctx) !Response {
+		r.get('/slot', fn (mut c Ctx) ! {
 			mut buf := c.worker_state[WorkerBuf]()
 			buf.touched = 1
-			return text('ok')
+			c.text('ok')
 		})!
 	})!
 	for i in 0 .. 3 {
@@ -139,14 +139,14 @@ fn test_worker_state_expires_with_the_request() {
 		return voidptr(&WorkerBuf{})
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/slot', fn (mut c Ctx) !Response {
+		r.get('/slot', fn (mut c Ctx) ! {
 			_ := c.worker_state[WorkerBuf]()
-			return text('ok')
+			c.text('ok')
 		})!
 	})!
 	mut c := Ctx{}
-	resp := app.serve_into(mut c, worker_request())
-	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	app.serve_into(mut c, worker_request())
+	assert c.status == 200, 'expected 200, got ${c.status}'
 	mut panicked := false
 	worker_panics(&panicked, fn [mut c] () {
 		_ := c.worker_state[WorkerBuf]()
@@ -160,9 +160,9 @@ fn test_worker_state_factory_panic_is_a_500() {
 		panic('factory exploded')
 	})
 	app.routes(fn (mut r Router) ! {
-		r.get('/slot', fn (mut c Ctx) !Response {
+		r.get('/slot', fn (mut c Ctx) ! {
 			_ := c.worker_state[WorkerBuf]()
-			return text('ok')
+			c.text('ok')
 		})!
 	})!
 	resp := app.serve(worker_request())
