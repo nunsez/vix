@@ -238,6 +238,124 @@ fn test_write_response_answers_501_for_a_file() {
 	assert text.contains('not implemented'), 'expected an explanation, got ${text}'
 }
 
+// test_write_response_drops_the_transport_headers proves the adapter owns framing
+// and connection lifetime: a handler value for `Content-Length`,
+// `Transfer-Encoding` or `Connection` never reaches the wire, so a response cannot
+// carry two framings (a smuggling pair) or promise a lifetime the transport does
+// not keep. The names are matched case-insensitively, like any header lookup.
+fn test_write_response_drops_the_transport_headers() {
+	mut out := []u8{}
+	response := vix.text('hi').header_custom('Transfer-Encoding', 'chunked').header_custom('Connection', 'close').header_custom('content-length', '99')
+	write_response(mut out, response, 'GET'.bytes())
+	text := out.bytestr()
+	assert !text.contains('Transfer-Encoding'), 'expected no Transfer-Encoding, got ${text}'
+	assert !text.contains('Connection'), 'expected no Connection, got ${text}'
+	assert text.count('Content-Length') == 1, 'expected one Content-Length, got ${text}'
+	assert text.ends_with('Content-Length: 2\r\n\r\nhi'), 'expected the real length, got ${text}'
+}
+
+// test_write_response_writes_a_zero_length_for_an_empty_body pins the case a
+// response without an explicit body hits: the client must see `Content-Length: 0`,
+// not a missing length that makes the body run to the end of the connection.
+fn test_write_response_writes_a_zero_length_for_an_empty_body() {
+	mut out := []u8{}
+	write_response(mut out, vix.Response{}, 'GET'.bytes())
+	assert out.bytestr().ends_with('Content-Length: 0\r\n\r\n'), 'expected a zero length, got ${out.bytestr()}'
+}
+
+// test_write_response_keeps_repeated_headers_in_order is the Set-Cookie contract:
+// the header slice keeps duplicates in order, and the serializer must not collapse
+// or reorder them.
+fn test_write_response_keeps_repeated_headers_in_order() {
+	mut out := []u8{}
+	response := vix.Response{}.header_custom('Set-Cookie', 'a=1').header_custom('Set-Cookie', 'b=2')
+	write_response(mut out, response, 'GET'.bytes())
+	text := out.bytestr()
+	assert text.contains('Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n'), 'expected both cookies in order, got ${text}'
+}
+
+// test_write_response_matches_the_wire_bytes pins the exact bytes: the status line,
+// the header order of the response, one Content-Length and the empty line before
+// the body. A byte comparison catches a missing CRLF and a reordered header that a
+// substring assertion would miss.
+fn test_write_response_matches_the_wire_bytes() {
+	mut out := []u8{}
+	response := vix.Response{
+		status:  201
+		body:    vix.Text{
+			value: 'hi'
+		}
+		headers: [
+			vix.HeaderKV{
+				key:   'Content-Type'
+				value: 'text/plain; charset=utf-8'
+			},
+			vix.HeaderKV{
+				key:   'X-Trace'
+				value: 'abc'
+			},
+		]
+	}
+	write_response(mut out, response, 'GET'.bytes())
+	expected := 'HTTP/1.1 201 Created\r\n' +
+		'Content-Type: text/plain; charset=utf-8\r\n' +
+		'X-Trace: abc\r\n' +
+		'Content-Length: 2\r\n' +
+		'\r\n' +
+		'hi'
+	assert out.bytestr() == expected, 'expected:\n${expected}\ngot:\n${out.bytestr()}'
+}
+
+// test_write_response_appends_to_the_connection_buffer proves the writer appends at
+// the current length: the Linux backend reuses one write buffer for every response
+// of a pipelined connection, so overwriting it would drop the earlier response.
+fn test_write_response_appends_to_the_connection_buffer() {
+	mut out := []u8{}
+	out << 'earlier'.bytes()
+	write_response(mut out, vix.text('ok'), 'GET'.bytes())
+	text := out.bytestr()
+	assert text.starts_with('earlierHTTP/1.1 200 OK\r\n'), 'expected the earlier bytes to survive, got ${text}'
+	assert text.ends_with('\r\n\r\nok'), 'expected the body last, got ${text}'
+}
+
+fn test_write_response_answers_an_unknown_status_with_a_generic_phrase() {
+	mut out := []u8{}
+	write_response(mut out, vix.text('x').status(599), 'GET'.bytes())
+	assert out.bytestr().starts_with('HTTP/1.1 599 Unknown\r\n'), 'expected a generic phrase, got ${out.bytestr()}'
+}
+
+// test_put_decimal covers the hand-rolled integer formatting: the zero case, the
+// carry across a digit, a negative number and the 32-bit limits whose magnitude
+// does not fit in a signed int.
+@[assert_continues]
+fn test_put_decimal() {
+	cases := [
+		DecimalCase{0, '0'},
+		DecimalCase{7, '7'},
+		DecimalCase{10, '10'},
+		DecimalCase{99, '99'},
+		DecimalCase{100, '100'},
+		DecimalCase{12345, '12345'},
+		DecimalCase{-1, '-1'},
+		DecimalCase{-100, '-100'},
+		DecimalCase{-2147483648, '-2147483648'},
+		DecimalCase{2147483647, '2147483647'},
+	]
+	for c in cases {
+		mut buf := []u8{len: 32}
+		end := unsafe { put_decimal(buf, 0, c.input) }
+		assert end == c.expected.len, '${c.input}: expected ${c.expected.len} bytes, got ${end}'
+		got := buf[..end].bytestr()
+		assert got == c.expected, '${c.input}: expected "${c.expected}", got "${got}"'
+		assert decimal_len(c.input) == c.expected.len, '${c.input}: expected decimal_len ${c.expected.len}, got ${decimal_len(c.input)}'
+	}
+}
+
+struct DecimalCase {
+	input    int
+	expected string
+}
+
 fn test_parse_addr() {
 	cases := [
 		AddrCase{':8080', '', 8080, ''},

@@ -901,7 +901,7 @@ performance claims.
   copies when the handler reads none. — met: the handler sees `c.headers.len == 0`, and
   a sibling route proves the same headers arrive (`X-Probe-19` round-trips).
 
-- [ ] **5.2 Own serializer**
+- [x] **5.2 Own serializer**
   Write status line, headers, `Content-Length` and body into the adapter's output buffer.
   Target < 100 ns; the stdlib `write_to` is 220 ns for a one-header response (E41) and
   `net.http.Response` is 4896 B with a 52.6 ns return cost (E40).
@@ -909,6 +909,9 @@ performance claims.
   **Done when:** a benchmark shows the serializer under 100 ns and a byte-level test compares
   the output to a hand-written expected response (CRLF, header order, no duplicate
   `Content-Length`).
+
+  Delivered as a single-pass writer in `adapter/fast/write.v` (E112) and
+  `write_bench_test.v`, gated by `VIX_BENCH` like the other adapter benchmarks.
 
 - [ ] **5.3 `File`, `Stream`, SSE**
   - `Body.File` → sendfile (`file_path` in fasthttp, E23).
@@ -1217,3 +1220,4 @@ gap; a phase with no decision is scope creep.
 | D80 the hooks take a mutable context | 4.9 |
 | D81 the fasthttp adapter maps without copying | 5.1 |
 | D82 one body limit per application | 4.7, 5.1 |
+| D83 the adapter owns the HTTP/1.1 serializer | 5.2 |
