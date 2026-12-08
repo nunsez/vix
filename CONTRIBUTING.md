@@ -138,8 +138,9 @@ in the root module.
 - `Ctx` is per request and never shared. It may be reused across requests only through
   `Ctx.reset()`, which must clear every request-scoped field. Correctness must not depend on
   whether reuse is on.
-- Per-worker storage exists only through the slot `App.worker_state` leases and
-  `ctx.worker_state[T]()` reads, and must be documented as the single lock-free place.
+- Per-worker scratch exists only through the key `App.worker_state` registers and
+  `ctx.worker_state[T](key)` reads. A slot is lock-free once leased; the pool lock is only on
+  the lease itself.
 
 ## Performance rules
 

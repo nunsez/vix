@@ -945,6 +945,9 @@ performance claims.
   registers `HEAD` explicitly (`r.head`) and G5's auto-routing half is still open.
 
 - [x] **5.4 Worker state**
+  *(the API is revised by D100: one key per plug, an automatic `reset()` on the first access
+  of each request, and `ctx.worker_state[T](key)` replaces the single-factory form. New public
+  symbols: `WorkerKey` and `Resettable`)*
   `App.worker_state(fn () voidptr)` records a factory, and a handler reads the slot through
   `ctx.worker_state[T]()` — per-worker storage with no locks, documented as the only lock-free
   place (D30, D86). This is what makes per-worker buffers and caches possible. The slot is
@@ -1190,6 +1193,7 @@ and covered by a test. Remove what
 | session, CSRF, auth helpers | deferred |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | per-worker state as a public feature | D30 |
+| `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
 | per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
 | green threads (M:N): arena and `worker_state` become per-task, `worker_state` a leased slot | D65, R9 |
 

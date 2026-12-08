@@ -37,8 +37,8 @@ mut:
 	// `c.app[T]()`, which reads the user pointer out of the `App`. Storing the
 	// `App` instead of the user struct costs the same 8 bytes and gives the
 	// request a way back to the router and the base URL.
-	app_ptr    &App = unsafe { nil }
-	worker_ptr voidptr // leased per request, see worker.v
+	app_ptr    &App        = unsafe { nil }
+	worker_ptr &WorkerSlot = unsafe { nil } // the leased slot, see worker.v
 	method     Method
 	// The flags follow the method so they fill its padding: `Request` is pinned at
 	// 256 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves

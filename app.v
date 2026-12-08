@@ -183,23 +183,26 @@ pub fn (mut a App) on_status(f fn (mut c Ctx)) &App {
 	return a
 }
 
-// worker_state sets the factory that creates the per-worker scratch a handler
-// reads through `ctx.worker_state[T]()`, and returns the app. One slot is leased
-// for the duration of a request and returned when it ends, so two concurrent
-// requests never share one and a handler needs no lock around it. The pool grows
-// to the peak number of concurrent requests and stops there; an application that
-// never calls this pays nothing for the feature.
+// worker_state registers a per-plug scratch factory and returns the key the plug
+// captures to read its slot through `ctx.worker_state[T](key)`. The factory
+// returns a `Resettable`, so the concrete type must have a
+// `fn (mut t T) reset()`: the first access in each request calls it before the
+// handler sees the value, so a plug cannot forget to clear its scratch. The
+// factory runs once per slot, when that slot is first created, so `reset()` is
+// where a plug keeps what should survive (a buffer's capacity, for example).
 //
-// The factory runs on the request path, under the pool lock, only when every idle
-// slot is taken, so it allocates and does nothing else. Configure it before `run`:
+// One slot is leased per request and returned when it ends, so two concurrent
+// requests never share one and a handler needs no lock around it. Register every
+// key before `run`; an application that never calls this pays a nil check.
 //
-//	app.worker_state(fn () voidptr { return voidptr(&Buf{}) })
+//	key := app.worker_state(fn () Resettable { return &Buf{} })
+//	// in a handler
+//	buf := c.worker_state[Buf](key)
 //
 // The slot is request-scoped, not process-scoped: an application that needs a
 // cache shared by every request keeps it in the struct passed to `vix.new`.
-pub fn (mut a App) worker_state(factory fn () voidptr) &App {
-	a.workers.set(factory)
-	return a
+pub fn (mut a App) worker_state(factory fn () Resettable) WorkerKey {
+	return a.workers.register(factory)
 }
 
 // run serves the application with `server` and returns when the adapter stops.
@@ -386,8 +389,8 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 			a.dispatch_guarded(mut c, raw)
 			// The slot is returned in a straight line, next to the concurrency slot and
 			// for the same reason: the panic guard above never lets an unwind past it. A
-			// factory that panicked left `worker_ptr` nil, so the release is a no-op and
-			// the concurrency slot is still returned.
+			// lease that panicked before assigning leaves `worker_ptr` nil, so the release
+			// is a no-op and the concurrency slot is still returned.
 			mut workers := &a.workers
 			workers.release(c.req.worker_ptr)
 			c.req.worker_ptr = unsafe { nil }
@@ -409,9 +412,10 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 // sees a normal response, and the concurrency slot is still released by the
 // caller.
 //
-// The lease is inside the frame because the factory is user code: a factory that
-// panics must not escape to the adapter, which does not recover, and must not cost
-// the request its concurrency slot.
+// The lease is inside the frame because it allocates the slot, and the slot's
+// factory and reset run inside the chain: a panic in either must not escape to the
+// adapter, which does not recover, and must not cost the request its concurrency
+// slot.
 fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest) {
 	defer {
 		if msg := recover() {
