@@ -469,6 +469,21 @@ fn (a &App) release() {
 	stdatomic.sub_u64(&a.inflight, 1)
 }
 
+// allow_value builds the `Allow` value of a 405 and of an automatic OPTIONS: the
+// methods the path accepts in enum order, plus OPTIONS itself, which the
+// dispatcher answers whether or not a handler was registered for it. A path that
+// already has an OPTIONS route lists it once.
+fn allow_value(allowed []string) string {
+	if allowed.len == 0 {
+		return 'OPTIONS'
+	}
+	joined := allowed.join(', ')
+	if allowed.last() == 'OPTIONS' {
+		return joined
+	}
+	return joined + ', OPTIONS'
+}
+
 // dispatch_into is the match-and-render half of `serve_into`. The request limits
 // are already applied by the caller, so this function only resolves the method,
 // matches the path and runs the chain of the route that matched.
@@ -493,12 +508,19 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 			return entry.handler(mut c) or { a.fail_response(mut c, err) }
 		}
 		.method_not_allowed {
-			allowed := result.allowed.join(', ')
+			allow := allow_value(result.allowed)
+			// OPTIONS is answered for every path the router knows, so a client never
+			// has to register a handler that only repeats `Allow`.
+			if method == .options {
+				return Response{
+					status: 204
+				}.header(.allow, allow)
+			}
 			return a.fail_response(mut c, fail(
 				status:  405
 				code:    'method_not_allowed'
 				message: 'route does not accept ${method.str()}'
-			)).header(.allow, allowed)
+			)).header(.allow, allow)
 		}
 		.not_found {
 			return a.fail_response(mut c, fail(

@@ -103,7 +103,64 @@ fn test_a_wrong_method_is_a_405_with_allow() {
 	app := app_fixture(&TestDB{})!
 	resp := app.serve(raw_request('POST', '/users'))
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
-	assert response_header(resp, 'Allow') == 'GET', response_header(resp, 'Allow')
+	assert response_header(resp, 'Allow') == 'GET, OPTIONS', response_header(resp, 'Allow')
+}
+
+// test_options_is_answered_with_allow proves the dispatcher answers OPTIONS for a
+// path the router knows without a registered handler, so a client can discover
+// the methods of a resource.
+fn test_options_is_answered_with_allow() {
+	app := app_fixture(&TestDB{})!
+	resp := app.serve(raw_request('OPTIONS', '/users'))
+	assert resp.status == 204, 'expected 204, got ${resp.status}'
+	assert response_header(resp, 'Allow') == 'GET, OPTIONS', response_header(resp, 'Allow')
+}
+
+fn test_a_registered_options_route_wins() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/users', fn (mut c Ctx) !Response {
+			return text('get')
+		})!
+		r.options('/users', fn (mut c Ctx) !Response {
+			return text('explicit')
+		})!
+	})!
+	resp := app.serve(raw_request('OPTIONS', '/users'))
+	assert resp.status == 200, 'expected the handler to answer, got ${resp.status}'
+	assert app_body_text(resp) == 'explicit', app_body_text(resp)
+	// The 405 of the same path lists the registered OPTIONS once.
+	wrong := app.serve(raw_request('POST', '/users'))
+	assert response_header(wrong, 'Allow') == 'GET, OPTIONS', response_header(wrong, 'Allow')
+}
+
+// test_allow_lists_every_method_of_the_path pins the order of a multi-method
+// `Allow`: enum order, with OPTIONS last and never twice.
+fn test_allow_lists_every_method_of_the_path() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/users', fn (mut c Ctx) !Response {
+			return text('get')
+		})!
+		r.post('/users', fn (mut c Ctx) !Response {
+			return text('post')
+		})!
+	})!
+	wrong := app.serve(raw_request('DELETE', '/users'))
+	assert response_header(wrong, 'Allow') == 'GET, POST, OPTIONS', response_header(wrong, 'Allow')
+	options := app.serve(raw_request('OPTIONS', '/users'))
+	assert options.status == 204, 'expected 204, got ${options.status}'
+	assert response_header(options, 'Allow') == 'GET, POST, OPTIONS', response_header(options, 'Allow')
+}
+
+fn test_options_on_an_unknown_path_is_a_404() {
+	app := app_fixture(&TestDB{})!
+	resp := app.serve(raw_request('OPTIONS', '/nope'))
+	assert resp.status == 404, 'expected 404, got ${resp.status}'
 }
 
 fn test_an_unsupported_method_is_rejected_without_a_handler() {

@@ -124,7 +124,7 @@ fn test_a_miss_and_a_wrong_method_are_rendered() {
 	mut c := new(fixture()!)
 	assert c.get('/nope').status() == 404
 	assert c.post('/hello').status() == 405
-	assert c.post('/hello').header('Allow') == 'GET'
+	assert c.post('/hello').header('Allow') == 'GET, OPTIONS'
 }
 
 fn test_the_client_resets_between_requests() {
