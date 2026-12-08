@@ -127,6 +127,25 @@ fn bench_state() !i64 {
 	return report('set() + get[StateUser]()', sw.elapsed().nanoseconds() / iters)
 }
 
+// bench_headers measures the two response header forms: the enum one compares
+// the value against the transport headers and `Content-Type`, the custom one
+// folds the name case-insensitively for each of them.
+fn bench_headers() i64 {
+	mut c := &vix.Ctx{}
+	sw := time.new_stopwatch()
+	for _ in 0 .. iters {
+		c.append_header(.etag, 'W/"abc"') or {}
+		c.resp_headers.clear()
+	}
+	report('append_header(.etag)', sw.elapsed().nanoseconds() / iters)
+	sw2 := time.new_stopwatch()
+	for _ in 0 .. iters {
+		c.append_header_custom('X-Plug-1', '1') or {}
+		c.resp_headers.clear()
+	}
+	return report('append_header_custom()', sw2.elapsed().nanoseconds() / iters)
+}
+
 fn main() {
 	println('sizeof(Ctx) = ${sizeof(vix.Ctx)} B, sizeof(Response) = ${sizeof(vix.Response)} B')
 	bench_alloc()
@@ -134,4 +153,5 @@ fn main() {
 	bench_reset_filled()
 	bench_param()
 	bench_state()!
+	bench_headers()
 }

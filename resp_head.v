@@ -12,8 +12,12 @@ import strings
 // is what `Set-Cookie` needs; use `set_header` to replace instead. A header the
 // transport owns (`Content-Length`, `Transfer-Encoding`, `Connection`) is
 // ignored, since the adapter writes its own framing.
+//
+// Prefer this over `append_header_custom`: the enum form checks the transport
+// headers and `Content-Type` by comparing the value, while the string form folds
+// the name case-insensitively four times.
 pub fn (mut c Ctx) append_header(name HeaderName, value string) ! {
-	c.append_header_raw(name.str(), value, false)!
+	c.write_named_header(name, value, false)!
 }
 
 // append_header_custom is `append_header` for a name `HeaderName` does not
@@ -26,9 +30,9 @@ pub fn (mut c Ctx) append_header_custom(name string, value string) ! {
 // set_header replaces every value of `name` with `value`, or appends the header
 // when it is absent. It scans the block once, so it costs more than
 // `append_header` and is meant for the default-then-override case, not for the
-// hot path.
+// hot path. Like `append_header`, the enum form is the cheaper one.
 pub fn (mut c Ctx) set_header(name HeaderName, value string) ! {
-	c.append_header_raw(name.str(), value, true)!
+	c.write_named_header(name, value, true)!
 }
 
 // set_header_custom is `set_header` for a name `HeaderName` does not spell.
@@ -124,9 +128,26 @@ pub fn (c &Ctx) resp_content_type_is_set() bool {
 	return c.content_type_set
 }
 
-// append_header_raw validates and writes one header by its raw name, replacing
-// the existing values when `replace` is set. It is the one implementation behind
-// the enum and the string forms of the public API.
+// write_named_header validates and writes one header whose name the enum spells.
+// The transport filter and the `Content-Type` flag are value comparisons here,
+// where the string form needs a case-insensitive fold for each of them.
+fn (mut c Ctx) write_named_header(name HeaderName, value string, replace bool) ! {
+	raw := name.str()
+	if !valid_response_header(raw, value) {
+		return error('response header "${raw}" contains a line break')
+	}
+	if transport_header_name(name) {
+		return
+	}
+	if name == .content_type {
+		c.content_type_set = true
+	}
+	c.write_header(raw, value, replace)
+}
+
+// append_header_raw validates and writes one header by a name the enum does not
+// spell, replacing the existing values when `replace` is set. Every check is a
+// case-insensitive string comparison, which is why the enum form is cheaper.
 fn (mut c Ctx) append_header_raw(name string, value string, replace bool) ! {
 	if name == '' {
 		return error('response header name is empty')
@@ -140,6 +161,12 @@ fn (mut c Ctx) append_header_raw(name string, value string, replace bool) ! {
 	if strings.equal_fold(name, HeaderName.content_type.str()) {
 		c.content_type_set = true
 	}
+	c.write_header(name, value, replace)
+}
+
+// write_header appends the header, or replaces every existing value when
+// `replace` is set.
+fn (mut c Ctx) write_header(name string, value string, replace bool) {
 	if replace {
 		c.replace_header(name, value)
 		return
@@ -226,6 +253,13 @@ fn valid_response_header(name string, value string) bool {
 // always the real length, `Transfer-Encoding` would ask for a framing the writer
 // does not produce (and next to a `Content-Length` it is a smuggling pair), and
 // the connection lifetime is `ResponseControl.should_close`, not a header.
+fn transport_header_name(name HeaderName) bool {
+	return name == .content_length || name == .transfer_encoding || name == .connection
+}
+
+// transport_header is `transport_header_name` for a name the enum does not
+// spell; it folds the string case-insensitively because an application may write
+// `content-length` in any case.
 fn transport_header(key string) bool {
 	return strings.equal_fold(key, HeaderName.content_length.str())
 		|| strings.equal_fold(key, HeaderName.transfer_encoding.str())
