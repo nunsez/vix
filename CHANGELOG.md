@@ -5,4 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Entries are written at release time; the first release is `0.1.0`.
+Pre-release changes are recorded under *Unreleased*; a release moves them under its version.
+The first release is `0.1.0`.
+
+## [Unreleased]
+
+### Changed
+
+- **The response lives in `Ctx`.** A handler is `fn (mut c Ctx) !` and fills the response
+  through `c.status`, `c.text`/`c.json`/`c.html`, `c.file`, `c.stream` and the header methods;
+  it returns an error instead of a value. `Response` remains only as the snapshot
+  `App.serve` returns to the in-process test client.
+- **The response header API is enum-first.** `append_header`, `set_header` and `delete_header`
+  take a `HeaderName`; the `_custom` forms take an arbitrary name. `resp_header`,
+  `resp_header_custom` and `resp_header_values` read the response back. `Ctx.header` stays the
+  request read.
+- **The test client mirrors the naming.** `Client.header(.content_type, value)` and
+  `Client.header_custom(name, value)`; `TestResponse` gains `header_values`, `has_header` and
+  `stream()`.
+
+### Added
+
+- `benchmarks/compare/` — a cross-framework comparison (vix GC/prealloc, veb GC/prealloc,
+  Go `net/http`, Go `fasthttp`) with a pipelining load generator and a Linux runner.

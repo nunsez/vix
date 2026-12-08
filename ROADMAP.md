@@ -11,6 +11,10 @@ update it in the same commit that completes the work — a box ticked without a 
 lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or superseded (kept for
 history), `[ ]` is open.
 
+The public API was revised after phase 5: the response lives in `Ctx` and a handler returns
+`!` instead of a value (D92). Where a task below describes the earlier shape, `SPECIFICATION.md`
+is normative.
+
 | milestone | phases | tasks | what it unlocks |
 | --- | --- | --- | --- |
 | M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
@@ -48,7 +52,7 @@ Global rules:
 | phase | milestone | goal | tasks | gate signal | main risk |
 | --- | --- | --- | --- | --- | --- |
 | 0 | M1 | scaffold, make the root a module | 4 | `v test .` + example builds | module layout |
-| 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 11 | `sizeof(Ctx) <= 256` | R2 reuse contract |
+| 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 11 | `sizeof(Ctx) <= 384` | R2 reuse contract |
 | 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
 | 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 9 ns | chain composed twice |
 | 4 | M3 | App, options, Server, test client, limits | 9 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
@@ -156,7 +160,8 @@ decided here and cannot be fixed later without breaking the API.
   `StateKV` = 2 strings + pointer) so an accidental field addition is caught.
 
 - [x] **1.2 `ctx.v` — the `Ctx` struct**
-  Target: `sizeof(Ctx) <= 256` (E46: 224 B costs 59 ns to allocate, 2808 B costs 318 ns).
+  Target: `sizeof(Ctx) <= 256` (E46: 224 B costs 59 ns to allocate, 2808 B costs 318 ns);
+  raised to **384** after the response moved into the context (D92, E120).
 
   ```v
   pub struct RawRequest {
@@ -187,7 +192,8 @@ decided here and cannot be fixed later without breaking the API.
   Budget: a slice is 48 B on V 0.5.3, so the four raw slices cannot sit in `Ctx` directly
   (E80: that is 400 B). They live behind one `&RawRequest` pointer: 3 collection slices
   (144 B) + 2 cached strings (48 B) + `voidptr` (8 B) + pointer (8 B) + 4 flags ≈ 216 B,
-  under the 256 B limit. `query_string()` is not cached — it is read rarely and copying it
+  under the phase-1 limit of 256 B; D92 later raises the limit to 384 B and the measured size
+  to 376 B. `query_string()` is not cached — it is read rarely and copying it
   per call is cheaper than 24 B of struct on every request.
 
   Rules that must not be broken:
@@ -199,7 +205,7 @@ decided here and cannot be fixed later without breaking the API.
     worker; `Ctx` only points at it (D58).
   - The two `cached_*` strings exist so an accessor copies once, not per call (D51).
 
-  **Done when:** a test asserts `sizeof(Ctx) <= 256`, and `v -prod test .` still passes
+  **Done when:** a test asserts `sizeof(Ctx) <= 384`, and `v -prod test .` still passes
   after the struct grows — the budget is a test, not a comment.
 
 - [x] **1.3 Accessors**
@@ -1185,7 +1191,7 @@ and covered by a test. Remove what
 
 | phase | check |
 | --- | --- |
-| 1 | `sizeof(Ctx) <= 256`, `reset()` allocation-free, state type mismatch errors |
+| 1 | `sizeof(Ctx) <= 384`, `reset()` allocation-free, state type mismatch errors |
 | 2 | 1000 routes within 20% of 10 routes (E93) |
 | 3 | chain composed once; 3 plugs ≈ 9 ns |
 | 4 | `reset()` complete after 10k client requests |

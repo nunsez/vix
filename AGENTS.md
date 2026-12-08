@@ -58,7 +58,7 @@ do not restate the commands or their caveats here.
 | Change | Check |
 | --- | --- |
 | docs only (`.md`) | `v check-md .` |
-| `ctx.v`, `response.v`, `plug.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
+| `ctx.v`, `resp_head.v`, `response.v`, `plug.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
 | `tree.v`, `router.v`, `route.v` | `v test .`, plus `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` |
 | `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/plugs.v` |
 | `adapter/fast/` | `v test .`, socket tests, plus `benchmarks/e2e.v` and a short `benchmarks/soak.v` |
@@ -82,7 +82,7 @@ Every item below was confirmed by compiling, and the evidence is in `SPECIFICATI
 - **Custom errors must embed `Error`**: `struct HttpError { Error ... }` plus a `msg()` method.
   A struct cannot be named `Error` at all, and a field named `msg` collides with the method
   (E58, E61).
-- **An Option cannot be propagated with `!`** inside a handler that returns `!Response`. Use
+- **An Option cannot be propagated with `!`** inside a handler that returns `!`. Use
   `or {}` or `!`-returning accessors (E59).
 - **Closures must list their captures**: `fn [users] (mut g Group) { ... }` (E56).
 - **`...args` spread corrupts optionals** — never use it for handler dispatch (E26).
