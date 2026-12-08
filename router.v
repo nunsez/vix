@@ -185,6 +185,12 @@ struct ResolvedTarget {
 // resolve_target accepts a path string or an enum member. A string carries no
 // name; an enum member carries its `@[Path]` pattern and the name
 // `Type.member`, which keeps two modules that both declare `user` apart.
+//
+// It is reachable only through the generic `register`, so a build that never
+// registers a route — a benchmark over the public API, for instance — reports it
+// as unused. `@[markused]` keeps that notice out; the attribute has no runtime
+// effect.
+@[markused]
 fn resolve_target[T](target T) !ResolvedTarget {
 	$if T is string {
 		return ResolvedTarget{
