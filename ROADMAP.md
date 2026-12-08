@@ -945,9 +945,10 @@ performance claims.
   registers `HEAD` explicitly (`r.head`) and G5's auto-routing half is still open.
 
 - [x] **5.4 Worker state**
-  *(the API is revised by D100: one key per plug, an automatic `reset()` on the first access
-  of each request, and `ctx.worker_state[T](key)` replaces the single-factory form. New public
-  symbols: `WorkerKey` and `Resettable`)*
+  *(the API is revised by D100: one key per plug, `App.worker_state[T](factory: ...)` where the
+  factory is optional and defaults to `&T{}`, an automatic `reset()` on the first access of each
+  request, and `ctx.worker_state[T](key)` replaces the single-factory form. New public symbols:
+  `WorkerKey`, `Resettable` and `WorkerStateOpts`)*
   `App.worker_state(fn () voidptr)` records a factory, and a handler reads the slot through
   `ctx.worker_state[T]()` — per-worker storage with no locks, documented as the only lock-free
   place (D30, D86). This is what makes per-worker buffers and caches possible. The slot is
@@ -1037,8 +1038,8 @@ performance claims.
   `strings.Builder`, and the defect is recorded as G10 instead of being hidden by the gate.
 
 **Public API:** `adapter.fast.new`, `adapter.fast.Fast`, `vix.stream`, `vix.sse`,
-`vix.StreamWriter`, `vix.StreamProducer`, `App.worker_state`, `Ctx.worker_state`,
-`vix.request_header`.
+`vix.StreamWriter`, `vix.StreamProducer`, `vix.WorkerStateOpts`, `App.worker_state`,
+`Ctx.worker_state`, `vix.request_header`.
 
 **Gate**
 

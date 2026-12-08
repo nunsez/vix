@@ -94,10 +94,12 @@ fn worker_request() &RawRequest {
 fn test_worker_state_leases_a_slot_per_request() {
 	probe := &WorkerProbe{}
 	app := new(probe)
-	key := app.worker_state(fn [probe] () Resettable {
-		stdatomic.add_u64(&probe.created, 1)
-		return &WorkerBuf{}
-	})
+	key := app.worker_state[WorkerBuf](
+		factory: fn [probe] () Resettable {
+			stdatomic.add_u64(&probe.created, 1)
+			return &WorkerBuf{}
+		}
+	)
 	app.routes(fn [probe, key] (mut r Router) ! {
 		r.get('/slot', fn [probe, key] (mut c Ctx) ! {
 			probe.record(voidptr(c.worker_state[WorkerBuf](key)))
@@ -126,10 +128,12 @@ fn test_worker_state_leases_a_slot_per_request() {
 fn test_worker_state_resets_scratch_on_each_request() {
 	probe := &WorkerProbe{}
 	app := new(probe)
-	key := app.worker_state(fn [probe] () Resettable {
-		stdatomic.add_u64(&probe.created, 1)
-		return &WorkerBuf{}
-	})
+	key := app.worker_state[WorkerBuf](
+		factory: fn [probe] () Resettable {
+			stdatomic.add_u64(&probe.created, 1)
+			return &WorkerBuf{}
+		}
+	)
 	app.routes(fn [probe, key] (mut r Router) ! {
 		r.get('/slot', fn [probe, key] (mut c Ctx) ! {
 			mut buf := c.worker_state[WorkerBuf](key)
@@ -151,12 +155,16 @@ fn test_worker_state_resets_scratch_on_each_request() {
 fn test_worker_state_keys_are_independent() {
 	probe := &WorkerProbe{}
 	app := new(probe)
-	buf_key := app.worker_state(fn () Resettable {
-		return &WorkerBuf{}
-	})
-	cnt_key := app.worker_state(fn () Resettable {
-		return &WorkerCounter{}
-	})
+	buf_key := app.worker_state[WorkerBuf](
+		factory: fn () Resettable {
+			return &WorkerBuf{}
+		}
+	)
+	cnt_key := app.worker_state[WorkerCounter](
+		factory: fn () Resettable {
+			return &WorkerCounter{}
+		}
+	)
 	app.routes(fn [buf_key, cnt_key] (mut r Router) ! {
 		r.get('/slot', fn [buf_key, cnt_key] (mut c Ctx) ! {
 			mut buf := c.worker_state[WorkerBuf](buf_key)
@@ -173,6 +181,27 @@ fn test_worker_state_keys_are_independent() {
 	assert resp.status == 200, 'expected 200, got ${resp.status}'
 }
 
+fn test_worker_state_defaults_to_a_zero_value() {
+	probe := &WorkerProbe{}
+	app := new(probe)
+	key := app.worker_state[WorkerBuf]()
+	assert app.workers.factories.len == 1, 'the default path must still register one factory'
+	created := app.workers.factories[0]()
+	assert created is WorkerBuf, 'the default factory must build the registered type'
+	app.routes(fn [key] (mut r Router) ! {
+		r.get('/slot', fn [key] (mut c Ctx) ! {
+			buf := c.worker_state[WorkerBuf](key)
+			if buf.touched != 0 {
+				return fail(status: 500, message: 'the default scratch must be zero')
+			}
+			c.resp.text('ok')
+		})!
+	})!
+	resp := app.serve(worker_request())
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert app.workers.idle.len == 1, 'the slot must be back in the pool'
+}
+
 fn test_worker_state_without_a_leased_slot_panics() {
 	mut c := Ctx{}
 	mut panicked := false
@@ -185,9 +214,11 @@ fn test_worker_state_without_a_leased_slot_panics() {
 fn test_worker_state_expires_with_the_request() {
 	probe := &WorkerProbe{}
 	app := new(probe)
-	key := app.worker_state(fn [probe] () Resettable {
-		return &WorkerBuf{}
-	})
+	key := app.worker_state[WorkerBuf](
+		factory: fn [probe] () Resettable {
+			return &WorkerBuf{}
+		}
+	)
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
 			_ := c.worker_state[WorkerBuf](key)
@@ -206,9 +237,11 @@ fn test_worker_state_expires_with_the_request() {
 
 fn test_worker_state_factory_panic_is_a_500() {
 	app := new(&WorkerProbe{})
-	key := app.worker_state(fn () Resettable {
-		panic('factory exploded')
-	})
+	key := app.worker_state[WorkerBuf](
+		factory: fn () Resettable {
+			panic('factory exploded')
+		}
+	)
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
 			_ := c.worker_state[WorkerBuf](key)
@@ -223,9 +256,11 @@ fn test_worker_state_factory_panic_is_a_500() {
 fn test_worker_state_wrong_type_panics() {
 	probe := &WorkerProbe{}
 	app := new(probe)
-	key := app.worker_state(fn () Resettable {
-		return &WorkerBuf{}
-	})
+	key := app.worker_state[WorkerBuf](
+		factory: fn () Resettable {
+			return &WorkerBuf{}
+		}
+	)
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
 			// The key was registered for WorkerBuf; reading it as WorkerCounter must

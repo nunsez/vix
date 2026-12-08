@@ -37,11 +37,12 @@ The first release is `0.1.0`.
 - **The test client mirrors the naming.** `Client.header(.content_type, value)` and
   `Client.header_custom(name, value)`; `TestResponse` gains `header_values`, `has_header` and
   `stream()`.
-- **`worker_state` is keyed per plug and resets itself.** `App.worker_state(factory)` returns a
+- **`worker_state` is keyed per plug and resets itself.** `App.worker_state[T](factory: ...)` returns a
   `WorkerKey` the plug captures, and `c.worker_state[T](key)` reads that plug's slot; the first
   access in each request calls `T.reset()`, so a handler cannot see another request's scratch and
   cannot forget to clear it. The factory returns `vix.Resettable`, so `T` must define
-  `fn (mut t T) reset()`. There is no `_cached` variant: a cache shared across requests belongs
+  `fn (mut t T) reset()`. The factory is optional: without it a zero `&T{}` is
+  created. There is no `_cached` variant: a cache shared across requests belongs
   in the `App` struct or the adapter's per-worker scratch.
 
 - **The header-count limit is enforced with a bounded scan.** A block too small to break the limit is

@@ -183,25 +183,47 @@ pub fn (mut a App) on_status(f fn (mut c Ctx)) &App {
 	return a
 }
 
+// WorkerStateOpts configures App.worker_state. `factory` builds one scratch
+// value per slot; it runs once per slot, when that slot is first created. Without
+// it, a zero `&T{}` is created.
+@[params]
+pub struct WorkerStateOpts {
+pub:
+	factory ?fn () Resettable
+}
+
 // worker_state registers a per-plug scratch factory and returns the key the plug
-// captures to read its slot through `ctx.worker_state[T](key)`. The factory
-// returns a `Resettable`, so the concrete type must have a
-// `fn (mut t T) reset()`: the first access in each request calls it before the
-// handler sees the value, so a plug cannot forget to clear its scratch. The
-// factory runs once per slot, when that slot is first created, so `reset()` is
-// where a plug keeps what should survive (a buffer's capacity, for example).
+// captures to read its slot through `ctx.worker_state[T](key)`. `T` must
+// implement `Resettable`, checked at compile time, and the factory returns it, so
+// the concrete type travels with the value. The first access in each request
+// calls `reset()` before the handler sees the value, so a plug cannot forget to
+// clear its scratch. The factory runs once per slot, when that slot is first
+// created, so `reset()` is where a plug keeps what should survive (a buffer's
+// capacity, for example).
 //
 // One slot is leased per request and returned when it ends, so two concurrent
 // requests never share one and a handler needs no lock around it. Register every
 // key before `run`; an application that never calls this pays a nil check.
 //
-//	key := app.worker_state(fn () Resettable { return &Buf{} })
+//	key := app.worker_state[Buf](factory: fn () Resettable { return &Buf{} })
 //	// in a handler
 //	buf := c.worker_state[Buf](key)
 //
 // The slot is request-scoped, not process-scoped: an application that needs a
 // cache shared by every request keeps it in the struct passed to `vix.new`.
-pub fn (mut a App) worker_state(factory fn () Resettable) WorkerKey {
+//
+// The factory is optional: without it a zero `&T{}` is created. Pass `factory`
+// to supply constructor arguments or to initialize reference fields, which the
+// zero value leaves nil.
+pub fn (mut a App) worker_state[T](opts WorkerStateOpts) WorkerKey {
+	$if T !is Resettable {
+		$compile_error('worker_state: T must implement Resettable')
+	}
+	factory := opts.factory or {
+		fn () Resettable {
+			return &T{}
+		}
+	}
 	return a.workers.register(factory)
 }
 

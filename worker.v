@@ -110,7 +110,7 @@ fn (mut p WorkerPool) release(slot &WorkerSlot) {
 // runs once per slot, when that slot is first created, and `reset()` is where a
 // plug keeps what should survive (a buffer's capacity, for example).
 //
-//	key := app.worker_state(fn () Resettable { return &Buf{} })
+//	key := app.worker_state[Buf](factory: fn () Resettable { return &Buf{} })
 //	// in a handler
 //	buf := c.worker_state[Buf](key)
 pub fn (c &Ctx) worker_state[T](key WorkerKey) &T {

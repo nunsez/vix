@@ -45,9 +45,7 @@ fn plain_app(state &State) !&vix.App {
 
 fn keyed_app(state &State) !&vix.App {
 	app := vix.new(state)
-	key := app.worker_state(fn () vix.Resettable {
-		return &Scratch{}
-	})
+	key := app.worker_state[Scratch]()
 	app.routes(fn [key] (mut r vix.Router) ! {
 		r.get('/users/{id}', fn [key] (mut c vix.Ctx) ! {
 			mut scratch := c.worker_state[Scratch](key)
