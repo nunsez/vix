@@ -68,8 +68,8 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 
 // configure sets deployment settings in code and returns the app, so the
 // bootstrap reads top to bottom. A field left at its unset value — an empty
-// address, no worker count, no timeout, `none` for `env` and `reuse_ctx`, a zero
-// limit — is ignored, so `configure` and `listen` can be called in either order
+// address, no worker count, no timeout, `none` for `env`, a zero limit — is
+// ignored, so `configure` and `listen` can be called in either order
 // and several `configure` calls accumulate.
 // Whatever is still unset when `run` starts is taken from the environment, and a
 // value written here always wins over it.
@@ -85,9 +85,6 @@ pub fn (mut a App) configure(opts Options) &App {
 	}
 	if opts.workers != 0 {
 		a.opts.workers = opts.workers
-	}
-	if opts.reuse_ctx != none {
-		a.opts.reuse_ctx = opts.reuse_ctx
 	}
 	if opts.shutdown_timeout != 0 {
 		a.opts.shutdown_timeout = opts.shutdown_timeout
@@ -297,8 +294,7 @@ pub fn (a &App) serve(raw &RawRequest) Response {
 // serve_into is `serve` for a caller that owns the context: it resets `c`, points
 // it at `raw`, enforces the request limits and marks it expired once the response
 // is built, so a retained `&Ctx` cannot read request data that the adapter has
-// already reused. An adapter with `reuse_ctx` on keeps one `Ctx` per worker and
-// passes it here; correctness must not depend on whether it does (D18).
+// already reused.
 //
 // A request that violates a limit never reaches the chain: an oversized body is a
 // 413, an oversized header block or too many headers is a 431, a request that

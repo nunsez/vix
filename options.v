@@ -12,11 +12,11 @@ const default_shutdown_timeout = 10 * time.second
 // zero value is taken from the environment by `from_env`, and a value written in
 // code wins over the environment.
 //
-// `env` and `reuse_ctx` are optional because their zero values are settings of
-// their own: `none` means "take it from the environment", while `.dev`, `.prod`,
-// `true` and `false` are decisions the code made and the environment cannot
-// override. The other four have a zero that is not a setting — an empty address,
-// no worker count, no timeout, a zero limit — so their zero means "unset".
+// `env` is optional because its zero value is a setting of its own: `none` means
+// "take it from the environment", while `.dev` and `.prod` are decisions the code
+// made and the environment cannot override. The other four have a zero that is
+// not a setting — an empty address, no worker count, no timeout, a zero limit —
+// so their zero means "unset".
 //
 // The type is `@[params]`, so a caller sets only the fields it means:
 //
@@ -32,14 +32,13 @@ pub mut:
 	addr             string
 	env              ?Env
 	workers          int
-	reuse_ctx        ?bool
 	shutdown_timeout time.Duration
 	limits           Limits
 }
 
 // from_env returns a copy of `o` with every field the code left unset — `none` for
-// the optional two, the zero value for the rest — taken from `VIX_ADDR`,
-// `VIX_ENV`, `VIX_WORKERS`, `VIX_REUSE_CTX` and `VIX_SHUTDOWN_TIMEOUT`. A
+// the optional one, the zero value for the rest — taken from `VIX_ADDR`,
+// `VIX_ENV`, `VIX_WORKERS` and `VIX_SHUTDOWN_TIMEOUT`. A
 // variable that does not parse is an error, but only for a field the code left
 // unset: an environment variable never overrides a value written in code, so a
 // deployment typo cannot break a hard-coded setting.
@@ -68,12 +67,6 @@ fn (o Options) from_lookup(lookup fn (key string) string) !Options {
 		value := lookup('VIX_WORKERS')
 		if value != '' {
 			out.workers = workers_from(value)!
-		}
-	}
-	if out.reuse_ctx == none {
-		value := lookup('VIX_REUSE_CTX')
-		if value != '' {
-			out.reuse_ctx = reuse_ctx_from(value)!
 		}
 	}
 	if out.shutdown_timeout == 0 {
@@ -113,16 +106,6 @@ fn workers_from(value string) !int {
 		return vix_error('VIX_WORKERS must be a positive integer, got "${value}"')
 	}
 	return n
-}
-
-// reuse_ctx_from parses the reuse flag. `1`/`0` are accepted because that is what
-// a shell script or a container manifest writes most often.
-fn reuse_ctx_from(value string) !bool {
-	return match value.to_lower() {
-		'true', '1' { true }
-		'false', '0' { false }
-		else { vix_error('VIX_REUSE_CTX must be "true" or "false", got "${value}"') }
-	}
 }
 
 // shutdown_timeout_from parses a duration and rejects a negative one: a timeout

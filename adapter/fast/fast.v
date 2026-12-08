@@ -34,25 +34,21 @@ pub fn new() &Fast {
 	return &Fast{}
 }
 
-// Endpoint is what the adapter hands `fasthttp` as `user_data`: the application
-// plus the settings a handler needs on the request path. A plain function pointer
-// cannot capture, so this pointer is the only way to reach both.
+// Endpoint is what the adapter hands `fasthttp` as `user_data`: the application a
+// request handler needs to reach. A plain function pointer cannot capture, so
+// this pointer is the only way to reach it.
 @[heap]
 struct Endpoint {
-	app       &vix.App
-	reuse_ctx bool
+	app &vix.App
 }
 
 // Worker is the per-worker scratch of the adapter. `fasthttp` calls `make_state`
 // once per worker thread and passes the result to every request that worker
-// serves, so one `RawRequest` is reused instead of allocated per request. `ctx`
-// is the context `reuse_ctx` reuses; it stays unused when the arena owns the
-// request.
+// serves, so one `RawRequest` is reused instead of allocated per request.
 @[heap]
 struct Worker {
 mut:
 	raw      vix.RawRequest
-	ctx      vix.Ctx
 	path_buf []u8 // stable copy of an arena-owned file path, reused per worker
 	// headers is the response header block, reused across requests so a fresh
 	// `Ctx` per request does not allocate one. It lives outside the arena: the
@@ -73,8 +69,7 @@ fn make_worker() voidptr {
 fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	host, port := parse_addr(opts.addr)!
 	endpoint := &Endpoint{
-		app:       app
-		reuse_ctx: opts.reuse_ctx or { false }
+		app: app
 	}
 	f.endpoint = endpoint
 	config := fasthttp.ServerConfig{
@@ -121,10 +116,7 @@ fn (mut f Fast) shutdown() ! {
 // context, the params, the materialized headers and the encoded body come from a
 // bump pointer and are freed together after the response is written. The arena is
 // left before the response is serialized, so the connection buffer grows on the
-// normal heap instead of in the scope that is about to be freed. A reused `Ctx`
-// would keep pointers into the freed scope, so `reuse_ctx` applies only to a
-// build without the arena, where one `Ctx` per worker replaces one allocation per
-// request.
+// normal heap instead of in the scope that is about to be freed.
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	endpoint := unsafe { &Endpoint(req.user_data) }
 	mut w := unsafe { &Worker(worker) }
@@ -140,15 +132,10 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	}
 	arena := arena_begin()
 	mut ctx := vix.Ctx{}
-	reused := endpoint.reuse_ctx && !arena_active()
-	if reused {
-		endpoint.app.serve_into(mut w.ctx, &w.raw)
-	} else {
-		ctx.resp_headers = w.headers
-		endpoint.app.serve_into(mut ctx, &w.raw)
-		w.headers = ctx.resp_headers
-	}
-	served := if reused { &w.ctx } else { &ctx }
+	ctx.resp_headers = w.headers
+	endpoint.app.serve_into(mut ctx, &w.raw)
+	w.headers = ctx.resp_headers
+	served := &ctx
 	match served.body {
 		vix.File {
 			// The reactor opens the file after this function returns, so a path that
@@ -183,16 +170,6 @@ fn arena_begin() voidptr {
 		return unsafe { prealloc_scope_begin() }
 	}
 	return unsafe { nil }
-}
-
-// arena_active reports whether the current build opens a request arena, which is
-// what makes a reused context unsafe: its slices would point into a freed scope.
-@[inline]
-fn arena_active() bool {
-	$if prealloc {
-		return true
-	}
-	return false
 }
 
 // arena_leave detaches the scope from the current thread without freeing it, so

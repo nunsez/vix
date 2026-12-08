@@ -32,19 +32,6 @@ fn build(limits vix.Limits) !&vix.App {
 	return build_state(limits, &State{})
 }
 
-// Probe is the request-scoped value the reuse test stores and expects the next
-// request not to see.
-@[heap]
-struct Probe {}
-
-// build_reuse is `build_state` with the pooling profile on, so the adapter keeps
-// one `Ctx` per worker instead of allocating one per request.
-fn build_reuse(limits vix.Limits, state &State) !&vix.App {
-	app := build_state(limits, state)!
-	app.configure(reuse_ctx: true)
-	return app
-}
-
 fn build_state(limits vix.Limits, state &State) !&vix.App {
 	app := vix.new(state)
 	app.configure(limits: limits)
@@ -56,13 +43,6 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 				c.text('copied')
 			}
 			c.text('no-copies')
-		})!
-		r.get('/state-set', fn (mut c vix.Ctx) ! {
-			c.set('probe', &Probe{})
-			c.text('set')
-		})!
-		r.get('/state-count', fn (mut c vix.Ctx) ! {
-			c.text('${c.state.len}')
 		})!
 		r.get('/echo', fn (mut c vix.Ctx) ! {
 			c.text(c.header_custom('X-Probe-19'))
@@ -114,27 +94,11 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 	return app
 }
 
-// test_reuse_ctx_resets_between_requests proves a reused context does not carry
-// request-scoped state into the next request: the adapter reuses one `Ctx` per
-// worker, and `reset` is what makes that safe.
-fn test_reuse_ctx_resets_between_requests() {
-	app, addr, done := start_reuse(vix.Limits{})!
-	mut conn := net.dial_tcp(addr)!
-	first := exchange(mut conn, '/state-set')!
-	assert first.ends_with('\r\n\r\nset'), 'expected the state to be set, got ${first}'
-	second := exchange(mut conn, '/state-count')!
-	assert second.ends_with('\r\n\r\n0'), 'expected the state cleared, got ${second}'
-	conn.close()!
-	app.stop()!
-	message := <-done
-	assert message == '', 'expected a clean shutdown, got ${message}'
-}
-
-// test_reuse_ctx_does_not_grow_rss serves 10 000 requests through one keep-alive
-// connection with the context reused per worker. A `reset` that forgot a field
-// would leak it on every request, which the second equal batch makes visible.
-fn test_reuse_ctx_does_not_grow_rss() {
-	app, addr, done := start_reuse(vix.Limits{})!
+// test_serving_does_not_grow_rss serves 10 000 requests through one keep-alive
+// connection: a per-request allocation that is never released shows up as a
+// growing resident set, which the second equal batch makes visible.
+fn test_serving_does_not_grow_rss() {
+	app, addr, done := start_state(vix.Limits{}, &State{})!
 	mut conn := net.dial_tcp(addr)!
 	for _ in 0 .. 1_000 {
 		exchange(mut conn, '/probe')!
@@ -673,21 +637,12 @@ fn start(limits vix.Limits) !(&vix.App, string, chan string) {
 }
 
 fn start_state(limits vix.Limits, state &State) !(&vix.App, string, chan string) {
-	return start_with(limits, state, false)
+	return start_with(limits, state)
 }
 
-// start_reuse starts an application with the pooling profile on.
-fn start_reuse(limits vix.Limits) !(&vix.App, string, chan string) {
-	return start_with(limits, &State{}, true)
-}
-
-fn start_with(limits vix.Limits, state &State, reuse bool) !(&vix.App, string, chan string) {
+fn start_with(limits vix.Limits, state &State) !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
-		app := if reuse {
-			build_reuse(limits, state)!
-		} else {
-			build_state(limits, state)!
-		}
+		app := build_state(limits, state)!
 		addr := free_addr()!
 		app.listen(addr)
 		mut done := chan string{}
