@@ -46,6 +46,26 @@ servers=(
 	"go_fasthttp:18106:bin/go_fasthttp"
 	"vfast_bare:18107:bin/vfast_bare"
 )
+# SERVERS limits the run to the named rows, for example
+# `SERVERS="vix_gc go_fasthttp" ./run-linux.sh`; an unknown name is an error
+# instead of an empty table.
+if [ -n "${SERVERS:-}" ]; then
+	selected=()
+	for spec in "${servers[@]}"; do
+		name=${spec%%:*}
+		for want in $SERVERS; do
+			if [ "$name" = "$want" ]; then
+				selected+=("$spec")
+			fi
+		done
+	done
+	if [ ${#selected[@]} -eq 0 ]; then
+		echo "SERVERS matched no row: $SERVERS" >&2
+		exit 1
+	fi
+	servers=("${selected[@]}")
+fi
+
 routes=(/:0 /plugs:5)
 
 : >"$OUT"

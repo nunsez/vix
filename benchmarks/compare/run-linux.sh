@@ -25,7 +25,7 @@ fi
 
 # Forward the measurement knobs so `DURATION=10s ./run-linux.sh` works.
 env_args=()
-for name in DURATION REPS WARMUP RTT_CONNS PIPE_CONNS PIPE_DEPTH OUT; do
+for name in DURATION REPS WARMUP RTT_CONNS PIPE_CONNS PIPE_DEPTH SERVERS OUT; do
 	if [ -n "${!name:-}" ]; then
 		env_args+=(-e "${name}=${!name}")
 	fi

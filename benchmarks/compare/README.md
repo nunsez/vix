@@ -54,11 +54,13 @@ Knobs, forwarded into the container:
 ```bash
 DURATION=10s REPS=5 WARMUP=2s ./run-linux.sh
 RTT_CONNS=128 PIPE_CONNS=64 PIPE_DEPTH=64 ./run-linux.sh
+SERVERS="vix_gc go_fasthttp" OUT=/tmp/head-to-head.tsv ./run-linux.sh
 OUT=/tmp/run1.tsv IMAGE=fedora:42 ./run-linux.sh
 ```
 
 Defaults are `DURATION=5s`, `REPS=3`, `WARMUP=1s`, `RTT_CONNS=64`, `PIPE_CONNS=32`,
-`PIPE_DEPTH=32`. Every row is measured three times and the median is reported.
+`PIPE_DEPTH=32`; `SERVERS` is unset, which runs every row. Every row is measured three times
+and the median is reported.
 
 `loadgen` drives both modes with the same code. In `rtt` mode it sends one request and reads
 the response before the next one, like a normal client, and reports `p50`/`p99`. In `pipe` mode
