@@ -969,11 +969,19 @@ performance claims.
   the Linux `-prealloc` build; the latter skips on BSD because the transport's append path does
   not reclaim its output buffer under `-prealloc` (E115).
 
-- [ ] **5.6 Protocol details**
+- [x] **5.6 Protocol details**
   405 with `Allow`, `OPTIONS` (G6), keep-alive, chunked request bodies, graceful shutdown
   wired to the adapter.
 
   **Done when:** socket tests cover each of them.
+
+  Delivered as an automatic `OPTIONS` in the dispatcher (D88) and an in-place dechunk in
+  `map_request` (D89), plus socket tests for the 405 with `Allow`, `OPTIONS`, a pipelined
+  keep-alive pair, a chunked body with an extension and a trailer, and a shutdown that lets the
+  running request finish and closes the listener. The chunked case is covered under `-prealloc`
+  too, because the arena is what makes a decode buffer unsafe. The shutdown was already wired:
+  `App.stop` tells the adapter and `handle.shutdown(timeout)` drains the in-flight requests;
+  what was missing was the proof over a socket.
 
 - [ ] **5.7 Socket tests**
   `adapter/fast/fast_test.v`: keep-alive, chunked body, 405, HEAD, range request, SSE,
