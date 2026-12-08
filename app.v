@@ -323,7 +323,13 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 		))
 	} else {
 		limits := a.limits
-		count := if raw.header_count > 0 { raw.header_count } else { header_count(raw.headers) }
+		count := if raw.header_count > 0 {
+			raw.header_count
+		} else if headers_cannot_exceed(raw.headers.len, limits.max_header_count) {
+			0
+		} else {
+			header_count_upto(raw.headers, limits.max_header_count)
+		}
 		if err := limits.headers_error(count, raw.headers.len) {
 			a.fail_response(mut c, err)
 		} else if err := limits.body_error(i64(raw.body.len)) {

@@ -120,7 +120,7 @@ fn (l Limits) headers_error(count int, size int) ?HttpError {
 		return fail(
 			status:  431
 			code:    'headers_too_large'
-			message: 'request has ${count} headers, the limit is ${l.max_header_count}'
+			message: 'request has more than ${l.max_header_count} headers'
 		)
 	}
 	return none
@@ -145,19 +145,30 @@ fn (l Limits) busy_error() HttpError {
 	)
 }
 
-// header_count counts the lines of a raw header block. A block that does not end
-// with a newline still counts its last line. It is the fallback for a request
-// whose adapter did not supply the count, and it walks the block by index: an
+// header_count_upto counts the lines of a raw header block, stopping as soon as
+// the count exceeds `limit`. The dispatcher only needs to know whether the limit
+// is broken, so a large block is never scanned to its end. A block that does not
+// end with a newline still counts its last line. It walks the block by index: an
 // element-wise `for b in raw` loop over `[]u8` is an order of magnitude slower.
-fn header_count(raw []u8) int {
+fn header_count_upto(raw []u8, limit int) int {
 	mut count := 0
 	for i in 0 .. raw.len {
 		if raw[i] == `\n` {
 			count++
+			if count > limit {
+				return count
+			}
 		}
 	}
 	if raw.len > 0 && raw[raw.len - 1] != `\n` {
 		count++
 	}
 	return count
+}
+
+// headers_cannot_exceed reports whether a block of `size` bytes holds at most
+// `limit` header lines. The shortest line is "a:\r\n", four bytes, so the count
+// is bounded by `size / 4 + 1` and a block below that bound needs no scan.
+fn headers_cannot_exceed(size int, limit int) bool {
+	return size / 4 + 1 <= limit
 }

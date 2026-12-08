@@ -233,3 +233,19 @@ fn test_reset_clears_the_deadline() {
 	assert !c.timed_out()
 	assert c.remaining() == 0
 }
+
+fn test_the_header_count_stops_at_the_limit() {
+	block := 'X-A: 1\r\n'.repeat(1000).bytes()
+	assert header_count_upto(block, 2) == 3, 'expected the scan to stop at 3'
+	assert header_count_upto(block, 1000) == 1000, 'a limit the block meets is counted in full'
+	assert header_count_upto('X-A: 1'.bytes(), 2) == 1, 'a block with no trailing newline still counts'
+}
+
+fn test_a_small_block_cannot_exceed_the_count_limit() {
+	// "a:\r\n" is the shortest header line, so a block of n bytes holds at most
+	// n / 4 + 1 lines and the dispatcher can skip the scan.
+	assert headers_cannot_exceed(24, 7)
+	assert headers_cannot_exceed(24, 100)
+	assert !headers_cannot_exceed(24, 6)
+	assert !headers_cannot_exceed(65_536, 100)
+}
