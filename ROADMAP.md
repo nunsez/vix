@@ -1184,7 +1184,7 @@ and covered by a test. Remove what
 | --- | --- |
 | `nethttp` adapter (in-process TLS, HTTP/2) | D24, D54 |
 | `validate` — attribute schemas on DTOs | D32, D33 |
-| OpenAPI typed builder | D35 |
+| OpenAPI — read-API on `Router` + `openapi/` submodule (proposal, see below) | D35 |
 | `plugin/ws` — WebSocket | D20 |
 | named routes: template helpers, `path_for` in HTML | D36 |
 | session, CSRF, auth helpers | deferred |
@@ -1298,3 +1298,68 @@ gap; a phase with no decision is scope creep.
 | D87 the request arena owns the request, reuse_ctx does not apply | 5.5 |
 | D90 a File response answers one byte range | 5.7 |
 | D91 header spellings come from HeaderName, request_header is public | 5.7 |
+
+## Deferred design note — OpenAPI (v0.2)
+
+**Status: proposal.** D35 stands until the author supersedes it. This note records the shape
+that survived investigation so it is not rediscovered; it adds no task to v0.1.
+
+A plug cannot generate the document: `Plug = fn (Handler) Handler` sees neither the router nor
+the route table, and a `Handler` value carries no type or attribute (E39), so a schema cannot
+be derived from traffic. The document is a startup artefact served by an ordinary route.
+
+**Shape (variant B): a read-only route table in the core, everything else in `openapi/`.**
+
+Core additions:
+
+- `RouteEntry.method` — a private field; the method currently lives only in the trie key, so
+  the table cannot be reconstructed without it.
+- `pub struct RouteInfo { path, method, name }`, `Router.route_table() []RouteInfo`, and
+  `App.route_table()` delegating to it. Startup/read only.
+- `Router.pattern_for[T](name T) !string` — `path_for` without filling placeholders, so a
+  documented path cannot drift from the registered one.
+
+`openapi/` is a submodule (`module openapi`, imported as `vix.openapi`, dependency
+openapi -> vix, D9):
+
+```v wip
+@[heap] pub struct Doc // required: the methods return &Doc (E4/E5)
+pub fn new() &Doc
+pub fn (mut d Doc) operation(method vix.Method, pattern string, opts OperationOpts) &Doc
+pub fn (mut d Doc) request[B](method vix.Method, pattern string) &Doc
+pub fn (mut d Doc) response[S](method vix.Method, pattern string, opts ResponseOpts) &Doc
+pub fn (d &Doc) check(app &vix.App, strict bool) !void
+pub fn (d &Doc) build() Spec
+```
+
+Several response statuses are repeated generic calls (`response[User](.post, p, status: 201)`),
+which is why attributes were rejected: a duplicate attribute is a compile error (E37) and an
+attribute argument cannot carry a type. `tags`, `summary` and `description` are fields of an
+`@[params]` struct, not attributes.
+
+**String routes.** A named string route resolves through the same `route_key`/`names` path as
+`path_for`, and a group prefix is already baked into the stored name. An anonymous route has no
+entry in `names`: pass the literal pattern to `operation()` and let `check(app, strict: true)`
+verify it against `route_table()`. Naming the route is the cheaper option.
+
+**Field constraints** (`min`, `max`, `minLength`, `pattern`, `enum`) come from typed attributes
+declared in `vix` and read in `openapi`; they are the same schemas `validate` will use (D32).
+Two verified traps:
+
+- iterate with `$for a in f.attributes`, never `for`: a runtime loop compiles and silently
+  matches nothing;
+- `f.typ` is a numeric TypeID with no public name mapping, and a field's `[]T` element type is
+  not exposed, so a nested array of structs stays `array` without `items`. A top-level
+  `response[[]User]` works because `typeof[[]User]().name` is the full type string.
+
+**Open questions before this becomes a decision**
+
+- Supersede D35 with the read-API shape, or keep the builder and accept R8 drift?
+- Do the constraint attribute schemas belong in `vix` (shared with `validate`) or in `openapi`?
+- Is `strict` the default in `check`, or opt-in?
+- One content type per status, or several (`application/json` vs `application/problem+json`)?
+- JSON only first, or YAML in the same task?
+
+**Gate when implemented:** `v test .`; a test that `check` fails on an undocumented route and on
+a documented route that does not exist; a test that `pattern_for` survives a group prefix; a
+`-prod` build of an example that serves the document.
