@@ -30,30 +30,35 @@ pub mut:
 	state   []StateKV
 	app_raw voidptr
 mut:
-	raw           &RawRequest = unsafe { nil }
-	method        Method
-	route         string
-	cached_path   string
-	cached_body   string
+	raw        &RawRequest = unsafe { nil }
+	worker_raw voidptr // leased per request, see worker.v
+	method     Method
+	// The flags follow the method so they fill its padding: the struct is pinned at
+	// 256 bytes by ctx_test, and in the old order — flags after the cached strings —
+	// it is 264.
 	path_ready    bool
 	body_ready    bool
 	headers_ready bool
 	expired       bool
+	route         string
+	cached_path   string
+	cached_body   string
 	deadline      u64 // monotonic nanoseconds, 0 when no deadline was set
 }
 
 // reset prepares a reused Ctx for the next request: it drops the path
 // parameters, the request state and the materialized headers, clears the method,
-// the matched route and the cached copies, and re-arms the expiry guard. The
-// backing arrays are kept, so a reused Ctx stops allocating once its slices have
-// grown. `app_raw` is per-process, not per-request, and survives; the adapter owns
-// `raw` and overwrites it per request.
+// the matched route, the cached copies and the leased worker slot, and re-arms
+// the expiry guard. The backing arrays are kept, so a reused Ctx stops allocating
+// once its slices have grown. `app_raw` is per-process, not per-request, and
+// survives; the adapter owns `raw` and overwrites it per request.
 pub fn (mut c Ctx) reset() {
 	c.params.clear()
 	c.state.clear()
 	c.headers.clear()
 	c.method = .get
 	c.route = ''
+	c.worker_raw = unsafe { nil }
 	c.cached_path = ''
 	c.cached_body = ''
 	c.path_ready = false

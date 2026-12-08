@@ -26,12 +26,13 @@ mut:
 	keepalive fn () = unsafe { nil }
 	opts      Options
 	limits    Limits // resolved once, so a request reads no defaults
-	inflight  u64    // concurrency slots in use, changed with atomics
-	stopping  u64    // 1 once a shutdown started; new requests are refused
-	signaled  u64    // 1 once a termination signal arrived
-	running   u64    // 1 while `run` serves, read by the signal watcher
-	serving   u64    // 1 between `run` taking the adapter and releasing it
-	env       Env    // resolved run mode, read by the error renderer
+	workers   WorkerPool
+	inflight  u64 // concurrency slots in use, changed with atomics
+	stopping  u64 // 1 once a shutdown started; new requests are refused
+	signaled  u64 // 1 once a termination signal arrived
+	running   u64 // 1 while `run` serves, read by the signal watcher
+	serving   u64 // 1 between `run` taking the adapter and releasing it
+	env       Env // resolved run mode, read by the error renderer
 	server    Server
 	on_signal os.SignalHandler                = unsafe { nil }
 	prev_term os.SignalHandler                = unsafe { nil }
@@ -137,6 +138,25 @@ pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError) Response) &App {
 // request is the reason the hook exists.
 pub fn (mut a App) on_status(f fn (mut c Ctx, resp Response) Response) &App {
 	a.status_fn = f
+	return a
+}
+
+// worker_state sets the factory that creates the per-worker scratch a handler
+// reads through `ctx.worker_state[T]()`, and returns the app. One slot is leased
+// for the duration of a request and returned when it ends, so two concurrent
+// requests never share one and a handler needs no lock around it. The pool grows
+// to the peak number of concurrent requests and stops there; an application that
+// never calls this pays nothing for the feature.
+//
+// The factory runs on the request path, under the pool lock, only when every idle
+// slot is taken, so it allocates and does nothing else. Configure it before `run`:
+//
+//	app.worker_state(fn () voidptr { return voidptr(&Buf{}) })
+//
+// The slot is request-scoped, not process-scoped: an application that needs a
+// cache shared by every request keeps it in the struct passed to `vix.new`.
+pub fn (mut a App) worker_state(factory fn () voidptr) &App {
+	a.workers.set(factory)
 	return a
 }
 
@@ -284,6 +304,11 @@ pub fn (a &App) serve(raw &RawRequest) Response {
 // deadline a 504. Every limit is checked here, before the match, and the error is
 // rendered by the same renderer as any other failure.
 //
+// A request that reaches the chain also leases one worker slot for the handler
+// and returns it before the response hooks run, so `ctx.worker_state` is valid
+// exactly where the handler runs. The lease and the call are one guarded region,
+// so a panicking slot factory is a 500 like any other failure.
+//
 // A request that arrives after `stop` started is refused with a 503 without
 // touching the chain, and a panic anywhere below this point is rendered as a 500
 // instead of reaching the adapter. Every response, on every path, passes through
@@ -311,9 +336,13 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
 		} else {
 			c.deadline = time.sys_mono_now() + u64(limits.request_timeout)
 			a.dispatch_guarded(mut c, raw, &response)
-			// The slot is released in a straight line, not in a defer: the panic guard
-			// below never lets an unwind past it, and a defer would link a panic frame
-			// into every request.
+			// The slot is returned in a straight line, next to the concurrency slot and
+			// for the same reason: the panic guard above never lets an unwind past it. A
+			// factory that panicked left `worker_raw` nil, so the release is a no-op and
+			// the concurrency slot is still returned.
+			mut workers := &a.workers
+			workers.release(c.worker_raw)
+			c.worker_raw = unsafe { nil }
 			a.release()
 		}
 	}
@@ -331,12 +360,17 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
 	return response
 }
 
-// dispatch_guarded runs the match and the chain under the one recover frame of a
-// request. `recover()` must be called directly in a defer block, and a function
-// that recovers returns the zero value of its result type, so the response is
-// written through a pointer instead of returned. A panic that reaches here is
-// logged with the request identity and rendered as a 500: the adapter sees a
-// normal response, and the concurrency slot is still released by the caller.
+// dispatch_guarded leases the worker slot, then runs the match and the chain,
+// under the one recover frame of a request. `recover()` must be called directly
+// in a defer block, and a function that recovers returns the zero value of its
+// result type, so the response is written through a pointer instead of returned.
+// A panic that reaches here is logged with the request identity and rendered as a
+// 500: the adapter sees a normal response, and the concurrency slot is still
+// released by the caller.
+//
+// The lease is inside the frame because the factory is user code: a factory that
+// panics must not escape to the adapter, which does not recover, and must not cost
+// the request its concurrency slot.
 fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest, out &Response) {
 	defer {
 		if msg := recover() {
@@ -345,6 +379,8 @@ fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest, out &Response) {
 			}
 		}
 	}
+	mut workers := &a.workers
+	c.worker_raw = workers.lease()
 	mut response := a.dispatch_into(mut c, raw)
 	if c.timed_out() {
 		response = a.fail_response(mut c, a.limits.timeout_error())

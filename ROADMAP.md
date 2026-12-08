@@ -932,15 +932,20 @@ performance claims.
   request to the `GET` route of the same path is *not* part of this task — the router
   registers `HEAD` explicitly (`r.head`) and G5's auto-routing half is still open.
 
-- [ ] **5.4 Worker state**
-  `make_state fn () voidptr` exposed as `ctx.worker_state()` — per-worker storage with no
-  locks, documented as the only lock-free place (D30). This is what makes per-worker buffers
-  and caches possible. The slot is **leased for one request and returned afterwards**, not
-  a thread-local pointer, so a future M:N scheduler cannot hand one task another's state
-  (D65).
+- [x] **5.4 Worker state**
+  `App.worker_state(fn () voidptr)` records a factory, and a handler reads the slot through
+  `ctx.worker_state[T]()` — per-worker storage with no locks, documented as the only lock-free
+  place (D30, D86). This is what makes per-worker buffers and caches possible. The slot is
+  **leased for one request and returned afterwards**, not a thread-local pointer, so a future
+  M:N scheduler cannot hand one task another's state (D65). The lease lives in the dispatcher,
+  not in the adapter's `make_state`: that hook is per worker thread by construction, and every
+  adapter and the in-process client go through `serve_into`.
 
   **Done when:** a test asserts two concurrent requests get different slots and that a slot is
-  returned to the pool when its request ends, so no request ever sees another's state.
+  returned to the pool when its request ends, so no request ever sees another's state. — met:
+  `worker_test.v` holds two requests in their handlers until both have a slot, then checks the
+  slots differ, that the factory ran twice and that both slots are idle again; a third test
+  proves a sequential request re-leases the returned slot instead of creating a new one.
 
 - [ ] **5.5 `reuse_ctx`, `-prealloc` and the request arena**
   The adapter opens a per-request `prealloc_scope_*` arena under `$if prealloc` (D64, E84): leave
@@ -972,7 +977,7 @@ performance claims.
   `SPECIFICATION.md` as new `E*` entries.
 
 **Public API:** `adapter.fast.new`, `adapter.fast.Fast`, `vix.stream`, `vix.sse`,
-`vix.StreamWriter`, `vix.StreamProducer`.
+`vix.StreamWriter`, `vix.StreamProducer`, `App.worker_state`, `Ctx.worker_state`.
 
 **Gate**
 
@@ -1231,3 +1236,4 @@ gap; a phase with no decision is scope creep.
 | D81 the fasthttp adapter maps without copying | 5.1 |
 | D82 one body limit per application | 4.7, 5.1 |
 | D83 the adapter owns the HTTP/1.1 serializer | 5.2 |
+| D86 the worker slot is leased by the dispatcher | 5.4 |
