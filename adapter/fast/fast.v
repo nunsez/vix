@@ -51,8 +51,9 @@ struct Endpoint {
 @[heap]
 struct Worker {
 mut:
-	raw vix.RawRequest
-	ctx vix.Ctx
+	raw      vix.RawRequest
+	ctx      vix.Ctx
+	path_buf []u8 // stable copy of an arena-owned file path, reused per worker
 }
 
 // make_worker is the `make_state` hook of `fasthttp`: it runs once per worker
@@ -134,16 +135,19 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	match response.body {
 		vix.File {
 			// The reactor opens the file after this function returns, so a path that
-			// lives in the arena is copied off it before the scope is freed.
+			// lives in the arena is copied into the worker buffer before the scope is
+			// freed.
 			arena_leave(arena)
-			path := clone_off_arena(arena, response.body.path)
+			path := stable_path(mut w.path_buf, arena, response.body.path)
 			write_file(mut out, response, w.raw.method, mut ctl, path)
 			arena_free_after(arena)
 		}
 		vix.Stream {
-			arena_leave(arena)
-			write_stream(mut out, response, w.raw.method, req, mut ctl)
-			arena_free_after(arena)
+			// The writer leaves the arena itself when it appends a head to the
+			// connection buffer and keeps it current while a takeover producer runs,
+			// so the producer's allocations are freed with the request.
+			write_stream(mut out, response, w.raw.method, req, mut ctl, arena)
+			arena_end(arena)
 		}
 		vix.Text {
 			arena_leave(arena)
@@ -196,14 +200,29 @@ fn arena_free_after(arena voidptr) {
 	}
 }
 
-// clone_off_arena returns `s` when it does not live in the request arena, and a
-// heap copy when it does. Only the file path needs it: it is the one response
-// part the adapter reads after the handler returns, and the arena is freed before
-// the reactor opens the file.
-fn clone_off_arena(arena voidptr, s string) string {
+// arena_end frees a scope that may be either current or already left. It is what
+// the stream path uses, because the writer decides when it has to leave.
+@[inline]
+fn arena_end(arena voidptr) {
 	$if prealloc {
-		if !isnil(arena) && unsafe { prealloc_scope_owns(arena, voidptr(s.str)) } {
-			return s.clone()
+		if !isnil(arena) {
+			unsafe { prealloc_scope_end(arena) }
+		}
+	}
+}
+
+// stable_path returns `s` when it does not live in the request arena, and a copy
+// in the worker's reusable buffer when it does. Only the file path needs it: it
+// is the one response part the adapter reads after the handler returns, and the
+// arena is freed before the reactor opens the file. The buffer belongs to the
+// worker, so the copy costs one growth per worker and no allocation per request.
+fn stable_path(mut buf []u8, arena voidptr, s string) string {
+	$if prealloc {
+		if s != '' && !isnil(arena)
+			&& unsafe { prealloc_scope_owns(arena, voidptr(s.str)) } {
+			buf.clear()
+			unsafe { buf.push_many(s.str, s.len) }
+			return unsafe { tos(buf.data, buf.len) }
 		}
 	}
 	return s

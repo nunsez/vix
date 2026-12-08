@@ -27,6 +27,13 @@ fn build_prealloc() !&vix.App {
 		r.get('/ok', fn (mut c vix.Ctx) !vix.Response {
 			return vix.text('ok')
 		})!
+		r.get('/events', fn (mut c vix.Ctx) !vix.Response {
+			return vix.sse(fn (mut w vix.StreamWriter) ! {
+				for i in 1 .. 4 {
+					w.write('data: event-${i}\n\n'.bytes())!
+				}
+			})
+		})!
 	})!
 	return app
 }
@@ -86,6 +93,21 @@ fn content_length(head string) int {
 		}
 	}
 	return 0
+}
+
+// read_to_eof reads until the peer closes, which is what a takeover stream with
+// `Connection: close` does after the terminator.
+fn read_to_eof(mut conn net.TcpConn) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 4096}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		acc << buf[..n]
+	}
+	return acc.bytestr()
 }
 
 fn read_response(mut conn net.TcpConn) !string {
@@ -151,6 +173,45 @@ fn test_the_arena_owns_handler_allocations() {
 	arena_leave(arena)
 	assert s == 'vix8', 'expected the data to survive leaving the arena'
 	arena_free_after(arena)
+}
+
+// test_stable_path_copies_only_an_arena_path checks the file-path half of the
+// arena rule: a path built from request data is copied into the worker's reusable
+// buffer, while a literal is returned as is.
+fn test_stable_path_copies_only_an_arena_path() {
+	arena := arena_begin()
+	n := 3
+	arena_path := '/tmp/file' + n.str()
+	assert unsafe { prealloc_scope_owns(arena, voidptr(arena_path.str)) }, 'expected the path in the arena'
+	arena_leave(arena)
+	mut buf := []u8{}
+	copied := stable_path(mut buf, arena, arena_path)
+	assert copied == arena_path, 'expected the same path, got "${copied}"'
+	assert unsafe { !prealloc_scope_owns(arena, voidptr(copied.str)) }, 'expected a copy off the arena'
+	assert unsafe { tos(buf.data, buf.len) } == arena_path, 'expected the copy in the worker buffer'
+	literal := '/static/app.css'
+	kept := stable_path(mut buf, arena, literal)
+	assert kept == literal, 'expected a literal unchanged, got "${kept}"'
+	arena_free_after(arena)
+}
+
+// test_a_takeover_stream_serves_under_the_arena exercises the one path where the
+// writer keeps the arena current: the producer's chunk allocations must be freed
+// with the request, and the response must still reach the client whole.
+fn test_a_takeover_stream_serves_under_the_arena() {
+	app, addr, done := start()!
+	mut conn := net.dial_tcp(addr)!
+	scope := unsafe { prealloc_scope_begin() }
+	conn.write_string('GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	response := read_to_eof(mut conn)!
+	ok := response.starts_with('HTTP/1.1 200 OK\r\n') && response.contains('data: event-3\n\n')
+		&& response.ends_with('0\r\n\r\n')
+	unsafe { prealloc_scope_end(scope) }
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+	assert ok, 'expected three SSE events and a terminator'
 }
 
 // test_ten_thousand_requests_do_not_grow_rss serves 10 000 requests through one

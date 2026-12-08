@@ -959,9 +959,10 @@ performance claims.
   with `-prealloc`: heap measurements are meaningless there (E85).
 
   Delivered as `handle_request` opening one scope per request, leaving it before the serializer
-  (D87): the arena owns the `Ctx`, the params, the headers and the encoded body, the file path
-  is copied off it before the reactor opens the file, and the scope is freed after the response
-  is written. `reuse_ctx` reuses one `Ctx` per worker in a default build and is not applied
+  (D87): the arena owns the `Ctx`, the params, the headers and the encoded body, an arena-owned
+  file path is copied into a per-worker buffer before the reactor opens the file, a takeover
+  stream keeps the scope current while its producer runs, and the scope is freed after the
+  response is written. `reuse_ctx` reuses one `Ctx` per worker in a default build and is not applied
   under `-prealloc`, where a reused context would keep pointers into a freed scope; the worker
   scratch gained the reusable `Ctx` and `user_data` now points at an `Endpoint` that carries the
   flag. The RSS gate lives in `fast_test.v` for the default build and in `prealloc_test.v` for

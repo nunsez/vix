@@ -632,7 +632,7 @@ fn test_write_stream_answers_500_without_a_producer() {
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
 	write_stream(mut out, vix.Response{
 		body: vix.Stream{}
-	}, 'GET'.bytes(), req, mut ctl)
+	}, 'GET'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${text}'
 	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
@@ -644,7 +644,7 @@ fn test_write_stream_keeps_the_head_for_head() {
 	req := fasthttp.decode_http_request('HEAD /x HTTP/1.1\r\n\r\n'.bytes())!
 	write_stream(mut out, vix.stream(fn (mut w vix.StreamWriter) ! {
 		w.write('never'.bytes())!
-	}), 'HEAD'.bytes(), req, mut ctl)
+	}), 'HEAD'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
 	assert text.contains('Transfer-Encoding: chunked\r\n'), 'expected the GET framing, got ${text}'
 	assert !text.contains('Content-Length'), 'expected no length, got ${text}'
@@ -659,7 +659,7 @@ fn test_write_stream_omits_the_framing_for_no_content() {
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
 	write_stream(mut out, vix.stream(fn (mut w vix.StreamWriter) ! {
 		w.write('never'.bytes())!
-	}).status(204), 'GET'.bytes(), req, mut ctl)
+	}).status(204), 'GET'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 204 No Content\r\n'), 'expected a 204, got ${text}'
 	assert !text.contains('Transfer-Encoding'), 'expected no framing, got ${text}'
