@@ -420,6 +420,52 @@ fn test_a_panicking_error_handler_falls_back() {
 	assert server_body_text(miss).contains('not_found'), server_body_text(miss)
 }
 
+fn test_a_panicking_error_handler_leaves_no_partial_response() {
+	app := new(&ServerState{})
+	app.error_handler(fn (mut c Ctx, _ IError) {
+		c.append_header_custom('X-Half', 'written') or {}
+		c.status(418)
+		panic('handler boom')
+	})
+	miss, headers := serve_with_headers(app, server_request('GET', '/nope'))
+	assert miss.status == 404, 'expected 404, got ${miss.status}'
+	assert server_body_text(miss).contains('not_found'), server_body_text(miss)
+	assert header_value(headers, 'X-Half') == '', 'the failed hook header must not survive'
+}
+
+fn test_the_error_handler_starts_from_a_clean_response() {
+	app := new(&ServerState{})
+	app.error_handler(fn (mut c Ctx, _ IError) {
+		body := if c.body is Text { c.body.value } else { 'non-text' }
+		c.text('status=${c.status} headers=${c.resp_headers.len} body=${body.len}')
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/gone', fn (mut c Ctx) ! {
+			c.append_header_custom('X-Leak', 'handler') or {}
+			return fail(status: 404, code: 'gone', message: 'the thing is gone')
+		})!
+	})!
+	resp := app.serve(server_request('GET', '/gone'))
+	assert server_body_text(resp) == 'status=404 headers=0 body=0', server_body_text(resp)
+}
+
+fn test_a_custom_error_handler_delegates_to_the_built_in_renderer() {
+	app := new(&ServerState{})
+	app.error_handler(fn (mut c Ctx, err IError) {
+		c.render_error(err)
+		c.append_header_custom('X-Rendered', 'custom') or {}
+	})
+	resp, headers := serve_with_headers(app, &RawRequest{
+		method:  'GET'.bytes()
+		path:    '/nope'.bytes()
+		headers: 'Accept: application/problem+json\r\n'.bytes()
+	})
+	assert resp.status == 404, 'expected 404, got ${resp.status}'
+	assert resp.content_type.starts_with('application/problem+json'), resp.content_type
+	assert server_body_text(resp).contains('"code":"not_found"'), server_body_text(resp)
+	assert header_value(headers, 'X-Rendered') == 'custom', header_value(headers, 'X-Rendered')
+}
+
 fn test_a_panicking_on_status_keeps_the_response() {
 	app := new(&ServerState{})
 	app.on_status(fn (mut _ Ctx) {

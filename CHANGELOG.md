@@ -29,6 +29,11 @@ The first release is `0.1.0`.
 
 - **The header-count limit is enforced with a bounded scan.** A block too small to break the limit is
   not counted, and a larger one stops counting at the limit instead of reading to the end.
+- **The error handler is the renderer.** `App.error_handler` is called with a clean response whose
+  status is already the error's status, so nothing the failed handler wrote survives and a hook
+  that writes only a body still answers with the right code. `Ctx.render_error(err)` is the
+  built-in renderer, for a hook that keeps the standard negotiated body and adds to it; a header
+  on every response is still `on_status`'s job.
 
 ### Removed
 

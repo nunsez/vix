@@ -140,14 +140,21 @@ pub fn (mut a App) listen(addr string) &App {
 
 // error_handler sets the function that renders a failure and returns the app, so
 // the bootstrap reads top to bottom. It replaces the built-in renderer for every
-// error the dispatcher produces — a handler error, a limit violation, a 404, a 405
-// and a recovered panic — and a panic inside the hook itself is logged and falls
-// back to the built-in renderer instead of escaping:
+// error the dispatcher produces — a handler error, a limit violation, a 404, a 405,
+// a timeout and a recovered panic — and a panic inside the hook itself is logged
+// and falls back to the built-in renderer instead of escaping:
 //
 //	app.error_handler(fn (mut c vix.Ctx, err IError) {
 //		c.status(500)
 //		c.text(err.msg())
 //	})
+//
+// The hook is the renderer, not a post-processor: it is called with a clean
+// response — no body, no headers, and the error's status already set — so a hook
+// that writes only a body still answers with the right code, and nothing the
+// failed handler wrote survives. `c.render_error(err)` is the built-in renderer,
+// for a hook that wants the standard negotiated body and adds to it; a header on
+// every response, errors included, is `on_status`'s job.
 //
 // The context is mutable, so the hook reads the request the way a plug does —
 // `c.header(.accept)`, `c.param('id')` — and a header lookup materializes the
@@ -449,36 +456,30 @@ fn (a &App) status_guarded(mut c Ctx) {
 // whatever the chain wrote, so a header the handler set before it failed does not
 // leak into the error.
 fn (a &App) fail_response(mut c Ctx, err IError) {
-	c.resp_headers.clear()
-	c.content_type_set = false
-	opts := RenderOpts{
-		accept: c.header(.accept)
-		env:    a.env
-	}
-	out := render(err, opts)
-	c.status = out.status
-	c.body = out.body
-	c.content_type = out.content_type
 	if a.error_fn == unsafe { nil } {
+		c.render_error(err)
 		return
 	}
+	// The hook is the renderer, so it starts from a clean response and only the
+	// status is carried over: a hook that writes a body and nothing else still
+	// answers with the code the error asked for.
+	c.resp_headers.clear()
+	c.content_type_set = false
+	c.body = Text{}
+	c.content_type = ''
+	c.status = if err is HttpError { err.status } else { 500 }
 	a.error_guarded(mut c, err)
 }
 
 // error_guarded calls the `error_handler` hook inside a recover frame. The
-// built-in response is already in the context, so a panicking hook restores it.
+// response the hook was given is clean, so a panicking hook leaves nothing worth
+// keeping: the fallback renders the error from scratch, which also drops a header
+// the hook had already appended before it failed.
 fn (a &App) error_guarded(mut c Ctx, err IError) {
-	status := c.status
-	body := c.body
-	ct := c.content_type
-	headers := c.resp_headers.clone()
 	defer {
 		if msg := recover() {
 			eprintln('${err_prefix}error_handler panicked: ${msg}')
-			c.status = status
-			c.body = body
-			c.content_type = ct
-			c.resp_headers = headers
+			c.render_error(err)
 		}
 	}
 	a.error_fn(mut c, err)

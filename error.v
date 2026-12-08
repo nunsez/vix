@@ -117,6 +117,27 @@ fn render(err IError, opts RenderOpts) Response {
 	}
 }
 
+// render_error renders `err` into the context as an error response: it replaces
+// whatever the chain wrote, negotiates the body on the request's `Accept` header,
+// keeps an `HttpError` status, turns any other error into a 500 and hides the
+// message outside dev. It is the built-in renderer and therefore what an
+// `App.error_handler` hook calls to keep the standard body and add to it. It
+// replaces the headers as well, so a hook that sets one does it after the call:
+//
+//	app.error_handler(fn (mut c vix.Ctx, err IError) {
+//		c.render_error(err)
+//		c.append_header(.cache_control, 'no-store') or {}
+//	})
+pub fn (mut c Ctx) render_error(err IError) {
+	c.resp_headers.clear()
+	c.content_type_set = false
+	env := if isnil(c.app_ptr) { Env.dev } else { c.app_ptr.env }
+	out := render(err, accept: c.header(.accept), env: env)
+	c.status = out.status
+	c.body = out.body
+	c.content_type = out.content_type
+}
+
 // ErrorFormat is the body shape chosen from the `Accept` header.
 enum ErrorFormat {
 	html

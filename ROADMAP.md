@@ -865,8 +865,8 @@ that has to assemble a fake transport checks the transport, not the limit.
   before it reads the body.
 
 **Public API:** `App`, `new`, `Options`, `Server`, `configure`, `serve`, `serve_into`, `stop`,
-`error_handler`, `on_status`, `vix.test.new`, `Client`, `TestResponse`, `Limits`,
-`Limits.check_body_size`, `Limits.check_headers`, `Ctx.remaining`, `Ctx.timed_out`.
+`error_handler`, `on_status`, `Ctx.render_error`, `vix.test.new`, `Client`, `TestResponse`,
+`Limits`, `Limits.check_body_size`, `Limits.check_headers`, `Ctx.remaining`, `Ctx.timed_out`.
 
 **Gate**
 

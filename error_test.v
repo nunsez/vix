@@ -161,3 +161,26 @@ fn test_render_unknown_error_becomes_500() {
 	assert prod.status == 500
 	assert !response_text(prod).contains('boom')
 }
+
+fn test_render_error_writes_the_context() {
+	mut c := Ctx{}
+	c.append_header_custom('X-Stale', 'from the chain') or {}
+	c.render_error(fail(status: 404, code: 'not_found', message: 'gone'))
+	assert c.status == 404, 'expected 404, got ${c.status}'
+	assert c.content_type == content_type_text, c.content_type
+	assert c.resp_headers.len == 0, 'the rendered error must replace the chain headers'
+	assert response_text(c.snapshot()) == '404 not_found: gone', response_text(c.snapshot())
+}
+
+fn test_render_error_reads_the_request_accept_header() {
+	mut c := Ctx{
+		raw: &RawRequest{
+			method:  'GET'.bytes()
+			path:    '/x'.bytes()
+			headers: 'Accept: application/problem+json\r\n'.bytes()
+		}
+	}
+	c.render_error(fail(status: 404, code: 'not_found', message: 'gone'))
+	assert c.content_type == content_type_problem, c.content_type
+	assert response_text(c.snapshot()).contains('"code":"not_found"'), response_text(c.snapshot())
+}
