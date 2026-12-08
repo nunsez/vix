@@ -12,8 +12,8 @@ lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or supersed
 history), `[ ]` is open.
 
 The public API was revised after phase 5: the response lives in `Ctx` and a handler returns
-`!` instead of a value (D92). Where a task below describes the earlier shape, `SPECIFICATION.md`
-is normative.
+`!` instead of a value (D92), and the `reuse_ctx` knob is gone (D93). Where a task below
+describes the earlier shape, `SPECIFICATION.md` is normative.
 
 | milestone | phases | tasks | what it unlocks |
 | --- | --- | --- | --- |
@@ -954,7 +954,8 @@ performance claims.
   slots differ, that the factory ran twice and that both slots are idle again; a third test
   proves a sequential request re-leases the returned slot instead of creating a new one.
 
-- [x] **5.5 `reuse_ctx`, `-prealloc` and the request arena**
+- [x] **5.5 `reuse_ctx`, `-prealloc` and the request arena** *(the `reuse_ctx` knob is removed by
+  D93; the arena stays)*
   The adapter opens a per-request `prealloc_scope_*` arena under `$if prealloc` (D64, E84): leave
   it before serializing, clone what the adapter reads after the handler returns, free it after
   the response is written, abandon it on a panic. A default-GC build compiles the same code

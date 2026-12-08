@@ -20,9 +20,17 @@ The first release is `0.1.0`.
   take a `HeaderName`; the `_custom` forms take an arbitrary name. `resp_header`,
   `resp_header_custom` and `resp_header_values` read the response back. `Ctx.header` stays the
   request read.
+- **The enum form of the response header API is the recommended one.** `append_header(.etag, value)`
+  compares the name by value; the `_custom` form folds it case-insensitively four times and costs
+  about a fifth more per header.
 - **The test client mirrors the naming.** `Client.header(.content_type, value)` and
   `Client.header_custom(name, value)`; `TestResponse` gains `header_values`, `has_header` and
   `stream()`.
+
+### Removed
+
+- `Options.reuse_ctx` and `VIX_REUSE_CTX`. The adapter no longer keeps one `Ctx` per worker: a
+  fresh context is a stack value, and the knob measured no difference.
 
 ### Added
 
