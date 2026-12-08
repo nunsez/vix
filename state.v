@@ -9,7 +9,7 @@ module vix
 // holds a value is overwritten in place, so `get` never returns a stale entry.
 // Keys are namespaced by convention (`'users.user'`) and declared as
 // module-level consts to avoid collisions between middleware.
-pub fn (mut c Ctx) set[T](key string, v &T) {
+pub fn (mut c Request) set[T](key string, v &T) {
 	typ := typeof[T]().name
 	for i, kv in c.state {
 		if kv.key == key {
@@ -31,7 +31,7 @@ pub fn (mut c Ctx) set[T](key string, v &T) {
 // get returns the value stored under `key`. A missing key and a value stored
 // under a different type are both errors; the second one names both types
 // instead of returning garbage.
-pub fn (c &Ctx) get[T](key string) !&T {
+pub fn (c &Request) get[T](key string) !&T {
 	kv := c.find_state(key) or { return vix_error('no state value under key "${key}"') }
 	typ := typeof[T]().name
 	if kv.typ != typ {
@@ -44,7 +44,7 @@ pub fn (c &Ctx) get[T](key string) !&T {
 // for a value stored under a different type. The name follows the stdlib
 // convention for a lookup that may be absent (`maps.DefaultMap.get_opt`), not
 // the `try_*` prefix, which marks an attempt that can fail.
-pub fn (c &Ctx) get_opt[T](key string) ?&T {
+pub fn (c &Request) get_opt[T](key string) ?&T {
 	kv := c.find_state(key) or { return none }
 	if kv.typ != typeof[T]().name {
 		return none
@@ -58,14 +58,14 @@ pub fn (c &Ctx) get_opt[T](key string) ?&T {
 // no application, so it panics instead of returning a nil pointer that fails
 // later at the first field access.
 pub fn (c &Ctx) app[T]() &T {
-	if isnil(c.app_ptr) || isnil(c.app_ptr.user_state_ptr) {
+	if isnil(c.req.app_ptr) || isnil(c.req.app_ptr.user_state_ptr) {
 		panic('vix: app[${typeof[T]().name}]() called on a context with no app; the context must come from vix.new(app)')
 	}
-	return unsafe { &T(c.app_ptr.user_state_ptr) }
+	return unsafe { &T(c.req.app_ptr.user_state_ptr) }
 }
 
 // find_state returns the entry for `key`, or none when it is absent.
-fn (c &Ctx) find_state(key string) ?StateKV {
+fn (c &Request) find_state(key string) ?StateKV {
 	for kv in c.state {
 		if kv.key == key {
 			return kv

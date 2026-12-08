@@ -97,12 +97,12 @@ struct State {}
 // initializes a function-static field cache on the first call, and under
 // `-prealloc` that call happens inside the request arena, which is then freed.
 fn show_item(mut c vix.Ctx) ! {
-	id := c.param_int('id') or { 0 }
+	id := c.req.param_int('id') or { 0 }
 	mut sb := strings.new_builder(48)
 	sb.write_string('{"id":')
 	sb.write_decimal(i64(id))
 	sb.write_string(',"name":"vix"}')
-	c.text(sb.str())
+	c.resp.text(sb.str())
 }
 
 fn build() !&vix.App {

@@ -16,11 +16,11 @@ import vix.adapter.fast
 struct State {}
 
 fn hello(mut c vix.Ctx) ! {
-	c.text('Hello, World!')
+	c.resp.text('Hello, World!')
 }
 
 fn plugs_handler(mut c vix.Ctx) ! {
-	c.text('plugs')
+	c.resp.text('plugs')
 }
 
 // stamp is one middleware layer: it adds a header through the context and passes
@@ -28,7 +28,7 @@ fn plugs_handler(mut c vix.Ctx) ! {
 fn stamp(name string) vix.Plug {
 	return fn [name] (next vix.Handler) vix.Handler {
 		return fn [name, next] (mut c vix.Ctx) ! {
-			c.append_header_custom(name, '1')!
+			c.resp.append_header_custom(name, '1')!
 			next(mut c)!!
 		}
 	}

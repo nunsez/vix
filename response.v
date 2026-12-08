@@ -3,6 +3,37 @@ module vix
 import json2
 import strings
 
+// Response is the output half of a `Ctx`: the status, the default content type,
+// the body and the raw response header block. A handler writes it through
+// `c.resp`, and the adapter serializes it after the chain returns, so a plug may
+// add a header before or after `next`.
+pub struct Response {
+pub mut:
+	// headers is the raw response header block, "Name: value\r\n" lines. The
+	// adapter owns the buffer and reuses it across requests; the core only appends
+	// to it.
+	headers      []u8
+	content_type string
+	body         Body
+	status       int = 200
+mut:
+	// content_type_set is true once a handler wrote a `Content-Type` header, so
+	// the adapter can tell an explicit header from the body's default. It follows
+	// `status`; the field order keeps `Response` at 120 bytes.
+	content_type_set bool
+}
+
+// reset drops the response of the previous request: the header block, the body,
+// the status and the explicit-content-type flag. The header buffer is kept, so a
+// reused `Ctx` stops allocating once it has grown.
+fn (mut c Response) reset() {
+	c.headers.clear()
+	c.status = 200
+	c.content_type = ''
+	c.body = Text{}
+	c.content_type_set = false
+}
+
 // Reply is a snapshot of the response a chain produced: the status, the default
 // content type and the body. A handler does not return it — it fills in `Ctx` —
 // and the type exists so `App.serve` and the in-process client can hand a
@@ -79,16 +110,16 @@ const content_type_events = 'text/event-stream'
 
 // status sets the response status. The zero value is 200, so a handler that
 // answers with the default never calls it.
-pub fn (mut c Ctx) status(code int) {
+pub fn (mut c Response) status(code int) {
 	c.status = code
 }
 
 // json sets the body to `v` encoded with `json2` and the content type to JSON.
 // The encoder never fails: a value it cannot represent is written as `null`.
 //
-//	c.status(201)
-//	c.json(user)
-pub fn (mut c Ctx) json[T](v T) {
+//	c.resp.status(201)
+//	c.resp.json(user)
+pub fn (mut c Response) json[T](v T) {
 	c.body = Text{
 		value: json2.encode[T](v)
 	}
@@ -96,7 +127,7 @@ pub fn (mut c Ctx) json[T](v T) {
 }
 
 // text sets a plain-text body and its content type.
-pub fn (mut c Ctx) text(s string) {
+pub fn (mut c Response) text(s string) {
 	c.body = Text{
 		value: s
 	}
@@ -104,7 +135,7 @@ pub fn (mut c Ctx) text(s string) {
 }
 
 // html sets an HTML body and its content type.
-pub fn (mut c Ctx) html(s string) {
+pub fn (mut c Response) html(s string) {
 	c.body = Text{
 		value: s
 	}
@@ -112,15 +143,15 @@ pub fn (mut c Ctx) html(s string) {
 }
 
 // no_content answers with a 204 and no body.
-pub fn (mut c Ctx) no_content() {
+pub fn (mut c Response) no_content() {
 	c.status = 204
 	c.body = Text{}
 	c.content_type = ''
 }
 
 // file sets a body the adapter sends from disk. The content type is guessed from
-// the extension; a `Content-Type` header set through `Ctx` overrides it.
-pub fn (mut c Ctx) file(path string) {
+// the extension; a `Content-Type` header set through `c.resp` overrides it.
+pub fn (mut c Response) file(path string) {
 	c.body = File{
 		path: path
 	}
@@ -130,13 +161,13 @@ pub fn (mut c Ctx) file(path string) {
 // stream sets a body the adapter produces after the head is written. Each
 // `write` reaches the client as it happens, so the producer decides the pace:
 //
-//	c.stream(fn (mut w vix.StreamWriter) ! {
+//	c.resp.stream(fn (mut w vix.StreamWriter) ! {
 //		w.write('hello'.bytes())!
 //	})
 //
 // The content type is `application/octet-stream` unless a `Content-Type` header
 // is set.
-pub fn (mut c Ctx) stream(produce StreamProducer) {
+pub fn (mut c Response) stream(produce StreamProducer) {
 	c.body = Stream{
 		produce: produce
 	}
@@ -145,7 +176,7 @@ pub fn (mut c Ctx) stream(produce StreamProducer) {
 
 // snapshot returns the finished response as a value. It is what `App.serve`
 // returns to a test; a handler never calls it.
-pub fn (c &Ctx) snapshot() Reply {
+pub fn (c &Response) snapshot() Reply {
 	return Reply{c.status, c.content_type, c.body}
 }
 
@@ -201,7 +232,7 @@ fn cookie_header(name string, value string, opts CookieOpts) string {
 }
 
 // redirect answers with a 302 and a `Location` header, and no body.
-pub fn (mut c Ctx) redirect(url string) ! {
+pub fn (mut c Response) redirect(url string) ! {
 	c.status = 302
 	c.body = Text{}
 	c.content_type = ''
@@ -212,10 +243,10 @@ pub fn (mut c Ctx) redirect(url string) ! {
 // `Cache-Control: no-cache`. The producer writes whole events, each one a
 // `data:` line and a blank line:
 //
-//	c.sse(fn (mut w vix.StreamWriter) ! {
+//	c.resp.sse(fn (mut w vix.StreamWriter) ! {
 //		w.write('data: hello\n\n'.bytes())!
 //	})!
-pub fn (mut c Ctx) sse(produce StreamProducer) ! {
+pub fn (mut c Response) sse(produce StreamProducer) ! {
 	c.append_header(.content_type, content_type_events)!
 	c.append_header(.cache_control, 'no-cache')!
 	c.body = Stream{
@@ -229,6 +260,6 @@ pub fn (mut c Ctx) sse(produce StreamProducer) ! {
 // `,` or a space, otherwise the browser truncates what it cannot parse.
 // `same_site: .none` requires `secure: true`, otherwise the browser drops the
 // cookie; a negative `max_age` deletes it.
-pub fn (mut c Ctx) set_cookie(name string, value string, opts CookieOpts) ! {
+pub fn (mut c Response) set_cookie(name string, value string, opts CookieOpts) ! {
 	c.append_header(.set_cookie, cookie_header(name, value, opts))!
 }

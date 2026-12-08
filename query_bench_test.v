@@ -21,7 +21,9 @@ fn bench_fixture() Ctx {
 		body:    'hello world'.bytes()
 	}
 	return Ctx{
-		raw: raw
+		req: Request{
+			raw: raw
+		}
 	}
 }
 
@@ -80,28 +82,28 @@ fn test_query_bench() {
 	}
 	mut checksum := 0
 	checksum += bench_run('query hit (3rd of 5 pairs)', fn (mut c Ctx) int {
-		return c.query('c').len
+		return c.req.query('c').len
 	})
 	checksum += bench_run('query miss (5 pairs)', fn (mut c Ctx) int {
-		return c.query('zz').len
+		return c.req.query('zz').len
 	})
 	checksum += bench_run('query_string', fn (mut c Ctx) int {
-		return c.query_string().len
+		return c.req.query_string().len
 	})
 	checksum += bench_run('header hit (materialized)', fn (mut c Ctx) int {
-		return c.header_custom('x-token').len
+		return c.req.header_custom('x-token').len
 	})
 	checksum += bench_run('path cached', fn (mut c Ctx) int {
-		return c.path().len
+		return c.req.path().len
 	})
 	checksum += bench_run('body_str cached', fn (mut c Ctx) int {
-		return c.body_str().len
+		return c.req.body_str().len
 	})
 	checksum += bench_run('REJECTED materialize []ParamKV', fn (mut c Ctx) int {
-		return bench_materialize(c.raw.query).len
+		return bench_materialize(c.req.raw.query).len
 	})
 	checksum += bench_run('REJECTED urllib.parse_query', fn (mut c Ctx) int {
-		v := urllib.parse_query(c.raw.query.bytestr()) or { return 0 }
+		v := urllib.parse_query(c.req.raw.query.bytestr()) or { return 0 }
 		return v.len
 	})
 	println('checksum: ${checksum}')

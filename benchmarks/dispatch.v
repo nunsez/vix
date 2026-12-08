@@ -32,7 +32,7 @@ fn dispatch_app(state &State) !&vix.App {
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/users/{id}', fn (mut c vix.Ctx) ! {
 			c.app[State]().hit()
-			c.text(c.param('id'))
+			c.resp.text(c.req.param('id'))
 		})!
 	})!
 	return app

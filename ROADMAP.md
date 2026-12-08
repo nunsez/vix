@@ -389,7 +389,8 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** a test pins the canonical spelling of every value, and `header(.x)` is
   proven equal to `header_custom('X')`.
 
-**Public API:** `Ctx`, `Method`, `Reply`, `Body`, `Text`, `File`, `Stream`, `CookieOpts`,
+**Public API:** `Ctx`, `Request`, `Response`, `Method`, `Reply`, `Body`, `Text`, `File`, `Stream`,
+`CookieOpts`,
 `SameSite`, `HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Plug`, `before`, `compose`,
 `json`, `text`, `html`, `redirect`, `no_content`, `file`, `fail`.
 

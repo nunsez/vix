@@ -85,7 +85,7 @@ fn test_worker_state_leases_a_slot_per_request() {
 			if !worker_wait(&probe.arrived, 2) {
 				return fail(status: 500, message: 'the second request never arrived')
 			}
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	done := chan Reply{}
@@ -112,7 +112,7 @@ fn test_worker_state_is_returned_to_the_pool() {
 		r.get('/slot', fn (mut c Ctx) ! {
 			mut buf := c.worker_state[WorkerBuf]()
 			buf.touched = 1
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	for i in 0 .. 3 {
@@ -141,12 +141,12 @@ fn test_worker_state_expires_with_the_request() {
 	app.routes(fn (mut r Router) ! {
 		r.get('/slot', fn (mut c Ctx) ! {
 			_ := c.worker_state[WorkerBuf]()
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	mut c := Ctx{}
 	app.serve_into(mut c, worker_request())
-	assert c.status == 200, 'expected 200, got ${c.status}'
+	assert c.resp.status == 200, 'expected 200, got ${c.resp.status}'
 	mut panicked := false
 	worker_panics(&panicked, fn [mut c] () {
 		_ := c.worker_state[WorkerBuf]()
@@ -162,7 +162,7 @@ fn test_worker_state_factory_panic_is_a_500() {
 	app.routes(fn (mut r Router) ! {
 		r.get('/slot', fn (mut c Ctx) ! {
 			_ := c.worker_state[WorkerBuf]()
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	resp := app.serve(worker_request())

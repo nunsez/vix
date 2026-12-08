@@ -26,7 +26,7 @@ fn app_fixture(db &TestDB) !&App {
 	app.routes(fn (mut r Router) ! {
 		r.get('/users', fn (mut c Ctx) ! {
 			c.app[TestApp]().db.hit()
-			c.text('${c.method().str()} ${c.route()}')
+			c.resp.text('${c.req.method().str()} ${c.req.route()}')
 		})!
 	})!
 	return app
@@ -49,7 +49,7 @@ fn app_body_text(r Reply) string {
 }
 
 fn app_ok_handler(mut c Ctx) ! {
-	c.text('ok')
+	c.resp.text('ok')
 }
 
 fn test_dispatch_serves_a_registered_route() {
@@ -77,7 +77,7 @@ fn test_the_app_pointer_reaches_the_handler() {
 	app.routes(fn [state] (mut r Router) ! {
 		r.get('/x', fn [state] (mut c Ctx) ! {
 			assert c.app[TestApp]() == state, 'the handler must see the struct passed to new'
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	assert app.serve(raw_request('GET', '/x')).status == 200
@@ -97,7 +97,7 @@ fn test_a_handler_builds_a_link_from_the_app_it_captured() {
 	})
 	app.routes(fn [app] (mut r Router) ! {
 		r.get(AppLinkRoute.user, fn [app] (mut c Ctx) ! {
-			c.text(app.path_for('later', {})!)
+			c.resp.text(app.path_for('later', {})!)
 		})!
 		r.get('/later', app_ok_handler, name: 'later')!
 	})!
@@ -110,7 +110,7 @@ fn test_a_handler_builds_a_link_from_the_app_it_captured() {
 // which captured the app, so a route needs no inline closure.
 fn app_link_handler(app &App) Handler {
 	return fn [app] (mut c Ctx) ! {
-		c.text(app.path_for('later', {})!)
+		c.resp.text(app.path_for('later', {})!)
 	}
 }
 
@@ -129,7 +129,7 @@ fn test_a_named_handler_reaches_the_app_through_a_factory() {
 // the router through the context, which is the shape a function in another file
 // or a controller method without an `app` field can use.
 fn app_link_plain(mut c Ctx) ! {
-	c.text(c.path_for('later', {})!)
+	c.resp.text(c.path_for('later', {})!)
 }
 
 fn test_a_plain_handler_links_through_the_context() {
@@ -149,7 +149,7 @@ fn test_a_plain_handler_builds_an_absolute_url() {
 	}).configure(base_url: 'https://api.example.com')
 	app.routes(fn (mut r Router) ! {
 		r.get(AppLinkRoute.user, fn (mut c Ctx) ! {
-			c.text(c.url_for('later', {})!)
+			c.resp.text(c.url_for('later', {})!)
 		})!
 		r.get('/later', app_ok_handler, name: 'later')!
 	})!
@@ -222,9 +222,9 @@ fn test_a_wrong_method_is_a_405_with_allow() {
 	app := app_fixture(&TestDB{})!
 	mut c := Ctx{}
 	app.serve_into(mut c, raw_request('POST', '/users'))
-	resp := c.snapshot()
+	resp := c.resp.snapshot()
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
-	assert header_value(c.resp_headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp_headers,
+	assert header_value(c.resp.headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp.headers,
 		'Allow')
 }
 
@@ -235,9 +235,9 @@ fn test_options_is_answered_with_allow() {
 	app := app_fixture(&TestDB{})!
 	mut c := Ctx{}
 	app.serve_into(mut c, raw_request('OPTIONS', '/users'))
-	resp := c.snapshot()
+	resp := c.resp.snapshot()
 	assert resp.status == 204, 'expected 204, got ${resp.status}'
-	assert header_value(c.resp_headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp_headers,
+	assert header_value(c.resp.headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp.headers,
 		'Allow')
 }
 
@@ -247,10 +247,10 @@ fn test_a_registered_options_route_wins() {
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/users', fn (mut c Ctx) ! {
-			c.text('get')
+			c.resp.text('get')
 		})!
 		r.options('/users', fn (mut c Ctx) ! {
-			c.text('explicit')
+			c.resp.text('explicit')
 		})!
 	})!
 	resp := app.serve(raw_request('OPTIONS', '/users'))
@@ -259,7 +259,7 @@ fn test_a_registered_options_route_wins() {
 	// The 405 of the same path lists the registered OPTIONS once.
 	mut wrong_ctx := Ctx{}
 	app.serve_into(mut wrong_ctx, raw_request('POST', '/users'))
-	assert header_value(wrong_ctx.resp_headers, 'Allow') == 'GET, OPTIONS', header_value(wrong_ctx.resp_headers,
+	assert header_value(wrong_ctx.resp.headers, 'Allow') == 'GET, OPTIONS', header_value(wrong_ctx.resp.headers,
 		'Allow')
 }
 
@@ -271,20 +271,20 @@ fn test_allow_lists_every_method_of_the_path() {
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/users', fn (mut c Ctx) ! {
-			c.text('get')
+			c.resp.text('get')
 		})!
 		r.post('/users', fn (mut c Ctx) ! {
-			c.text('post')
+			c.resp.text('post')
 		})!
 	})!
 	mut wrong_ctx := Ctx{}
 	app.serve_into(mut wrong_ctx, raw_request('DELETE', '/users'))
-	assert header_value(wrong_ctx.resp_headers, 'Allow') == 'GET, POST, OPTIONS', header_value(wrong_ctx.resp_headers,
+	assert header_value(wrong_ctx.resp.headers, 'Allow') == 'GET, POST, OPTIONS', header_value(wrong_ctx.resp.headers,
 		'Allow')
 	mut options_ctx := Ctx{}
 	app.serve_into(mut options_ctx, raw_request('OPTIONS', '/users'))
-	assert options_ctx.status == 204, 'expected 204, got ${options_ctx.status}'
-	assert header_value(options_ctx.resp_headers, 'Allow') == 'GET, POST, OPTIONS', header_value(options_ctx.resp_headers,
+	assert options_ctx.resp.status == 204, 'expected 204, got ${options_ctx.resp.status}'
+	assert header_value(options_ctx.resp.headers, 'Allow') == 'GET, POST, OPTIONS', header_value(options_ctx.resp.headers,
 		'Allow')
 }
 
@@ -308,7 +308,7 @@ fn test_a_path_parameter_reaches_the_handler() {
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/users/{id}', fn (mut c Ctx) ! {
-			c.text(c.param('id'))
+			c.resp.text(c.req.param('id'))
 		})!
 	})!
 	resp := app.serve(raw_request('GET', '/users/42'))

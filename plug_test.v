@@ -24,13 +24,13 @@ fn (mut l Log) add(entry string) {
 }
 
 fn ok_handler(mut c Ctx) ! {
-	c.text('ok')
+	c.resp.text('ok')
 }
 
 fn counting_handler(counter &Counter) Handler {
 	return fn [counter] (mut c Ctx) ! {
 		counter.inc()
-		c.text('ok')
+		c.resp.text('ok')
 	}
 }
 
@@ -66,7 +66,7 @@ fn rejecting_plug(log &Log) Plug {
 	return fn [log] (_ Handler) Handler {
 		return fn [log] (mut c Ctx) ! {
 			log.add('rejected')
-			c.status(401)
+			c.resp.status(401)
 		}
 	}
 }
@@ -122,9 +122,9 @@ fn stream_status_plug(log &Log, code int) Plug {
 	return fn [log, code] (next Handler) Handler {
 		return fn [log, code, next] (mut c Ctx) ! {
 			next(mut c)!
-			if c.body is Stream {
+			if c.resp.body is Stream {
 				log.add('before-start')
-				c.status(code)
+				c.resp.status(code)
 			}
 		}
 	}
@@ -133,7 +133,7 @@ fn stream_status_plug(log &Log, code int) Plug {
 // stream_handler returns a response whose body the adapter produces after the
 // headers are written.
 fn stream_handler(mut c Ctx) ! {
-	c.stream(StreamProducer(unsafe { nil }))
+	c.resp.stream(StreamProducer(unsafe { nil }))
 }
 
 fn test_compose_builds_each_layer_once() {
@@ -172,7 +172,7 @@ fn test_plug_short_circuits() {
 		assert false, 'the rejecting plug returns a response, not an error'
 		return
 	}
-	assert c.status == 401
+	assert c.resp.status == 401
 	assert calls.n == 0, 'the handler must not run after a short circuit'
 	assert log.entries == ['rejected'], log.entries.str()
 }
@@ -268,7 +268,7 @@ fn test_a_plug_rewrites_the_status_of_a_stream_before_it_starts() {
 	h := compose([stream_status_plug(log, 206)], stream_handler)
 	mut c := Ctx{}
 	h(mut c)!
-	assert c.status == 206, 'expected 206, got ${c.status}'
-	assert c.body is Stream, 'the rewrite must keep the stream body'
+	assert c.resp.status == 206, 'expected 206, got ${c.resp.status}'
+	assert c.resp.body is Stream, 'the rewrite must keep the stream body'
 	assert log.entries == ['before-start'], log.entries.str()
 }

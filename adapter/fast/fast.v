@@ -125,24 +125,24 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	// rejection below on the normal heap.
 	map_request(mut w.raw, req) or {
 		mut bad := vix.Ctx{}
-		bad.status = 400
-		bad.text('malformed chunked request body')
+		bad.resp.status = 400
+		bad.resp.text('malformed chunked request body')
 		write_response(mut out, &bad, w.raw.method)
 		return .done
 	}
 	arena := arena_begin()
 	mut ctx := vix.Ctx{}
-	ctx.resp_headers = w.headers
+	ctx.resp.headers = w.headers
 	endpoint.app.serve_into(mut ctx, &w.raw)
-	w.headers = ctx.resp_headers
+	w.headers = ctx.resp.headers
 	served := &ctx
-	match served.body {
+	match served.resp.body {
 		vix.File {
 			// The reactor opens the file after this function returns, so a path that
 			// lives in the arena is copied into the worker buffer before the scope is
 			// freed.
 			arena_leave(arena)
-			path := stable_path(mut w.path_buf, arena, served.body.path)
+			path := stable_path(mut w.path_buf, arena, served.resp.body.path)
 			write_file(mut out, served, &w.raw, mut ctl, path)
 			arena_free_after(arena)
 		}

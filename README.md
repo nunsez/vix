@@ -21,13 +21,13 @@ import vix
 import vix.adapter.fast
 
 fn hello(mut c vix.Ctx) ! {
-	c.text('hello')
+	c.resp.text('hello')
 }
 
 // A plug is any function from a handler to a handler.
 fn traced(next vix.Handler) vix.Handler {
 	return fn [next] (mut c vix.Ctx) ! {
-		c.append_header_custom('X-Request-Id', 'abc123')!
+		c.resp.append_header_custom('X-Request-Id', 'abc123')!
 		next(mut c)!
 	}
 }

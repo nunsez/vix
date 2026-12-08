@@ -39,29 +39,29 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 		r.get('/probe', fn (mut c vix.Ctx) ! {
 			// Nothing in this chain reads a header, so the raw block must not have
 			// been split into HeaderKV. A non-zero slice means a copy happened.
-			if c.headers.len != 0 {
-				c.text('copied')
+			if c.req.headers.len != 0 {
+				c.resp.text('copied')
 			}
-			c.text('no-copies')
+			c.resp.text('no-copies')
 		})!
 		r.get('/echo', fn (mut c vix.Ctx) ! {
-			c.text(c.header_custom('X-Probe-19'))
+			c.resp.text(c.req.header_custom('X-Probe-19'))
 		})!
 		r.get('/file', fn [state] (mut c vix.Ctx) ! {
-			c.file(state.file_path)
+			c.resp.file(state.file_path)
 		})!
 		r.head('/file', fn [state] (mut c vix.Ctx) ! {
-			c.file(state.file_path)
+			c.resp.file(state.file_path)
 		})!
 		r.get('/events', fn (mut c vix.Ctx) ! {
-			c.sse(fn (mut w vix.StreamWriter) ! {
+			c.resp.sse(fn (mut w vix.StreamWriter) ! {
 				for i in 1 .. 4 {
 					w.write('data: event-${i}\n\n'.bytes())!
 				}
 			})!
 		})!
 		r.get('/forever', fn [state] (mut c vix.Ctx) ! {
-			c.stream(fn [state] (mut w vix.StreamWriter) ! {
+			c.resp.stream(fn [state] (mut w vix.StreamWriter) ! {
 				for _ in 0 .. 1000 {
 					w.write('tick\n'.bytes()) or { break }
 					stdatomic.fetch_add_u64(&state.stream.chunks, 1)
@@ -71,24 +71,24 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 			})
 		})!
 		r.get('/panic', fn (mut c vix.Ctx) ! {
-			c.stream(fn (mut w vix.StreamWriter) ! {
+			c.resp.stream(fn (mut w vix.StreamWriter) ! {
 				w.write('data: one\n\n'.bytes())!
 				panic('boom')
 			})
 		})!
 		r.post('/body', fn (mut c vix.Ctx) ! {
-			c.text(c.body_str())
+			c.resp.text(c.req.body_str())
 		})!
 		r.post('/raw-body', fn (mut c vix.Ctx) ! {
-			c.text(c.raw_body().bytestr())
+			c.resp.text(c.req.raw_body().bytestr())
 		})!
 		r.get('/range', fn (mut c vix.Ctx) ! {
-			c.text(c.header(.range))
+			c.resp.text(c.req.header(.range))
 		})!
 		r.get('/slow', fn [state] (mut c vix.Ctx) ! {
 			stdatomic.store_u64(&state.entered, 1)
 			time.sleep(100 * time.millisecond)
-			c.text('done')
+			c.resp.text('done')
 		})!
 	})!
 	return app
@@ -770,9 +770,9 @@ fn with_status(r vix.Reply, code int) vix.Reply {
 // real writer with the shape the dispatcher produces.
 fn ctx_of(response vix.Reply) vix.Ctx {
 	mut c := vix.Ctx{}
-	c.status = response.status
-	c.body = response.body
-	c.content_type = response.content_type
+	c.resp.status = response.status
+	c.resp.body = response.body
+	c.resp.content_type = response.content_type
 	return c
 }
 
@@ -810,8 +810,8 @@ fn test_dechunk_rejects_a_truncated_chunk() {
 fn test_write_response_drops_a_header_with_a_line_break() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}
-	c.append_header_custom('X-Bad', 'a\r\nInjected: 1') or {}
-	c.text('ok')
+	c.resp.append_header_custom('X-Bad', 'a\r\nInjected: 1') or {}
+	c.resp.text('ok')
 	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert !text.contains('Injected'), 'expected the line break to be rejected, got ${text}'
@@ -822,8 +822,8 @@ fn test_write_response_drops_a_header_with_a_line_break() {
 fn test_write_response_writes_content_length_once() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}
-	c.append_header(.content_length, '99')!
-	c.text('hi')
+	c.resp.append_header(.content_length, '99')!
+	c.resp.text('hi')
 	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert text.count('Content-Length') == 1, 'expected one Content-Length, got ${text}'
@@ -886,8 +886,8 @@ fn test_write_file_lets_the_handler_override_the_type() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
 	mut c := vix.Ctx{}
-	c.append_header(.content_type, 'text/x-custom')!
-	c.file(path)
+	c.resp.append_header(.content_type, 'text/x-custom')!
+	c.resp.file(path)
 	write_file(mut out, &c, &vix.RawRequest{
 		method: 'GET'.bytes()
 	}, mut ctl, path)
@@ -1148,10 +1148,10 @@ fn temp_file(name string, content string) !string {
 fn test_write_response_drops_the_transport_headers() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}
-	c.append_header(.transfer_encoding, 'chunked')!
-	c.append_header(.connection, 'close')!
-	c.append_header_custom('content-length', '99')!
-	c.text('hi')
+	c.resp.append_header(.transfer_encoding, 'chunked')!
+	c.resp.append_header(.connection, 'close')!
+	c.resp.append_header_custom('content-length', '99')!
+	c.resp.text('hi')
 	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert !text.contains('Transfer-Encoding'), 'expected no Transfer-Encoding, got ${text}'
@@ -1175,8 +1175,8 @@ fn test_write_response_writes_a_zero_length_for_an_empty_body() {
 fn test_write_response_keeps_repeated_headers_in_order() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}
-	c.append_header(.set_cookie, 'a=1')!
-	c.append_header(.set_cookie, 'b=2')!
+	c.resp.append_header(.set_cookie, 'a=1')!
+	c.resp.append_header(.set_cookie, 'b=2')!
 	write_response(mut out, &c, 'GET'.bytes())
 	text := out.bytestr()
 	assert text.contains('Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n'), 'expected both cookies in order, got ${text}'
@@ -1189,13 +1189,13 @@ fn test_write_response_keeps_repeated_headers_in_order() {
 fn test_write_response_matches_the_wire_bytes() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}
-	c.append_header(.content_type, 'text/plain; charset=utf-8')!
-	c.append_header_custom('X-Trace', 'abc')!
-	c.status = 201
-	c.body = vix.Text{
+	c.resp.append_header(.content_type, 'text/plain; charset=utf-8')!
+	c.resp.append_header_custom('X-Trace', 'abc')!
+	c.resp.status = 201
+	c.resp.body = vix.Text{
 		value: 'hi'
 	}
-	c.content_type = ''
+	c.resp.content_type = ''
 	write_response(mut out, &c, 'GET'.bytes())
 	expected := 'HTTP/1.1 201 Created\r\n' +
 		'Content-Type: text/plain; charset=utf-8\r\n' +

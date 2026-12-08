@@ -21,7 +21,7 @@ struct UrlForCase {
 }
 
 fn link_handler(mut c Ctx) ! {
-	c.text('ok')
+	c.resp.text('ok')
 }
 
 fn new_link_router() Router {

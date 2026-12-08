@@ -3,7 +3,7 @@ module vix
 import strings
 
 // The response header block is a byte buffer of "Name: value\r\n" lines owned by
-// the adapter and reused across requests. A handler writes it through `Ctx`, and
+// the adapter and reused across requests. A handler writes it through `c.resp`, and
 // the adapter serializes it after the chain returns, so a plug may add a header
 // before or after `next`. Writing bytes instead of a list of pairs is what keeps
 // a response allocation-free: a header costs one append, not a slice growth.
@@ -16,14 +16,14 @@ import strings
 // Prefer this over `append_header_custom`: the enum form checks the transport
 // headers and `Content-Type` by comparing the value, while the string form folds
 // the name case-insensitively four times.
-pub fn (mut c Ctx) append_header(name HeaderName, value string) ! {
+pub fn (mut c Response) append_header(name HeaderName, value string) ! {
 	c.write_named_header(name, value, false)!
 }
 
 // append_header_custom is `append_header` for a name `HeaderName` does not
 // spell. A name or value with a line break is rejected, because it would let a
 // value split the response; a transport header is ignored, as in `append_header`.
-pub fn (mut c Ctx) append_header_custom(name string, value string) ! {
+pub fn (mut c Response) append_header_custom(name string, value string) ! {
 	c.append_header_raw(name, value, false)!
 }
 
@@ -31,69 +31,69 @@ pub fn (mut c Ctx) append_header_custom(name string, value string) ! {
 // when it is absent. It scans the block once, so it costs more than
 // `append_header` and is meant for the default-then-override case, not for the
 // hot path. Like `append_header`, the enum form is the cheaper one.
-pub fn (mut c Ctx) set_header(name HeaderName, value string) ! {
+pub fn (mut c Response) set_header(name HeaderName, value string) ! {
 	c.write_named_header(name, value, true)!
 }
 
 // set_header_custom is `set_header` for a name `HeaderName` does not spell.
-pub fn (mut c Ctx) set_header_custom(name string, value string) ! {
+pub fn (mut c Response) set_header_custom(name string, value string) ! {
 	c.append_header_raw(name, value, true)!
 }
 
 // delete_header removes every value of `name`. It scans the block once and does
 // nothing when the header is absent.
-pub fn (mut c Ctx) delete_header(name HeaderName) {
+pub fn (mut c Response) delete_header(name HeaderName) {
 	c.delete_header_custom(name.str())
 }
 
 // delete_header_custom is `delete_header` for a name `HeaderName` does not spell.
-pub fn (mut c Ctx) delete_header_custom(name string) {
-	mut out := []u8{cap: c.resp_headers.len}
+pub fn (mut c Response) delete_header_custom(name string) {
+	mut out := []u8{cap: c.headers.len}
 	mut at := 0
-	for at < c.resp_headers.len {
-		end := header_line_end(c.resp_headers, at)
-		if !header_name_matches(c.resp_headers, at, end, name) {
-			out << c.resp_headers[at..end + 2]
+	for at < c.headers.len {
+		end := header_line_end(c.headers, at)
+		if !header_name_matches(c.headers, at, end, name) {
+			out << c.headers[at..end + 2]
 		}
 		at = end + 2
 	}
-	c.resp_headers = out
+	c.headers = out
 	if strings.equal_fold(name, HeaderName.content_type.str()) {
 		c.content_type_set = false
 	}
 }
 
-// resp_content_type returns the content type the adapter writes for the body:
+// content_type_or returns the content type the adapter writes for the body:
 // an empty string when a handler set `Content-Type` itself, and `fallback`
 // otherwise. The builder's default is a fallback, not a header, so an explicit
 // header always wins without the adapter scanning the block.
-pub fn (c &Ctx) resp_content_type(fallback string) string {
+pub fn (c &Response) content_type_or(fallback string) string {
 	if c.content_type_set {
 		return ''
 	}
 	return fallback
 }
 
-// resp_header returns the first value of a response header the chain wrote, or
+// header returns the first value of a response header the chain wrote, or
 // `''`. It is the read side of `append_header`: a plug can inspect what an inner
 // layer set, and a test needs no parsed response.
-pub fn (c &Ctx) resp_header(name HeaderName) string {
-	return header_value(c.resp_headers, name.str())
+pub fn (c &Response) header(name HeaderName) string {
+	return header_value(c.headers, name.str())
 }
 
-// resp_header_custom is `resp_header` for a name `HeaderName` does not spell.
-pub fn (c &Ctx) resp_header_custom(name string) string {
-	return header_value(c.resp_headers, name)
+// header_custom is `header` for a name `HeaderName` does not spell.
+pub fn (c &Response) header_custom(name string) string {
+	return header_value(c.headers, name)
 }
 
-// resp_header_values returns every value of `name` in order, which is what a
+// header_values returns every value of `name` in order, which is what a
 // repeated header such as `Set-Cookie` needs.
-pub fn (c &Ctx) resp_header_values(name HeaderName) []string {
-	return header_values(c.resp_headers, name.str())
+pub fn (c &Response) header_values(name HeaderName) []string {
+	return header_values(c.headers, name.str())
 }
 
 // header_value returns the first value of `name` in a raw response header block,
-// the bytes `Ctx.resp_headers` holds, or `''`. A test reads a finished response
+// the bytes `Response.headers` holds, or `''`. A test reads a finished response
 // through this or through `TestResponse.header`.
 pub fn header_value(block []u8, name string) string {
 	mut at := 0
@@ -122,16 +122,16 @@ pub fn header_values(block []u8, name string) []string {
 	return out
 }
 
-// resp_content_type_is_set reports whether a handler set `Content-Type` itself,
+// content_type_is_set reports whether a handler set `Content-Type` itself,
 // which the adapter needs to choose between that header and the body's default.
-pub fn (c &Ctx) resp_content_type_is_set() bool {
+pub fn (c &Response) content_type_is_set() bool {
 	return c.content_type_set
 }
 
 // write_named_header validates and writes one header whose name the enum spells.
 // The transport filter and the `Content-Type` flag are value comparisons here,
 // where the string form needs a case-insensitive fold for each of them.
-fn (mut c Ctx) write_named_header(name HeaderName, value string, replace bool) ! {
+fn (mut c Response) write_named_header(name HeaderName, value string, replace bool) ! {
 	raw := name.str()
 	if !valid_response_header(raw, value) {
 		return error('response header "${raw}" contains a line break')
@@ -148,7 +148,7 @@ fn (mut c Ctx) write_named_header(name HeaderName, value string, replace bool) !
 // append_header_raw validates and writes one header by a name the enum does not
 // spell, replacing the existing values when `replace` is set. Every check is a
 // case-insensitive string comparison, which is why the enum form is cheaper.
-fn (mut c Ctx) append_header_raw(name string, value string, replace bool) ! {
+fn (mut c Response) append_header_raw(name string, value string, replace bool) ! {
 	if name == '' {
 		return error('response header name is empty')
 	}
@@ -166,36 +166,36 @@ fn (mut c Ctx) append_header_raw(name string, value string, replace bool) ! {
 
 // write_header appends the header, or replaces every existing value when
 // `replace` is set.
-fn (mut c Ctx) write_header(name string, value string, replace bool) {
+fn (mut c Response) write_header(name string, value string, replace bool) {
 	if replace {
 		c.replace_header(name, value)
 		return
 	}
-	write_header_line(mut c.resp_headers, name, value)
+	write_header_line(mut c.headers, name, value)
 }
 
 // replace_header rewrites the block with one value of `name`, keeping the order
 // of the other lines and dropping the duplicates.
-fn (mut c Ctx) replace_header(name string, value string) {
-	mut out := []u8{cap: c.resp_headers.len + value.len + 4}
+fn (mut c Response) replace_header(name string, value string) {
+	mut out := []u8{cap: c.headers.len + value.len + 4}
 	mut at := 0
 	mut replaced := false
-	for at < c.resp_headers.len {
-		end := header_line_end(c.resp_headers, at)
-		if header_name_matches(c.resp_headers, at, end, name) {
+	for at < c.headers.len {
+		end := header_line_end(c.headers, at)
+		if header_name_matches(c.headers, at, end, name) {
 			if !replaced {
 				write_header_line(mut out, name, value)
 				replaced = true
 			}
 		} else {
-			out << c.resp_headers[at..end + 2]
+			out << c.headers[at..end + 2]
 		}
 		at = end + 2
 	}
 	if !replaced {
 		write_header_line(mut out, name, value)
 	}
-	c.resp_headers = out
+	c.headers = out
 }
 
 // write_header_line appends one "Name: value\r\n" line to `out`.

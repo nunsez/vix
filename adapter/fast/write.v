@@ -44,20 +44,20 @@ struct Head {
 // memory; a `Reply` whose body is one of them reaches this function only as a
 // replacement it built itself.
 fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
-	body := match c.body {
-		vix.Text { c.body.value }
+	body := match c.resp.body {
+		vix.Text { c.resp.body.value }
 		else { '' }
 	}
 	head := Head{
-		status:       c.status
-		headers:      c.resp_headers
-		content_type: c.resp_content_type(c.content_type)
+		status:       c.resp.status
+		headers:      c.resp.headers
+		content_type: c.resp.content_type_or(c.resp.content_type)
 		length:       i64(body.len)
 	}
 	// A 204 and a 304 are terminated by the header section and must not carry a
 	// body. The check is on the final status, so a replacement response keeps its
 	// own framing.
-	with_body := !bodyless(c.status) && !is_head(method)
+	with_body := !bodyless(c.resp.status) && !is_head(method)
 	// One pass: the header block is already a byte slice, so the only unknown is
 	// the fixed part of the head — the status line, the framing and the closing
 	// line — which is bounded by 128 bytes. Reserving it up front removes the
@@ -97,27 +97,27 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 	info := os.stat(path) or {
 		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
 		mut fail := vix.Ctx{}
-		fail.status = 500
-		fail.text('the file cannot be read')
+		fail.resp.status = 500
+		fail.resp.text('the file cannot be read')
 		write_response(mut out, &fail, raw.method)
 		return
 	}
 	size := info.size
-	content_type := c.resp_content_type(c.content_type)
-	resolved_type := resolve_content_type(c.resp_headers, content_type, mime_for(path))
+	content_type := c.resp.content_type_or(c.resp.content_type)
+	resolved_type := resolve_content_type(c.resp.headers, content_type, mime_for(path))
 	// Range applies to a plain 200 only: a status the handler chose, and a 204 or
 	// 304, keep their own framing.
-	if c.status == 200 && !bodyless(c.status) {
+	if c.resp.status == 200 && !bodyless(c.resp.status) {
 		rng := parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
 		match rng.kind {
 			.partial {
-				write_range(mut out, raw.method, c.resp_headers, resolved_type, rng, size, path)
+				write_range(mut out, raw.method, c.resp.headers, resolved_type, rng, size, path)
 				return
 			}
 			.unsatisfiable {
 				head := Head{
 					status:  416
-					headers: c.resp_headers
+					headers: c.resp.headers
 					extra:   '${vix.HeaderName.content_range.str()}: bytes */${size}\r\n'
 				}
 				write_head(mut out, head)
@@ -127,8 +127,8 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 		}
 	}
 	head := Head{
-		status:       c.status
-		headers:      c.resp_headers
+		status:       c.resp.status
+		headers:      c.resp.headers
 		content_type: resolved_type
 		extra:        '${vix.HeaderName.accept_ranges.str()}: bytes\r\n'
 		length:       size
@@ -136,7 +136,7 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 	write_head(mut out, head)
 	// HEAD carries the length of the GET response and no body, and a bodyless
 	// status has no body either, so neither asks the transport for the file.
-	if !bodyless(c.status) && !is_head(raw.method) && size > 0 {
+	if !bodyless(c.resp.status) && !is_head(raw.method) && size > 0 {
 		ctl.file_path = path
 	}
 }
@@ -161,8 +161,8 @@ fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng
 	body := read_file_range(path, rng.start, int(rng.length)) or {
 		eprintln('${err_prefix}cannot read "${path}" bytes ${rng.start}-${last}: ${err.msg()}')
 		mut fail := vix.Ctx{}
-		fail.status = 500
-		fail.text('the file cannot be read')
+		fail.resp.status = 500
+		fail.resp.text('the file cannot be read')
 		write_response(mut out, &fail, method)
 		return
 	}
@@ -281,29 +281,29 @@ fn read_file_range(path string, start i64, length int) ![]u8 {
 // because `out` is the connection buffer and must not live in the scope that is
 // about to be freed. The caller frees the scope afterwards either way.
 fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
-	produce := match c.body {
-		vix.Stream { c.body.produce }
+	produce := match c.resp.body {
+		vix.Stream { c.resp.body.produce }
 		else { vix.StreamProducer(unsafe { nil }) }
 	}
 	if produce == unsafe { nil } {
 		eprintln('${err_prefix}a Stream response carries no producer')
 		arena_leave(arena)
 		mut fail := vix.Ctx{}
-		fail.status = 500
-		fail.text('the stream has no producer')
+		fail.resp.status = 500
+		fail.resp.text('the stream has no producer')
 		write_response(mut out, &fail, method)
 		return
 	}
 	// A HEAD and a bodyless status end at the empty line: the connection stays with
 	// the reactor, so the response must not promise a close the adapter does not
 	// perform.
-	close := !bodyless(c.status) && !is_head(method)
+	close := !bodyless(c.resp.status) && !is_head(method)
 	head := Head{
-		status:       c.status
-		headers:      c.resp_headers
-		content_type: resolve_content_type(c.resp_headers, c.resp_content_type(c.content_type),
+		status:       c.resp.status
+		headers:      c.resp.headers
+		content_type: resolve_content_type(c.resp.headers, c.resp.content_type_or(c.resp.content_type),
 			content_type_binary)
-		chunked:      !bodyless(c.status)
+		chunked:      !bodyless(c.resp.status)
 		close:        close
 	}
 	if !close {

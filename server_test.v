@@ -96,7 +96,7 @@ fn stop_async(app &App, done chan bool) {
 fn serve_with_headers(app &App, raw &RawRequest) (Reply, []u8) {
 	mut c := Ctx{}
 	app.serve_into(mut c, raw)
-	return c.snapshot(), c.resp_headers.clone()
+	return c.resp.snapshot(), c.resp.headers.clone()
 }
 
 // wait_until polls `check` until it is true or the deadline passes. The shutdown
@@ -119,7 +119,7 @@ fn server_app(state &ServerState) !&App {
 	app.routes(fn (mut r Router) ! {
 		r.get('/users', fn (mut c Ctx) ! {
 			c.app[ServerState]().hit()
-			c.text('${c.method().str()} ${c.route()}')
+			c.resp.text('${c.req.method().str()} ${c.req.route()}')
 		})!
 	})!
 	return app
@@ -209,11 +209,11 @@ fn slow_app(state &ServerState, started chan bool, released chan bool) !&App {
 			started <- true
 			_ := <-released
 			c.app[ServerState]().hit()
-			c.text('slow')
+			c.resp.text('slow')
 		})!
 		r.get('/users', fn (mut c Ctx) ! {
 			c.app[ServerState]().hit()
-			c.text('users')
+			c.resp.text('users')
 		})!
 	})!
 	return app
@@ -347,7 +347,7 @@ fn test_an_error_response_drops_the_headers_the_handler_set() {
 	app := new(&ServerState{})
 	app.routes(fn (mut r Router) ! {
 		r.get('/boom', fn (mut c Ctx) ! {
-			c.append_header_custom('X-Leak', '1')!
+			c.resp.append_header_custom('X-Leak', '1')!
 			return error('kaboom')
 		})!
 	})!
@@ -360,7 +360,7 @@ fn test_panic_in_a_plug_becomes_500() {
 	app := new(&ServerState{})
 	app.routes(fn (mut r Router) ! {
 		r.get('/boom', fn (mut c Ctx) ! {
-			c.text('unreachable')
+			c.resp.text('unreachable')
 		}, plugs: [panicking_plug])!
 	})!
 	resp := app.serve(server_request('GET', '/boom'))
@@ -371,8 +371,8 @@ fn test_panic_in_a_plug_becomes_500() {
 fn test_error_handler_renders_every_failure() {
 	app := new(&ServerState{})
 	app.error_handler(fn (mut c Ctx, err IError) {
-		c.status(418)
-		c.text('custom: ${err.msg()}')
+		c.resp.status(418)
+		c.resp.text('custom: ${err.msg()}')
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/gone', fn (mut c Ctx) ! {
@@ -395,11 +395,11 @@ fn test_error_handler_renders_every_failure() {
 fn test_on_status_sees_every_response() {
 	app := new(&ServerState{})
 	app.on_status(fn (mut c Ctx) {
-		c.append_header_custom('X-Request-ID', 'abc') or {}
+		c.resp.append_header_custom('X-Request-ID', 'abc') or {}
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/users', fn (mut c Ctx) ! {
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	hit, hit_headers := serve_with_headers(app, server_request('GET', '/users'))
@@ -423,8 +423,8 @@ fn test_a_panicking_error_handler_falls_back() {
 fn test_a_panicking_error_handler_leaves_no_partial_response() {
 	app := new(&ServerState{})
 	app.error_handler(fn (mut c Ctx, _ IError) {
-		c.append_header_custom('X-Half', 'written') or {}
-		c.status(418)
+		c.resp.append_header_custom('X-Half', 'written') or {}
+		c.resp.status(418)
 		panic('handler boom')
 	})
 	miss, headers := serve_with_headers(app, server_request('GET', '/nope'))
@@ -436,12 +436,12 @@ fn test_a_panicking_error_handler_leaves_no_partial_response() {
 fn test_the_error_handler_starts_from_a_clean_response() {
 	app := new(&ServerState{})
 	app.error_handler(fn (mut c Ctx, _ IError) {
-		body := if c.body is Text { c.body.value } else { 'non-text' }
-		c.text('status=${c.status} headers=${c.resp_headers.len} body=${body.len}')
+		body := if c.resp.body is Text { c.resp.body.value } else { 'non-text' }
+		c.resp.text('status=${c.resp.status} headers=${c.resp.headers.len} body=${body.len}')
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/gone', fn (mut c Ctx) ! {
-			c.append_header_custom('X-Leak', 'handler') or {}
+			c.resp.append_header_custom('X-Leak', 'handler') or {}
 			return fail(status: 404, code: 'gone', message: 'the thing is gone')
 		})!
 	})!
@@ -453,7 +453,7 @@ fn test_a_custom_error_handler_delegates_to_the_built_in_renderer() {
 	app := new(&ServerState{})
 	app.error_handler(fn (mut c Ctx, err IError) {
 		c.render_error(err)
-		c.append_header_custom('X-Rendered', 'custom') or {}
+		c.resp.append_header_custom('X-Rendered', 'custom') or {}
 	})
 	resp, headers := serve_with_headers(app, &RawRequest{
 		method:  'GET'.bytes()
@@ -473,7 +473,7 @@ fn test_a_panicking_on_status_keeps_the_response() {
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/users', fn (mut c Ctx) ! {
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	resp := app.serve(server_request('GET', '/users'))
@@ -497,15 +497,15 @@ fn test_the_dispatcher_negotiates_the_error_body() {
 fn test_a_hook_reads_the_request_headers() {
 	app := new(&ServerState{})
 	app.on_status(fn (mut c Ctx) {
-		c.append_header_custom('X-Seen', c.header(.user_agent)) or {}
+		c.resp.append_header_custom('X-Seen', c.req.header(.user_agent)) or {}
 	})
 	app.error_handler(fn (mut c Ctx, err IError) {
-		c.status(err.code())
-		c.text('${err.code()} for ${c.header(.accept)}')
+		c.resp.status(err.code())
+		c.resp.text('${err.code()} for ${c.req.header(.accept)}')
 	})
 	app.routes(fn (mut r Router) ! {
 		r.get('/users', fn (mut c Ctx) ! {
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 	})!
 	hit, hit_headers := serve_with_headers(app, &RawRequest{

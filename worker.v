@@ -70,9 +70,9 @@ fn (mut p WorkerPool) release(slot voidptr) {
 //	buf := c.worker_state[Buf]()
 //	buf.reset()
 pub fn (c &Ctx) worker_state[T]() &T {
-	c.check_alive('worker_state')
-	if isnil(c.worker_raw) {
+	c.req.check_alive('worker_state')
+	if isnil(c.req.worker_ptr) {
 		panic('vix: worker_state[${typeof[T]().name}]() called on a context with no leased slot; configure one with App.worker_state')
 	}
-	return unsafe { &T(c.worker_raw) }
+	return unsafe { &T(c.req.worker_ptr) }
 }

@@ -144,8 +144,8 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 		header_count: c.header_count()
 	}
 	c.app.serve_into(mut c.ctx, raw)
-	response := c.ctx.snapshot()
-	headers := c.ctx.resp_headers.clone()
+	response := c.ctx.resp.snapshot()
+	headers := c.ctx.resp.headers.clone()
 	c.headers.clear()
 	c.cookies.clear()
 	c.payload = []u8{}

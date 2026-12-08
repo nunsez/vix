@@ -17,7 +17,7 @@ fn (mut l RouterLog) add(entry string) {
 }
 
 fn router_ok_handler(mut c Ctx) ! {
-	c.text('ok')
+	c.resp.text('ok')
 }
 
 // router_tracing_plug records entry and exit around the inner handler. The log
@@ -51,7 +51,7 @@ fn test_string_target_registers_a_working_route() {
 	assert res.kind == .hit, 'expected a hit, got ${res.kind}'
 	mut c := Ctx{}
 	r.routes[res.handler].handler(mut c)!
-	assert c.status == 200
+	assert c.resp.status == 200
 }
 
 fn test_enum_target_registers_the_same_path_as_the_string_form() {

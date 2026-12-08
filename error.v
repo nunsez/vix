@@ -126,16 +126,16 @@ fn render(err IError, opts RenderOpts) Reply {
 //
 //	app.error_handler(fn (mut c vix.Ctx, err IError) {
 //		c.render_error(err)
-//		c.append_header(.cache_control, 'no-store') or {}
+//		c.resp.append_header(.cache_control, 'no-store') or {}
 //	})
 pub fn (mut c Ctx) render_error(err IError) {
-	c.resp_headers.clear()
-	c.content_type_set = false
-	env := if isnil(c.app_ptr) { Env.dev } else { c.app_ptr.env }
-	out := render(err, accept: c.header(.accept), env: env)
-	c.status = out.status
-	c.body = out.body
-	c.content_type = out.content_type
+	c.resp.headers.clear()
+	c.resp.content_type_set = false
+	env := if isnil(c.req.app_ptr) { Env.dev } else { c.req.app_ptr.env }
+	out := render(err, accept: c.req.header(.accept), env: env)
+	c.resp.status = out.status
+	c.resp.body = out.body
+	c.resp.content_type = out.content_type
 }
 
 // ErrorFormat is the body shape chosen from the `Accept` header.

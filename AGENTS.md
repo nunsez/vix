@@ -32,7 +32,7 @@ it instead of copying it here.
 
 - Do not commit or push. `git commit` only on an explicit direct request; `git push` never.
 - Do not delete files that existed before the task without confirmation.
-- Do not change the public API, a field of `Ctx`/`Reply`, or a decision in
+- Do not change the public API, a field of `Ctx`/`Request`/`Response`/`Reply`, or a decision in
   `SPECIFICATION.md` without an explicit decision from the author. Supersede an old decision,
   never edit it silently.
 - Do not add speculative types, fields, options or abstractions. Every addition needs a named

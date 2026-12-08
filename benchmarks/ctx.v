@@ -34,7 +34,7 @@ fn bench_alloc() i64 {
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
 		c := &vix.Ctx{}
-		s.add(i64(c.params.len) + 1)
+		s.add(i64(c.req.params.len) + 1)
 	}
 	return report('&Ctx{}', sw.elapsed().nanoseconds() / iters)
 }
@@ -45,7 +45,7 @@ fn bench_reset_empty() i64 {
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
 		c.reset()
-		s.add(i64(c.params.len) + 1)
+		s.add(i64(c.req.params.len) + 1)
 	}
 	return report('reset() (empty)', sw.elapsed().nanoseconds() / iters)
 }
@@ -55,56 +55,58 @@ fn bench_reset_filled() i64 {
 	mut s := Sink{}
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		c.params << vix.ParamKV{
+		c.req.params << vix.ParamKV{
 			key:   'id'
 			value: '42'
 		}
-		c.params << vix.ParamKV{
+		c.req.params << vix.ParamKV{
 			key:   'slug'
 			value: 'hello'
 		}
-		c.state << vix.StateKV{
+		c.req.state << vix.StateKV{
 			key:   'user'
 			typ:   'main.User'
 			value: unsafe { nil }
 		}
 		c.reset()
-		s.add(i64(c.params.len) + 1)
+		s.add(i64(c.req.params.len) + 1)
 	}
 	return report('fill 2 params + 1 state + reset', sw.elapsed().nanoseconds() / iters)
 }
 
 fn bench_param() i64 {
 	mut c := &vix.Ctx{
-		params: [
-			vix.ParamKV{
-				key:   'id'
-				value: '42'
-			},
-			vix.ParamKV{
-				key:   'slug'
-				value: 'hello%20world'
-			},
-			vix.ParamKV{
-				key:   'rest'
-				value: 'a/b/c'
-			},
-		]
+		req: vix.Request{
+			params: [
+				vix.ParamKV{
+					key:   'id'
+					value: '42'
+				},
+				vix.ParamKV{
+					key:   'slug'
+					value: 'hello%20world'
+				},
+				vix.ParamKV{
+					key:   'rest'
+					value: 'a/b/c'
+				},
+			]
+		}
 	}
 	mut s := Sink{}
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		s.add(i64(c.param('id').len))
+		s.add(i64(c.req.param('id').len))
 	}
 	report('param() hit, no escapes', sw.elapsed().nanoseconds() / iters)
 	sw2 := time.new_stopwatch()
 	for _ in 0 .. iters {
-		s.add(i64(c.param('slug').len))
+		s.add(i64(c.req.param('slug').len))
 	}
 	report('param() hit, %20 decoded', sw2.elapsed().nanoseconds() / iters)
 	sw3 := time.new_stopwatch()
 	for _ in 0 .. iters {
-		s.add(i64(c.param('missing').len))
+		s.add(i64(c.req.param('missing').len))
 	}
 	return report('param() miss', sw3.elapsed().nanoseconds() / iters)
 }
@@ -123,8 +125,8 @@ fn bench_state() !i64 {
 	mut s := Sink{}
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		c.set('user', value)
-		got := c.get[StateUser]('user')!
+		c.req.set('user', value)
+		got := c.req.get[StateUser]('user')!
 		s.add(i64(got.name.len))
 	}
 	return report('set() + get[StateUser]()', sw.elapsed().nanoseconds() / iters)
@@ -156,14 +158,14 @@ fn bench_headers() i64 {
 	mut c := &vix.Ctx{}
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		c.append_header(.etag, 'W/"abc"') or {}
-		c.resp_headers.clear()
+		c.resp.append_header(.etag, 'W/"abc"') or {}
+		c.resp.headers.clear()
 	}
 	report('append_header(.etag)', sw.elapsed().nanoseconds() / iters)
 	sw2 := time.new_stopwatch()
 	for _ in 0 .. iters {
-		c.append_header_custom('X-Plug-1', '1') or {}
-		c.resp_headers.clear()
+		c.resp.append_header_custom('X-Plug-1', '1') or {}
+		c.resp.headers.clear()
 	}
 	return report('append_header_custom()', sw2.elapsed().nanoseconds() / iters)
 }
@@ -229,7 +231,7 @@ fn bench_validation() {
 }
 
 fn main() {
-	println('sizeof(Ctx) = ${sizeof(vix.Ctx)} B, sizeof(Reply) = ${sizeof(vix.Reply)} B')
+	println('sizeof(Ctx) = ${sizeof(vix.Ctx)} B, sizeof(Request) = ${sizeof(vix.Request)} B, sizeof(Response) = ${sizeof(vix.Response)} B, sizeof(Reply) = ${sizeof(vix.Reply)} B')
 	bench_alloc()
 	bench_reset_empty()
 	bench_reset_filled()

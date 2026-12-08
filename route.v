@@ -53,23 +53,23 @@ fn url_param(key string, params map[string]string, s Segment) !string {
 // function needs no captured `App`:
 //
 //	fn show(mut c vix.Ctx) ! {
-//		c.redirect(c.path_for(Route.users, {})!)!
+//		c.resp.redirect(c.path_for(Route.users, {})!)!
 //	}
 pub fn (c &Ctx) path_for[T](name T, params map[string]string) !string {
-	if isnil(c.app_ptr) {
+	if isnil(c.req.app_ptr) {
 		return error('vix: path_for called on a context with no app; the context must come from vix.new(app)')
 	}
-	return c.app_ptr.path_for(name, params)
+	return c.req.app_ptr.path_for(name, params)
 }
 
 // url_for returns the absolute URL of the named route from inside a handler: the
 // configured base URL followed by `path_for`. It needs `Options.base_url` and is
 // an error without it.
 pub fn (c &Ctx) url_for[T](name T, params map[string]string) !string {
-	if isnil(c.app_ptr) {
+	if isnil(c.req.app_ptr) {
 		return error('vix: url_for called on a context with no app; the context must come from vix.new(app)')
 	}
-	return c.app_ptr.url_for(name, params)
+	return c.req.app_ptr.url_for(name, params)
 }
 
 // route_names returns every registered route name in sorted order. An anonymous

@@ -17,8 +17,8 @@ fn test_write_response_bench() {
 		return
 	}
 	mut c := vix.Ctx{}
-	c.append_header_custom('X-Trace', 'abc')!
-	c.text('hello, world')
+	c.resp.append_header_custom('X-Trace', 'abc')!
+	c.resp.text('hello, world')
 	method := 'GET'.bytes()
 	mut out := []u8{cap: 256}
 	// The first pass pays for the CPU frequency ramp, so the table is measured
@@ -48,15 +48,15 @@ fn test_write_response_bench() {
 // converging. It builds the status line, every header and the length as
 // interpolated strings, so each part is allocated before it is copied into `out`.
 fn write_response_interpolated(mut out []u8, c &vix.Ctx, method []u8) {
-	body := match c.body {
-		vix.Text { c.body.value }
+	body := match c.resp.body {
+		vix.Text { c.resp.body.value }
 		else { '' }
 	}
-	status := c.status
+	status := c.resp.status
 	bodyless := status == 204 || status == 304
 	out << 'HTTP/1.1 ${status} ${reason(status)}\r\n'.bytes()
-	out << c.resp_headers
-	content_type := c.resp_content_type(c.content_type)
+	out << c.resp.headers
+	content_type := c.resp.content_type_or(c.resp.content_type)
 	if content_type != '' {
 		out << 'Content-Type: ${content_type}\r\n'.bytes()
 	}

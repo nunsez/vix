@@ -23,7 +23,7 @@ fn gate(enabled bool) vix.Plug {
 			if enabled {
 				next(mut c)!
 			}
-			c.text('blocked')
+			c.resp.text('blocked')
 		}
 	}
 }

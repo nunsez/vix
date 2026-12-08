@@ -62,22 +62,22 @@ struct Measurement {
 }
 
 fn hello(mut c vix.Ctx) ! {
-	c.text('Hello, World!')
+	c.resp.text('Hello, World!')
 }
 
 fn json_route(mut c vix.Ctx) ! {
-	c.json(Payload{
+	c.resp.json(Payload{
 		id:   42
 		name: 'vix'
 	})
 }
 
 fn show_user(mut c vix.Ctx) ! {
-	c.text(c.param('id'))
+	c.resp.text(c.req.param('id'))
 }
 
 fn plugs_handler(mut c vix.Ctx) ! {
-	c.text('plugs')
+	c.resp.text('plugs')
 }
 
 // stamp is one middleware layer of the `/plugs` route: it adds a response header
@@ -86,7 +86,7 @@ fn plugs_handler(mut c vix.Ctx) ! {
 fn stamp(name string) vix.Plug {
 	return fn [name] (next vix.Handler) vix.Handler {
 		return fn [name, next] (mut c vix.Ctx) ! {
-			c.append_header_custom(name, '1')!
+			c.resp.append_header_custom(name, '1')!
 			next(mut c)!!
 		}
 	}

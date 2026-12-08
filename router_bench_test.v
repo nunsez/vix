@@ -15,7 +15,7 @@ const bench_iters = 300_000
 const bench_route_counts = [10, 100, 1_000, 10_000]
 
 fn bench_handler(mut c Ctx) ! {
-	c.text('ok')
+	c.resp.text('ok')
 }
 
 // bench_router registers `routes` distinct static patterns.

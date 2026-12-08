@@ -40,25 +40,25 @@ fn testsuite_begin() {
 fn test_set_and_get() {
 	mut c := state_fixture()
 	user := &StateUser{ name: 'ann' }
-	c.set(key_user, user)
-	got := c.get[StateUser](key_user)!
+	c.req.set(key_user, user)
+	got := c.req.get[StateUser](key_user)!
 	assert got.name == 'ann'
 	assert got == user, 'get must return the stored pointer, not a copy'
-	assert c.state.len == 1
-	assert c.state[0].typ == type_tag[StateUser]()
+	assert c.req.state.len == 1
+	assert c.req.state[0].typ == type_tag[StateUser]()
 }
 
 fn test_set_overwrites_in_place() {
 	mut c := state_fixture()
-	c.set(key_user, &StateUser{ name: 'ann' })
-	c.set(key_user, &StateUser{ name: 'bob' })
-	assert c.state.len == 1, 'a repeated set must not append a second entry'
-	assert c.get[StateUser](key_user)!.name == 'bob'
+	c.req.set(key_user, &StateUser{ name: 'ann' })
+	c.req.set(key_user, &StateUser{ name: 'bob' })
+	assert c.req.state.len == 1, 'a repeated set must not append a second entry'
+	assert c.req.get[StateUser](key_user)!.name == 'bob'
 }
 
 fn test_get_missing_key() {
 	c := state_fixture()
-	c.get[StateUser](key_user) or {
+	c.req.get[StateUser](key_user) or {
 		assert err.msg().contains('no state value under key "users.user"'), err.msg()
 		return
 	}
@@ -67,8 +67,8 @@ fn test_get_missing_key() {
 
 fn test_get_wrong_type() {
 	mut c := state_fixture()
-	c.set(key_user, &StateUser{ name: 'ann' })
-	c.get[StatePost](key_user) or {
+	c.req.set(key_user, &StateUser{ name: 'ann' })
+	c.req.get[StatePost](key_user) or {
 		assert err.msg().contains('state key "users.user" holds ${type_tag[StateUser]()}, requested ${type_tag[StatePost]()}'), err.msg()
 		return
 	}
@@ -77,26 +77,26 @@ fn test_get_wrong_type() {
 
 fn test_get_opt() {
 	mut c := state_fixture()
-	assert c.get_opt[StateUser](key_user) == none
-	c.set(key_user, &StateUser{ name: 'ann' })
-	got := c.get_opt[StateUser](key_user) or { panic('get_opt lost a stored value') }
+	assert c.req.get_opt[StateUser](key_user) == none
+	c.req.set(key_user, &StateUser{ name: 'ann' })
+	got := c.req.get_opt[StateUser](key_user) or { panic('get_opt lost a stored value') }
 	assert got.name == 'ann'
-	assert c.get_opt[StatePost](key_user) == none, 'a type mismatch is none, not garbage'
+	assert c.req.get_opt[StatePost](key_user) == none, 'a type mismatch is none, not garbage'
 }
 
 fn test_get_after_reset() {
 	mut c := state_fixture()
-	c.set(key_user, &StateUser{ name: 'ann' })
+	c.req.set(key_user, &StateUser{ name: 'ann' })
 	c.reset()
-	assert c.state.len == 0
-	assert c.get_opt[StateUser](key_user) == none
+	assert c.req.state.len == 0
+	assert c.req.get_opt[StateUser](key_user) == none
 }
 
 fn test_app() {
 	state := &StateUser{ name: 'app' }
 	app := new(state)
 	mut c := state_fixture()
-	c.app_ptr = app
+	c.req.app_ptr = app
 	assert c.app[StateUser]() == state
 }
 

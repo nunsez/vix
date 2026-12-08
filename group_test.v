@@ -18,7 +18,7 @@ fn (mut l GroupLog) add(entry string) {
 }
 
 fn group_ok_handler(mut c Ctx) ! {
-	c.text('ok')
+	c.resp.text('ok')
 }
 
 // group_tracing_plug records entry and exit around the inner handler. The log

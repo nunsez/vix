@@ -21,7 +21,7 @@ struct Users {
 
 fn (u &Users) show(mut c Ctx) ! {
 	u.db.hit()
-	c.text('hits ${u.db.hits}')
+	c.resp.text('hits ${u.db.hits}')
 }
 
 // Posts is the same controller without `@[heap]`. A bound method value of a type
@@ -33,7 +33,7 @@ struct Posts {
 
 fn (p &Posts) show(mut c Ctx) ! {
 	p.db.hit()
-	c.text('hits ${p.db.hits}')
+	c.resp.text('hits ${p.db.hits}')
 }
 
 // controller_body_text returns the text of a text body, or `''` for any other
@@ -41,7 +41,7 @@ fn (p &Posts) show(mut c Ctx) ! {
 fn controller_run(h Handler) Reply {
 	mut c := Ctx{}
 	h(mut c) or { panic(err.msg()) }
-	return c.snapshot()
+	return c.resp.snapshot()
 }
 
 fn controller_body_text(r Reply) string {

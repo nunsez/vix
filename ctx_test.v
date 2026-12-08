@@ -28,7 +28,9 @@ fn fixture(f CtxFixture) Ctx {
 		body:    f.body.bytes()
 	}
 	return Ctx{
-		raw: raw
+		req: Request{
+			raw: raw
+		}
 	}
 }
 
@@ -37,14 +39,14 @@ fn testsuite_begin() {
 		match os.args[1] {
 			expired_probe_body {
 				mut c := fixture(path: '/x', body: 'hello')
-				c.expired = true
-				println(c.raw_body().len)
+				c.req.expired = true
+				println(c.req.raw_body().len)
 				exit(0)
 			}
 			expired_probe_header {
 				mut c := fixture(path: '/x', headers: 'X-Token: t\r\n')
-				c.expired = true
-				println(c.raw_header('x-token').len)
+				c.req.expired = true
+				println(c.req.raw_header('x-token').len)
 				exit(0)
 			}
 			else {}
@@ -53,10 +55,12 @@ fn testsuite_begin() {
 }
 
 fn test_ctx_size() {
-	// The response lives in the context, so the budget covers the request, the
-	// header block and the status/body/content-type triple. A new field has to be
-	// paid for here.
+	// The context is two named halves: the request carries the borrowed data and
+	// the response carries the body and the header block. A new field has to be
+	// paid for here, and the halves must tile the context without padding.
 	assert sizeof(Ctx) <= 384
+	assert sizeof(Request) == 256
+	assert sizeof(Request) + sizeof(Response) == sizeof(Ctx)
 }
 
 fn test_raw_request_size() {
@@ -66,7 +70,7 @@ fn test_raw_request_size() {
 
 fn test_param_table() {
 	mut c := fixture(path: '/x')
-	c.params = [
+	c.req.params = [
 		ParamKV{
 			key:   'slug'
 			value: 'a%2Fb'
@@ -84,31 +88,31 @@ fn test_param_table() {
 			value: 'x%41'
 		},
 	]
-	assert c.param('slug') == 'a/b'
-	assert c.param('name') == 'hello world'
-	assert c.param('raw') == 'a+b', '`+` is not a space in a path segment'
-	assert c.param('tail') == 'xA', 'an escape at the end of the value must be decoded'
-	assert c.param('missing') == ''
+	assert c.req.param('slug') == 'a/b'
+	assert c.req.param('name') == 'hello world'
+	assert c.req.param('raw') == 'a+b', '`+` is not a space in a path segment'
+	assert c.req.param('tail') == 'xA', 'an escape at the end of the value must be decoded'
+	assert c.req.param('missing') == ''
 }
 
 fn test_param_returns_a_copy() {
 	mut c := fixture(path: '/x')
-	c.params = [
+	c.req.params = [
 		ParamKV{
 			key:   'id'
 			value: '42'
 		},
 	]
-	got := c.param('id')
+	got := c.req.param('id')
 	assert got == '42'
 	unsafe {
-		assert got.str != c.params[0].value.str, 'param() must copy, not alias the stored value'
+		assert got.str != c.req.params[0].value.str, 'param() must copy, not alias the stored value'
 	}
 }
 
 fn test_param_int_strict() {
 	mut c := fixture(path: '/x')
-	c.params = [
+	c.req.params = [
 		ParamKV{
 			key:   'id'
 			value: '42'
@@ -126,16 +130,16 @@ fn test_param_int_strict() {
 			value: '99999999999999999999999'
 		},
 	]
-	assert c.param_int('id')! == 42
-	assert c.param_i64('big')! == i64(9223372036854775807)
+	assert c.req.param_int('id')! == 42
+	assert c.req.param_i64('big')! == i64(9223372036854775807)
 	mut failed := false
-	c.param_int('bad') or { failed = true }
+	c.req.param_int('bad') or { failed = true }
 	assert failed, "'12abc' must be an error, not 12"
 	failed = false
-	c.param_int('missing') or { failed = true }
+	c.req.param_int('missing') or { failed = true }
 	assert failed, 'a missing parameter must be an error'
 	failed = false
-	c.param_int('huge') or { failed = true }
+	c.req.param_int('huge') or { failed = true }
 	assert failed, 'an overflowing value must be an error'
 }
 
@@ -144,23 +148,23 @@ fn test_query_table() {
 		path:  '/x'
 		query: 'a=1&b=two%20words&c=&d=%2Fpath&e=a+b&na%6De=encoded&dup=first&dup=second&tail=x%41'
 	)
-	assert c.query('a') == '1'
-	assert c.query('b') == 'two words'
-	assert c.query('c') == ''
-	assert c.query('d') == '/path'
-	assert c.query('e') == 'a b'
-	assert c.query('name') == 'encoded', 'a percent-encoded key must match'
-	assert c.query('dup') == 'first', 'the first value wins'
-	assert c.query('tail') == 'xA', 'an escape at the end of the value must be decoded'
-	assert c.query('missing') == ''
-	assert c.query('') == '', 'an empty key is never matched'
+	assert c.req.query('a') == '1'
+	assert c.req.query('b') == 'two words'
+	assert c.req.query('c') == ''
+	assert c.req.query('d') == '/path'
+	assert c.req.query('e') == 'a b'
+	assert c.req.query('name') == 'encoded', 'a percent-encoded key must match'
+	assert c.req.query('dup') == 'first', 'the first value wins'
+	assert c.req.query('tail') == 'xA', 'an escape at the end of the value must be decoded'
+	assert c.req.query('missing') == ''
+	assert c.req.query('') == '', 'an empty key is never matched'
 }
 
 fn test_query_returns_a_copy() {
 	mut c := fixture(path: '/x', query: 'a=1')
-	got := c.query('a')
+	got := c.req.query('a')
 	assert got == '1'
-	raw := find_query_value(c.raw.query, 'a') or {
+	raw := find_query_value(c.req.raw.query, 'a') or {
 		assert false, 'the fixture must contain the value'
 		return
 	}
@@ -171,27 +175,27 @@ fn test_query_returns_a_copy() {
 
 fn test_query_encoded_key_case() {
 	mut c := fixture(path: '/x', query: 'na%6De=y&na%6de=z')
-	assert c.query('name') == 'y', 'hex digits are case-insensitive'
+	assert c.req.query('name') == 'y', 'hex digits are case-insensitive'
 }
 
 fn test_query_malformed_escape_stays_literal() {
 	mut c := fixture(path: '/x', query: 'q=%zz&r=%2')
-	assert c.query('q') == '%zz'
-	assert c.query('r') == '%2'
+	assert c.req.query('q') == '%zz'
+	assert c.req.query('r') == '%2'
 }
 
 fn test_query_int_strict() {
 	mut c := fixture(path: '/x', query: 'page=2&bad=12abc&empty=')
-	assert c.query_int('page')! == 2
+	assert c.req.query_int('page')! == 2
 	mut failed := false
-	c.query_int('bad') or { failed = true }
+	c.req.query_int('bad') or { failed = true }
 	assert failed, "'12abc' must be an error, not 12"
 	failed = false
-	c.query_int('empty') or { failed = true }
+	c.req.query_int('empty') or { failed = true }
 	assert failed, 'an empty value must be an error'
 	failed = false
 	mut msg := ''
-	c.query_int('missing') or {
+	c.req.query_int('missing') or {
 		failed = true
 		msg = err.msg()
 	}
@@ -201,9 +205,9 @@ fn test_query_int_strict() {
 
 fn test_query_string() {
 	mut c := fixture(path: '/x', query: 'a=1&b=two%20words')
-	assert c.query_string() == 'a=1&b=two%20words'
+	assert c.req.query_string() == 'a=1&b=two%20words'
 	empty := fixture(path: '/x')
-	assert empty.query_string() == ''
+	assert empty.req.query_string() == ''
 }
 
 fn test_header_case_and_duplicates() {
@@ -211,56 +215,56 @@ fn test_header_case_and_duplicates() {
 		path:    '/x'
 		headers: 'Content-Type: text/plain\r\nX-Token: first\r\nx-token: second\r\nX-Empty:\r\n'
 	)
-	assert c.header(.content_type) == 'text/plain'
-	assert c.header_custom('CONTENT-TYPE') == 'text/plain'
-	assert c.header_custom('x-token') == 'first', 'the first value wins'
-	assert c.header_custom('X-Empty') == ''
-	assert c.header_custom('missing') == ''
+	assert c.req.header(.content_type) == 'text/plain'
+	assert c.req.header_custom('CONTENT-TYPE') == 'text/plain'
+	assert c.req.header_custom('x-token') == 'first', 'the first value wins'
+	assert c.req.header_custom('X-Empty') == ''
+	assert c.req.header_custom('missing') == ''
 }
 
 fn test_header_enum_matches_custom() {
 	mut c := fixture(path: '/x', headers: 'Authorization: Bearer t\r\nUser-Agent: curl\r\n')
-	assert c.header(.authorization) == 'Bearer t'
-	assert c.header_custom('authorization') == c.header(.authorization)
-	assert c.header_custom('AUTHORIZATION') == c.header(.authorization)
-	assert c.header(.user_agent) == 'curl'
-	assert c.header(.host) == '', 'an absent header is an empty string, not an error'
+	assert c.req.header(.authorization) == 'Bearer t'
+	assert c.req.header_custom('authorization') == c.req.header(.authorization)
+	assert c.req.header_custom('AUTHORIZATION') == c.req.header(.authorization)
+	assert c.req.header(.user_agent) == 'curl'
+	assert c.req.header(.host) == '', 'an absent header is an empty string, not an error'
 }
 
 fn test_header_materialized_once() {
 	mut c := fixture(path: '/x', headers: 'A: 1\r\nB: 2\r\n')
-	assert c.headers.len == 0
-	assert c.header_custom('a') == '1'
-	assert c.headers.len == 2
-	assert c.header_custom('b') == '2'
-	assert c.headers.len == 2
+	assert c.req.headers.len == 0
+	assert c.req.header_custom('a') == '1'
+	assert c.req.headers.len == 2
+	assert c.req.header_custom('b') == '2'
+	assert c.req.headers.len == 2
 }
 
 fn test_cookie() {
 	mut c := fixture(path: '/x', headers: 'Cookie: a=1; b=two%20words; c=3\r\nX-Other: 4\r\n')
-	assert c.cookie('a') == '1'
-	assert c.cookie('b') == 'two%20words', 'cookie values are not percent-decoded'
-	assert c.cookie('c') == '3'
-	assert c.cookie('missing') == ''
+	assert c.req.cookie('a') == '1'
+	assert c.req.cookie('b') == 'two%20words', 'cookie values are not percent-decoded'
+	assert c.req.cookie('c') == '3'
+	assert c.req.cookie('missing') == ''
 }
 
 fn test_path_and_body_cached() {
 	mut c := fixture(path: '/a/b', body: 'hello')
-	assert c.path() == '/a/b'
-	assert c.path() == '/a/b'
-	assert c.body_str() == 'hello'
-	assert c.body_str() == 'hello'
+	assert c.req.path() == '/a/b'
+	assert c.req.path() == '/a/b'
+	assert c.req.body_str() == 'hello'
+	assert c.req.body_str() == 'hello'
 }
 
 fn test_nil_raw_is_safe() {
 	mut c := Ctx{}
-	assert c.query('a') == ''
-	assert c.query_string() == ''
-	assert c.param('a') == ''
-	assert c.header_custom('a') == ''
-	assert c.cookie('a') == ''
-	assert c.raw_body().len == 0
-	assert c.raw_header('a').len == 0
+	assert c.req.query('a') == ''
+	assert c.req.query_string() == ''
+	assert c.req.param('a') == ''
+	assert c.req.header_custom('a') == ''
+	assert c.req.cookie('a') == ''
+	assert c.req.raw_body().len == 0
+	assert c.req.raw_header('a').len == 0
 }
 
 fn test_raw_body_is_borrowed() {
@@ -269,14 +273,16 @@ fn test_raw_body_is_borrowed() {
 		body: [u8(`h`), `e`, `l`, `l`, `o`]
 	}
 	mut c := Ctx{
-		raw: raw
+		req: Request{
+			raw: raw
+		}
 	}
-	body := c.raw_body()
+	body := c.req.raw_body()
 	assert body == 'hello'.bytes()
-	assert c.cached_body == '', 'raw_body() must not fill the copy cache'
+	assert c.req.cached_body == '', 'raw_body() must not fill the copy cache'
 	raw.body[0] = `j`
 	assert body.bytestr() == 'jello', 'raw_body() must point at the adapter buffer, not a copy'
-	assert c.body_str() == 'jello', 'body_str() copies the current bytes'
+	assert c.req.body_str() == 'jello', 'body_str() copies the current bytes'
 }
 
 fn test_raw_header_is_borrowed() {
@@ -285,12 +291,14 @@ fn test_raw_header_is_borrowed() {
 		headers: 'Content-Type: text/plain\r\nX-Token: first\r\nx-token: second\r\n'.bytes()
 	}
 	mut c := Ctx{
-		raw: raw
+		req: Request{
+			raw: raw
+		}
 	}
-	assert c.raw_header('x-token') == 'first'.bytes(), 'the first value wins'
-	assert c.raw_header('CONTENT-TYPE') == 'text/plain'.bytes()
-	assert c.raw_header('missing').len == 0
-	assert c.headers.len == 0, 'raw_header() must not materialize []HeaderKV'
+	assert c.req.raw_header('x-token') == 'first'.bytes(), 'the first value wins'
+	assert c.req.raw_header('CONTENT-TYPE') == 'text/plain'.bytes()
+	assert c.req.raw_header('missing').len == 0
+	assert c.req.headers.len == 0, 'raw_header() must not materialize []HeaderKV'
 }
 
 fn test_raw_accessors_panic_after_the_request() {
@@ -327,7 +335,7 @@ fn heap_is_accounted() bool {
 fn path_only_handler(mut c Ctx, n int) int {
 	mut sink := 0
 	for _ in 0 .. n {
-		sink += c.path().len
+		sink += c.req.path().len
 	}
 	return sink
 }
@@ -337,7 +345,7 @@ fn body_handler(path string, body string, n int) int {
 	mut sink := 0
 	for _ in 0 .. n {
 		mut c := fixture(path: path, body: body)
-		sink += c.body_str().len
+		sink += c.req.body_str().len
 	}
 	return sink
 }
@@ -366,37 +374,37 @@ fn test_untouched_body_is_not_copied() {
 fn test_reset_drops_request_data() {
 	mut c := fixture(path: '/x', headers: 'X-A: 1\r\n', body: 'hello')
 	app := new(&CtxAppState{})
-	c.app_ptr = app
-	c.params << ParamKV{
+	c.req.app_ptr = app
+	c.req.params << ParamKV{
 		key:   'id'
 		value: '7'
 	}
-	c.state << StateKV{
+	c.req.state << StateKV{
 		key:   'k'
 		typ:   'int'
 		value: unsafe { nil }
 	}
-	assert c.header_custom('x-a') == '1'
-	assert c.path() == '/x'
-	assert c.body_str() == 'hello'
-	c.expired = true
+	assert c.req.header_custom('x-a') == '1'
+	assert c.req.path() == '/x'
+	assert c.req.body_str() == 'hello'
+	c.req.expired = true
 
 	c.reset()
 
-	assert c.params.len == 0
-	assert c.state.len == 0
-	assert c.headers.len == 0
-	assert c.cached_path == ''
-	assert c.cached_body == ''
-	assert !c.path_ready
-	assert !c.body_ready
-	assert !c.headers_ready
-	assert !c.expired, 'reset() must re-arm the expiry guard'
-	assert c.raw_body() == 'hello'.bytes(), 'the adapter-owned raw data is still readable'
-	assert c.app_ptr == app, 'app_ptr is per-process and survives a reset'
-	assert c.param('id') == ''
-	assert c.header_custom('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
-	assert c.headers.len == 1
+	assert c.req.params.len == 0
+	assert c.req.state.len == 0
+	assert c.req.headers.len == 0
+	assert c.req.cached_path == ''
+	assert c.req.cached_body == ''
+	assert !c.req.path_ready
+	assert !c.req.body_ready
+	assert !c.req.headers_ready
+	assert !c.req.expired, 'reset() must re-arm the expiry guard'
+	assert c.req.raw_body() == 'hello'.bytes(), 'the adapter-owned raw data is still readable'
+	assert c.req.app_ptr == app, 'app_ptr is per-process and survives a reset'
+	assert c.req.param('id') == ''
+	assert c.req.header_custom('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
+	assert c.req.headers.len == 1
 }
 
 // test_reset_reuses_backing_arrays proves "clear, never reallocate" the way the
@@ -405,76 +413,76 @@ fn test_reset_drops_request_data() {
 fn test_reset_reuses_backing_arrays() {
 	mut c := fixture(path: '/x', headers: 'X-A: 1\r\n')
 	for _ in 0 .. 8 {
-		c.params << ParamKV{
+		c.req.params << ParamKV{
 			key:   'id'
 			value: '1'
 		}
-		c.headers << HeaderKV{
+		c.req.headers << HeaderKV{
 			key:   'X-A'
 			value: '1'
 		}
-		c.state << StateKV{
+		c.req.state << StateKV{
 			key:   'k'
 			typ:   'int'
 			value: unsafe { nil }
 		}
 	}
-	params_data, params_cap := c.params.data, c.params.cap
-	headers_data, headers_cap := c.headers.data, c.headers.cap
-	state_data, state_cap := c.state.data, c.state.cap
+	params_data, params_cap := c.req.params.data, c.req.params.cap
+	headers_data, headers_cap := c.req.headers.data, c.req.headers.cap
+	state_data, state_cap := c.req.state.data, c.req.state.cap
 	for _ in 0 .. 100_000 {
 		c.reset()
-		assert c.params.len == 0
-		assert c.state.len == 0
-		assert c.headers.len == 0
+		assert c.req.params.len == 0
+		assert c.req.state.len == 0
+		assert c.req.headers.len == 0
 		for _ in 0 .. 8 {
-			c.params << ParamKV{
+			c.req.params << ParamKV{
 				key:   'id'
 				value: '1'
 			}
-			c.headers << HeaderKV{
+			c.req.headers << HeaderKV{
 				key:   'X-A'
 				value: '1'
 			}
-			c.state << StateKV{
+			c.req.state << StateKV{
 				key:   'k'
 				typ:   'int'
 				value: unsafe { nil }
 			}
 		}
 	}
-	assert c.params.data == params_data
-	assert c.params.cap == params_cap
-	assert c.headers.data == headers_data
-	assert c.headers.cap == headers_cap
-	assert c.state.data == state_data
-	assert c.state.cap == state_cap
+	assert c.req.params.data == params_data
+	assert c.req.params.cap == params_cap
+	assert c.req.headers.data == headers_data
+	assert c.req.headers.cap == headers_cap
+	assert c.req.state.data == state_data
+	assert c.req.state.cap == state_cap
 }
 
 fn test_accessors_on_a_context_without_a_request() {
 	c := &Ctx{}
-	assert c.path() == '', 'path() on an empty context must be empty'
-	assert c.body_str() == '', 'body_str() on an empty context must be empty'
-	assert c.query_string() == ''
-	assert c.header(.accept) == ''
-	assert c.raw_body().len == 0
-	assert c.raw_header('x').len == 0
+	assert c.req.path() == '', 'path() on an empty context must be empty'
+	assert c.req.body_str() == '', 'body_str() on an empty context must be empty'
+	assert c.req.query_string() == ''
+	assert c.req.header(.accept) == ''
+	assert c.req.raw_body().len == 0
+	assert c.req.raw_header('x').len == 0
 }
 
 fn test_method_and_route_are_request_scoped() {
 	mut c := fixture(path: '/api/users/7')
-	c.method = .post
-	c.route = '/api/users/{id}'
-	assert c.method() == .post
-	assert c.method().str() == 'POST'
-	assert c.route() == '/api/users/{id}'
+	c.req.method = .post
+	c.req.route = '/api/users/{id}'
+	assert c.req.method() == .post
+	assert c.req.method().str() == 'POST'
+	assert c.req.route() == '/api/users/{id}'
 	c.reset()
-	assert c.method() == .get, 'reset must clear the method'
-	assert c.route() == '', 'reset must clear the matched route'
+	assert c.req.method() == .get, 'reset must clear the method'
+	assert c.req.route() == '', 'reset must clear the matched route'
 }
 
 fn test_a_context_with_no_request_reports_a_get_with_no_route() {
 	c := &Ctx{}
-	assert c.method() == .get
-	assert c.route() == ''
+	assert c.req.method() == .get
+	assert c.req.route() == ''
 }

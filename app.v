@@ -76,7 +76,7 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 // pointer:
 //
 //	fn show(mut c vix.Ctx) ! {
-//		c.redirect(c.path_for(Route.users, {})!)!
+//		c.resp.redirect(c.path_for(Route.users, {})!)!
 //	}
 pub fn (a &App) path_for[T](name T, params map[string]string) !string {
 	return a.router.path_for(name, params)
@@ -145,8 +145,8 @@ pub fn (mut a App) listen(addr string) &App {
 // and falls back to the built-in renderer instead of escaping:
 //
 //	app.error_handler(fn (mut c vix.Ctx, err IError) {
-//		c.status(500)
-//		c.text(err.msg())
+//		c.resp.status(500)
+//		c.resp.text(err.msg())
 //	})
 //
 // The hook is the renderer, not a post-processor: it is called with a clean
@@ -157,7 +157,7 @@ pub fn (mut a App) listen(addr string) &App {
 // every response, errors included, is `on_status`'s job.
 //
 // The context is mutable, so the hook reads the request the way a plug does —
-// `c.header(.accept)`, `c.param('id')` — and a header lookup materializes the
+// `c.req.header(.accept)`, `c.req.param('id')` — and a header lookup materializes the
 // header slice only if the hook asks for it. A hook that wants the status an
 // `HttpError` carries recovers it with `err is vix.HttpError`.
 pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
@@ -173,7 +173,7 @@ pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
 // kept:
 //
 //	app.on_status(fn (mut c vix.Ctx) {
-//		c.append_header_custom('X-Request-ID', c.header(.accept)) or {}
+//		c.resp.append_header_custom('X-Request-ID', c.req.header(.accept)) or {}
 //	})
 //
 // Like `error_handler`, the context is mutable: a response header derived from the
@@ -333,7 +333,7 @@ fn (a &App) drain() ! {
 pub fn (a &App) serve(raw &RawRequest) Reply {
 	mut c := Ctx{}
 	a.serve_into(mut c, raw)
-	return c.snapshot()
+	return c.resp.snapshot()
 }
 
 // serve_into is `serve` for a caller that owns the context: it resets `c`, points
@@ -358,8 +358,8 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 // the `on_status` hook once.
 pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.reset()
-	c.app_ptr = a
-	c.raw = raw
+	c.req.app_ptr = a
+	c.req.raw = raw
 	if stdatomic.load_u64(&a.stopping) != 0 {
 		a.fail_response(mut c, fail(
 			status:  503
@@ -382,15 +382,15 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 		} else if !a.acquire(limits.max_concurrent) {
 			a.fail_response(mut c, limits.busy_error())
 		} else {
-			c.deadline = time.sys_mono_now() + u64(limits.request_timeout)
+			c.req.deadline = time.sys_mono_now() + u64(limits.request_timeout)
 			a.dispatch_guarded(mut c, raw)
 			// The slot is returned in a straight line, next to the concurrency slot and
 			// for the same reason: the panic guard above never lets an unwind past it. A
-			// factory that panicked left `worker_raw` nil, so the release is a no-op and
+			// factory that panicked left `worker_ptr` nil, so the release is a no-op and
 			// the concurrency slot is still returned.
 			mut workers := &a.workers
-			workers.release(c.worker_raw)
-			c.worker_raw = unsafe { nil }
+			workers.release(c.req.worker_ptr)
+			c.req.worker_ptr = unsafe { nil }
 			a.release()
 		}
 	}
@@ -400,7 +400,7 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	// The expiry mark is set on the single path out of the function, after the
 	// hooks, so a retained `&Ctx` can never read reused request data. Every call
 	// below this point is under its own recover frame, so no panic skips it.
-	c.expired = true
+	c.req.expired = true
 }
 
 // dispatch_guarded leases the worker slot, then runs the match and the chain,
@@ -419,9 +419,9 @@ fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest) {
 		}
 	}
 	mut workers := &a.workers
-	c.worker_raw = workers.lease()
+	c.req.worker_ptr = workers.lease()
 	a.dispatch_into(mut c, raw)
-	if c.timed_out() {
+	if c.req.timed_out() {
 		a.fail_response(mut c, a.limits.timeout_error())
 	}
 }
@@ -435,17 +435,17 @@ fn (a &App) status_guarded(mut c Ctx) {
 	if a.status_fn == unsafe { nil } {
 		return
 	}
-	status := c.status
-	body := c.body
-	ct := c.content_type
-	headers := c.resp_headers.clone()
+	status := c.resp.status
+	body := c.resp.body
+	ct := c.resp.content_type
+	headers := c.resp.headers.clone()
 	defer {
 		if msg := recover() {
 			eprintln('${err_prefix}on_status panicked: ${msg}')
-			c.status = status
-			c.body = body
-			c.content_type = ct
-			c.resp_headers = headers
+			c.resp.status = status
+			c.resp.body = body
+			c.resp.content_type = ct
+			c.resp.headers = headers
 		}
 	}
 	a.status_fn(mut c)
@@ -463,11 +463,11 @@ fn (a &App) fail_response(mut c Ctx, err IError) {
 	// The hook is the renderer, so it starts from a clean response and only the
 	// status is carried over: a hook that writes a body and nothing else still
 	// answers with the code the error asked for.
-	c.resp_headers.clear()
-	c.content_type_set = false
-	c.body = Text{}
-	c.content_type = ''
-	c.status = if err is HttpError { err.status } else { 500 }
+	c.resp.headers.clear()
+	c.resp.content_type_set = false
+	c.resp.body = Text{}
+	c.resp.content_type = ''
+	c.resp.status = if err is HttpError { err.status } else { 500 }
 	a.error_guarded(mut c, err)
 }
 
@@ -489,7 +489,7 @@ fn (a &App) error_guarded(mut c Ctx, err IError) {
 // the message, so the log line carries the request identity instead of a stack
 // trace: the method and the route pattern say where the panic happened.
 fn (a &App) panic_response(mut c Ctx, msg string) {
-	eprintln('${err_prefix}panic on ${c.method().str()} ${c.route()}: ${msg}')
+	eprintln('${err_prefix}panic on ${c.req.method().str()} ${c.req.route()}: ${msg}')
 	a.fail_response(mut c, fail(
 		status:  500
 		code:    'internal'
@@ -543,15 +543,15 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) {
 		))
 		return
 	}
-	c.method = method
-	c.params.clear()
+	c.req.method = method
+	c.req.params.clear()
 	result := a.router.trie.match(method, raw.path)
 	match result.kind {
 		.hit {
 			entry := a.router.routes[result.handler]
-			c.route = entry.path
+			c.req.route = entry.path
 			if entry.has_params {
-				extract_params(entry.segments, raw.path, mut c.params)
+				extract_params(entry.segments, raw.path, mut c.req.params)
 			}
 			entry.handler(mut c) or { a.fail_response(mut c, err) }
 			return
@@ -561,8 +561,8 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) {
 			// OPTIONS is answered for every path the router knows, so a client never
 			// has to register a handler that only repeats `Allow`.
 			if method == .options {
-				c.status = 204
-				c.append_header(.allow, allow) or {}
+				c.resp.status = 204
+				c.resp.append_header(.allow, allow) or {}
 				return
 			}
 			a.fail_response(mut c, fail(
@@ -570,7 +570,7 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) {
 				code:    'method_not_allowed'
 				message: 'route does not accept ${method.str()}'
 			))
-			c.append_header(.allow, allow) or {}
+			c.resp.append_header(.allow, allow) or {}
 		}
 		.not_found {
 			a.fail_response(mut c, fail(

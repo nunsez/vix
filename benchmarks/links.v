@@ -38,7 +38,7 @@ fn report(label string, ns i64) i64 {
 }
 
 fn link_handler(mut c vix.Ctx) ! {
-	c.text('ok')
+	c.resp.text('ok')
 }
 
 // link_app registers `route_count` routes whose last segment differs, so the

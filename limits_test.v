@@ -22,15 +22,15 @@ fn limit_app(state &LimitState, limits Limits) !&App {
 	app.routes(fn (mut r Router) ! {
 		r.get('/hit', fn (mut c Ctx) ! {
 			c.app[LimitState]().hit()
-			c.text('ok')
+			c.resp.text('ok')
 		})!
 		r.get('/slow', fn (mut c Ctx) ! {
 			c.app[LimitState]().hit()
 			time.sleep(50 * time.millisecond)
-			c.text('slow')
+			c.resp.text('slow')
 		})!
 		r.get('/budget', fn (mut c Ctx) ! {
-			c.text('${c.remaining() > 0}')
+			c.resp.text('${c.req.remaining() > 0}')
 		})!
 	})!
 	return app
@@ -213,25 +213,27 @@ fn test_every_response_expires_the_context() {
 	})!
 	mut served := Ctx{}
 	app.serve_into(mut served, limit_request('/hit', '', ''))
-	assert served.expired, 'a served context must be marked expired'
+	assert served.req.expired, 'a served context must be marked expired'
 	mut rejected := Ctx{}
 	app.serve_into(mut rejected, limit_request('/hit', '', 'more than eight bytes'))
-	assert rejected.expired, 'a rejected context must be marked expired'
+	assert rejected.req.expired, 'a rejected context must be marked expired'
 	mut missing := Ctx{}
 	app.serve_into(mut missing, limit_request('/missing', '', ''))
-	assert missing.expired, 'a miss must be marked expired'
+	assert missing.req.expired, 'a miss must be marked expired'
 }
 
 fn test_reset_clears_the_deadline() {
 	mut c := Ctx{
-		deadline: 1
+		req: Request{
+			deadline: 1
+		}
 	}
-	assert c.timed_out(), 'a deadline in the past must read as timed out'
-	assert c.remaining() == 0
+	assert c.req.timed_out(), 'a deadline in the past must read as timed out'
+	assert c.req.remaining() == 0
 	c.reset()
-	assert c.deadline == 0, 'expected 0, got ${c.deadline}'
-	assert !c.timed_out()
-	assert c.remaining() == 0
+	assert c.req.deadline == 0, 'expected 0, got ${c.req.deadline}'
+	assert !c.req.timed_out()
+	assert c.req.remaining() == 0
 }
 
 fn test_the_header_count_stops_at_the_limit() {

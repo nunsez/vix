@@ -17,36 +17,36 @@ fn fixture() !&vix.App {
 	app := vix.new(&State{})
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/hello', fn (mut c vix.Ctx) ! {
-			c.text('hello')
+			c.resp.text('hello')
 		})!
 		r.get('/query', fn (mut c vix.Ctx) ! {
-			c.text(c.query('page'))
+			c.resp.text(c.req.query('page'))
 		})!
 		r.post('/echo', fn (mut c vix.Ctx) ! {
-			c.text(c.body_str())
+			c.resp.text(c.req.body_str())
 		})!
 		r.post('/typed', fn (mut c vix.Ctx) ! {
-			c.status(201)
-			c.json(User{
+			c.resp.status(201)
+			c.resp.json(User{
 				name: 'ada'
 			})
 		})!
 		r.post('/raw', fn (mut c vix.Ctx) ! {
-			c.text('${c.body_str().len}')
+			c.resp.text('${c.req.body_str().len}')
 		})!
 		r.get('/file', fn (mut c vix.Ctx) ! {
-			c.file('/dev/null')
+			c.resp.file('/dev/null')
 		})!
 		r.get('/echo-headers', fn (mut c vix.Ctx) ! {
-			c.text('${c.header_custom('X-Test')}|${c.cookie('session')}')
+			c.resp.text('${c.req.header_custom('X-Test')}|${c.req.cookie('session')}')
 		})!
 		r.get('/cookies', fn (mut c vix.Ctx) ! {
-			c.append_header(.set_cookie, 'a=1')!
-			c.append_header(.set_cookie, 'b=2')!
-			c.text('two')
+			c.resp.append_header(.set_cookie, 'a=1')!
+			c.resp.append_header(.set_cookie, 'b=2')!
+			c.resp.text('two')
 		})!
 		r.get('/events', fn (mut c vix.Ctx) ! {
-			c.sse(fn (mut w vix.StreamWriter) ! {
+			c.resp.sse(fn (mut w vix.StreamWriter) ! {
 				w.write('data: one\n\n'.bytes())!
 				w.write('data: two\n\n'.bytes())!
 			})!

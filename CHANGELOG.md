@@ -13,17 +13,24 @@ The first release is `0.1.0`.
 ### Changed
 
 - **The response lives in `Ctx`.** A handler is `fn (mut c Ctx) !` and fills the response
-  through `c.status`, `c.text`/`c.json`/`c.html`, `c.file`, `c.stream` and the header methods;
-  it returns an error instead of a value. `Reply` remains only as the snapshot
-  `App.serve` returns to the in-process test client.
-- **The response snapshot is `Reply`, and `Response` is free for the live response.**
-  `App.serve`, `Ctx.snapshot()` and `test.TestResponse` use `Reply{status, content_type, body}`;
+  through `c.resp.status`, `c.resp.text`/`c.resp.json`/`c.resp.html`, `c.resp.file`,
+  `c.resp.stream` and the header methods; it returns an error instead of a value. `Reply` remains
+  only as the snapshot `c.resp.snapshot()` returns to the in-process test client.
+- **`Ctx` is two named halves: `req` and `resp`.** `c.req` carries the borrowed request data,
+  the path/query parameters, the materialized headers, the request state and the deadline;
+  `c.resp` carries the status, the content type, the body and the raw response header block.
+  Every accessor moved to its half (`c.req.query`, `c.req.header`, `c.resp.text`,
+  `c.resp.append_header`), while `reset`, `app`, `worker_state`, `path_for` and `url_for` stay on
+  `Ctx`. `sizeof(Ctx)` is 376 B: `Request` 256 B and `Response` 120 B, with no padding between
+  the halves.
+- **The response snapshot is `Reply`, and `Response` is the live response.**
+  `App.serve`, `c.resp.snapshot()` and `test.TestResponse` use `Reply{status, content_type, body}`;
   the fields are ordered so a literal reads positionally (`Reply{201, 'text/plain; charset=utf-8',
   body}`). `sizeof(Reply)` stays 64 B and `sizeof(Ctx)` 376 B.
-- **The response header API is enum-first.** `append_header`, `set_header` and `delete_header`
-  take a `HeaderName`; the `_custom` forms take an arbitrary name. `resp_header`,
-  `resp_header_custom` and `resp_header_values` read the response back. `Ctx.header` stays the
-  request read.
+- **The response header API is enum-first.** `c.resp.append_header`, `c.resp.set_header` and
+  `c.resp.delete_header` take a `HeaderName`; the `_custom` forms take an arbitrary name.
+  `c.resp.header`, `c.resp.header_custom` and `c.resp.header_values` read the response back, and
+  `c.req.header` stays the request read.
 - **The enum form of the response header API is the recommended one.** `append_header(.etag, value)`
   compares the name by value; the `_custom` form folds it case-insensitively four times and costs
   about a fifth more per header.

@@ -9,9 +9,10 @@ fn body_text(r Reply) string {
 }
 
 fn test_response_size() {
-	// The budget is a test, not a comment: a field added to Reply or to the
-	// largest Body variant has to be paid for here. `Stream` carries one function
-	// pointer, which fits in the `Body` budget the largest variant sets.
+	// The budget is a test, not a comment: a field added to Response, Reply or to
+	// the largest Body variant has to be paid for here. `Stream` carries one
+	// function pointer, which fits in the `Body` budget the largest variant sets.
+	assert sizeof(Response) == 120
 	assert sizeof(Reply) == 64
 	assert sizeof(Body) == 32
 	assert sizeof(Text) == 24
@@ -21,7 +22,7 @@ fn test_response_size() {
 
 fn test_zero_ctx_is_an_empty_text_response() {
 	c := Ctx{}
-	r := c.snapshot()
+	r := c.resp.snapshot()
 	assert r.status == 200
 	assert r.content_type == ''
 	assert body_text(r) == ''
@@ -29,8 +30,8 @@ fn test_zero_ctx_is_an_empty_text_response() {
 
 fn test_text_method() {
 	mut c := Ctx{}
-	c.text('hi')
-	r := c.snapshot()
+	c.resp.text('hi')
+	r := c.resp.snapshot()
 	assert r.status == 200
 	assert body_text(r) == 'hi'
 	assert r.content_type == 'text/plain; charset=utf-8'
@@ -38,8 +39,8 @@ fn test_text_method() {
 
 fn test_html_method() {
 	mut c := Ctx{}
-	c.html('<p>hi</p>')
-	r := c.snapshot()
+	c.resp.html('<p>hi</p>')
+	r := c.resp.snapshot()
 	assert r.status == 200
 	assert body_text(r) == '<p>hi</p>'
 	assert r.content_type == 'text/html; charset=utf-8'
@@ -47,11 +48,11 @@ fn test_html_method() {
 
 fn test_json_method_uses_json2() {
 	mut c := Ctx{}
-	c.status(201)
-	c.json({
+	c.resp.status(201)
+	c.resp.json({
 		'ok': true
 	})
-	r := c.snapshot()
+	r := c.resp.snapshot()
 	assert r.status == 201
 	assert body_text(r) == '{"ok":true}'
 	assert r.content_type == 'application/json; charset=utf-8'
@@ -59,26 +60,26 @@ fn test_json_method_uses_json2() {
 
 fn test_json_method_encodes_structs() {
 	mut c := Ctx{}
-	c.json(HeaderKV{
+	c.resp.json(HeaderKV{
 		key:   'a'
 		value: 'b'
 	})
-	assert body_text(c.snapshot()) == '{"key":"a","value":"b"}'
+	assert body_text(c.resp.snapshot()) == '{"key":"a","value":"b"}'
 }
 
 fn test_ctx_redirect_sets_status_and_location() {
 	mut c := Ctx{}
-	c.redirect('/login')!
-	r := c.snapshot()
+	c.resp.redirect('/login')!
+	r := c.resp.snapshot()
 	assert r.status == 302
-	assert header_value(c.resp_headers, 'Location') == '/login'
+	assert header_value(c.resp.headers, 'Location') == '/login'
 	assert body_text(r) == ''
 }
 
 fn test_no_content_method() {
 	mut c := Ctx{}
-	c.no_content()
-	r := c.snapshot()
+	c.resp.no_content()
+	r := c.resp.snapshot()
 	assert r.status == 204
 	assert r.content_type == ''
 	assert body_text(r) == ''
@@ -86,8 +87,8 @@ fn test_no_content_method() {
 
 fn test_file_method() {
 	mut c := Ctx{}
-	c.file('public/index.html')
-	r := c.snapshot()
+	c.resp.file('public/index.html')
+	r := c.resp.snapshot()
 	assert r.status == 200
 	assert r.content_type == ''
 	match r.body {
@@ -102,11 +103,11 @@ fn test_file_method() {
 
 fn test_stream_method_carries_a_producer() {
 	mut c := Ctx{}
-	c.stream(fn (mut w StreamWriter) ! {
+	c.resp.stream(fn (mut w StreamWriter) ! {
 		w.write('one'.bytes())!
 		w.write('two'.bytes())!
 	})
-	r := c.snapshot()
+	r := c.resp.snapshot()
 	assert r.status == 200
 	assert r.content_type == ''
 	assert run_producer(r) == 'one|two'
@@ -114,12 +115,12 @@ fn test_stream_method_carries_a_producer() {
 
 fn test_ctx_sse_sets_the_event_headers() {
 	mut c := Ctx{}
-	c.sse(fn (mut w StreamWriter) ! {
+	c.resp.sse(fn (mut w StreamWriter) ! {
 		w.write('data: x\n\n'.bytes())!
 	})!
-	assert header_value(c.resp_headers, 'Content-Type') == 'text/event-stream'
-	assert header_value(c.resp_headers, 'Cache-Control') == 'no-cache'
-	assert run_producer(c.snapshot()) == 'data: x\n\n'
+	assert header_value(c.resp.headers, 'Content-Type') == 'text/event-stream'
+	assert header_value(c.resp.headers, 'Cache-Control') == 'no-cache'
+	assert run_producer(c.resp.snapshot()) == 'data: x\n\n'
 }
 
 // Recorder is the `StreamWriter` of this file: it records what a producer writes,
@@ -155,120 +156,120 @@ fn run_producer(r Reply) string {
 
 fn test_append_header_keeps_order_and_duplicates() {
 	mut c := Ctx{}
-	c.append_header_custom('X-A', '1')!
-	c.append_header_custom('X-B', '2')!
-	c.append_header(.set_cookie, 'a=1')!
-	c.append_header(.set_cookie, 'b=2')!
-	assert header_value(c.resp_headers, 'X-A') == '1'
-	assert header_value(c.resp_headers, 'X-B') == '2'
+	c.resp.append_header_custom('X-A', '1')!
+	c.resp.append_header_custom('X-B', '2')!
+	c.resp.append_header(.set_cookie, 'a=1')!
+	c.resp.append_header(.set_cookie, 'b=2')!
+	assert header_value(c.resp.headers, 'X-A') == '1'
+	assert header_value(c.resp.headers, 'X-B') == '2'
 	// Repeated names are kept in order, which is what `Set-Cookie` needs.
-	assert header_values(c.resp_headers, 'Set-Cookie') == ['a=1', 'b=2']
+	assert header_values(c.resp.headers, 'Set-Cookie') == ['a=1', 'b=2']
 }
 
 fn test_resp_header_reads_what_the_chain_wrote() {
 	mut c := Ctx{}
-	assert c.resp_header(.cache_control) == ''
-	assert c.resp_header_custom('X-A') == ''
-	c.append_header(.cache_control, 'no-store')!
-	c.append_header_custom('X-A', '1')!
-	assert c.resp_header(.cache_control) == 'no-store'
+	assert c.resp.header(.cache_control) == ''
+	assert c.resp.header_custom('X-A') == ''
+	c.resp.append_header(.cache_control, 'no-store')!
+	c.resp.append_header_custom('X-A', '1')!
+	assert c.resp.header(.cache_control) == 'no-store'
 	// The name is matched in any case, as `set_header` and `delete_header` do.
-	assert c.resp_header_custom('x-a') == '1'
+	assert c.resp.header_custom('x-a') == '1'
 }
 
 fn test_resp_header_values_returns_every_value_in_order() {
 	mut c := Ctx{}
-	c.append_header(.set_cookie, 'a=1')!
-	c.append_header(.set_cookie, 'b=2')!
-	assert c.resp_header_values(.set_cookie) == ['a=1', 'b=2']
-	assert c.resp_header(.set_cookie) == 'a=1', 'the single-value reader returns the first'
+	c.resp.append_header(.set_cookie, 'a=1')!
+	c.resp.append_header(.set_cookie, 'b=2')!
+	assert c.resp.header_values(.set_cookie) == ['a=1', 'b=2']
+	assert c.resp.header(.set_cookie) == 'a=1', 'the single-value reader returns the first'
 }
 
 fn test_append_header_writes_the_canonical_name() {
 	mut c := Ctx{}
-	c.append_header(.www_authenticate, 'Basic')!
-	assert header_value(c.resp_headers, 'WWW-Authenticate') == 'Basic'
+	c.resp.append_header(.www_authenticate, 'Basic')!
+	assert header_value(c.resp.headers, 'WWW-Authenticate') == 'Basic'
 }
 
 fn test_set_header_replaces_and_appends() {
 	mut c := Ctx{}
-	c.append_header(.cache_control, 'no-store')!
-	c.append_header_custom('X-A', '1')!
-	c.set_header_custom('cache-control', 'max-age=60')!
-	assert header_values(c.resp_headers, 'Cache-Control') == ['max-age=60']
-	assert header_value(c.resp_headers, 'X-A') == '1'
-	c.set_header_custom('X-B', '2')!
-	assert header_value(c.resp_headers, 'X-B') == '2'
+	c.resp.append_header(.cache_control, 'no-store')!
+	c.resp.append_header_custom('X-A', '1')!
+	c.resp.set_header_custom('cache-control', 'max-age=60')!
+	assert header_values(c.resp.headers, 'Cache-Control') == ['max-age=60']
+	assert header_value(c.resp.headers, 'X-A') == '1'
+	c.resp.set_header_custom('X-B', '2')!
+	assert header_value(c.resp.headers, 'X-B') == '2'
 }
 
 fn test_set_header_collapses_duplicates() {
 	mut c := Ctx{}
-	c.append_header_custom('X-A', '1')!
-	c.append_header_custom('X-A', '2')!
-	c.set_header_custom('X-A', '3')!
-	assert header_values(c.resp_headers, 'X-A') == ['3']
+	c.resp.append_header_custom('X-A', '1')!
+	c.resp.append_header_custom('X-A', '2')!
+	c.resp.set_header_custom('X-A', '3')!
+	assert header_values(c.resp.headers, 'X-A') == ['3']
 }
 
 fn test_delete_header_keeps_the_rest() {
 	mut c := Ctx{}
-	c.append_header_custom('X-A', '1')!
-	c.append_header_custom('X-B', '2')!
-	c.delete_header_custom('x-a')
-	assert header_value(c.resp_headers, 'X-A') == ''
-	assert header_value(c.resp_headers, 'X-B') == '2'
+	c.resp.append_header_custom('X-A', '1')!
+	c.resp.append_header_custom('X-B', '2')!
+	c.resp.delete_header_custom('x-a')
+	assert header_value(c.resp.headers, 'X-A') == ''
+	assert header_value(c.resp.headers, 'X-B') == '2'
 	// Removing an absent header is a no-op.
-	c.delete_header_custom('X-C')
-	assert header_value(c.resp_headers, 'X-B') == '2'
+	c.resp.delete_header_custom('X-C')
+	assert header_value(c.resp.headers, 'X-B') == '2'
 }
 
 fn test_content_type_header_wins_over_the_builder_default() {
 	mut c := Ctx{}
-	assert c.resp_content_type('text/plain') == 'text/plain'
-	c.append_header(.content_type, 'application/xml')!
-	assert c.resp_content_type('text/plain') == ''
-	assert header_value(c.resp_headers, 'Content-Type') == 'application/xml'
-	c.delete_header(.content_type)
-	assert c.resp_content_type('text/plain') == 'text/plain'
+	assert c.resp.content_type_or('text/plain') == 'text/plain'
+	c.resp.append_header(.content_type, 'application/xml')!
+	assert c.resp.content_type_or('text/plain') == ''
+	assert header_value(c.resp.headers, 'Content-Type') == 'application/xml'
+	c.resp.delete_header(.content_type)
+	assert c.resp.content_type_or('text/plain') == 'text/plain'
 }
 
 fn test_header_with_a_line_break_is_rejected() {
 	mut c := Ctx{}
-	if _ := c.append_header_custom('X-Bad', 'a\r\nInjected: 1') {
+	if _ := c.resp.append_header_custom('X-Bad', 'a\r\nInjected: 1') {
 		assert false, 'a header with a line break must be rejected'
 	} else {
 		assert err.msg().contains('line break'), err.msg()
 	}
-	assert c.resp_headers.len == 0
+	assert c.resp.headers.len == 0
 }
 
 fn test_transport_headers_are_ignored() {
 	mut c := Ctx{}
 	// Both spellings reach the same check: the enum path and an arbitrary name.
-	c.append_header(.content_length, '99')!
-	c.append_header(.transfer_encoding, 'chunked')!
-	c.append_header(.connection, 'close')!
-	c.append_header_custom('content-length', '99')!
-	assert c.resp_headers.len == 0
+	c.resp.append_header(.content_length, '99')!
+	c.resp.append_header(.transfer_encoding, 'chunked')!
+	c.resp.append_header(.connection, 'close')!
+	c.resp.append_header_custom('content-length', '99')!
+	assert c.resp.headers.len == 0
 }
 
 fn test_status_method_sets_the_code() {
 	mut c := Ctx{}
-	c.status(500)
-	c.json(1)
-	r := c.snapshot()
+	c.resp.status(500)
+	c.resp.json(1)
+	r := c.resp.snapshot()
 	assert r.status == 500
 	assert body_text(r) == '1'
 }
 
 fn test_cookie_defaults() {
 	mut c := Ctx{}
-	c.set_cookie('sid', 'abc')!
-	assert header_value(c.resp_headers, 'Set-Cookie') == 'sid=abc; Path=/; SameSite=Lax; HttpOnly'
+	c.resp.set_cookie('sid', 'abc')!
+	assert header_value(c.resp.headers, 'Set-Cookie') == 'sid=abc; Path=/; SameSite=Lax; HttpOnly'
 }
 
 fn test_cookie_all_attributes() {
 	mut c := Ctx{}
-	c.set_cookie('sid', 'abc',
+	c.resp.set_cookie('sid', 'abc',
 		path:      '/app'
 		domain:    'example.com'
 		max_age:   3600
@@ -276,7 +277,7 @@ fn test_cookie_all_attributes() {
 		http_only: true
 		same_site: .lax
 	)!
-	assert header_value(c.resp_headers, 'Set-Cookie') == 'sid=abc; Path=/app; Domain=example.com; Max-Age=3600; SameSite=Lax; Secure; HttpOnly'
+	assert header_value(c.resp.headers, 'Set-Cookie') == 'sid=abc; Path=/app; Domain=example.com; Max-Age=3600; SameSite=Lax; Secure; HttpOnly'
 }
 
 fn test_cookie_same_site_values() {
@@ -289,8 +290,8 @@ fn test_cookie_same_site_values() {
 // cookie_line renders one cookie through a context and returns its value.
 fn cookie_line(opts CookieOpts) string {
 	mut c := Ctx{}
-	c.set_cookie('a', '1', opts) or { panic(err.msg()) }
-	return header_value(c.resp_headers, 'Set-Cookie')
+	c.resp.set_cookie('a', '1', opts) or { panic(err.msg()) }
+	return header_value(c.resp.headers, 'Set-Cookie')
 }
 
 fn test_same_site_header_value() {
@@ -310,6 +311,6 @@ fn test_cookie_without_path() {
 
 fn test_cookie_negative_max_age_deletes() {
 	mut c := Ctx{}
-	c.set_cookie('sid', '', max_age: -1)!
-	assert header_value(c.resp_headers, 'Set-Cookie') == 'sid=; Path=/; Max-Age=-1; SameSite=Lax; HttpOnly'
+	c.resp.set_cookie('sid', '', max_age: -1)!
+	assert header_value(c.resp.headers, 'Set-Cookie') == 'sid=; Path=/; Max-Age=-1; SameSite=Lax; HttpOnly'
 }
