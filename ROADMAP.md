@@ -498,17 +498,21 @@ route table is an API break.
   name is namespaced by the enum type, and a member without `@[Path]` is a registration error.
   The mount prefix is applied by the group API and is checked in 3.1.
 
-- [x] **2.5 `url_for`, `route_names`, `check_names`**
+- [x] **2.5 `path_for`, `route_names`, `check_names`**
 
   ```v
-  pub fn (r &Router) url_for[T](name T, params map[string]string) !string
+  pub fn (r &Router) path_for[T](name T, params map[string]string) !string
   pub fn (r &Router) route_names() []string
   pub fn (r &Router) check_names[T]() !void
   ```
 
-  - `url_for` must use a **prebuilt map**, not a comptime enum scan: the scan is O(n) per call
+  Delivered in two steps: the router primitive first, then the application and context forms —
+  `App.path_for`, `App.url_for` (absolute, behind `Options.base_url`) and the same two on
+  `Ctx`, so a plain handler links without capturing the app (D95/D96).
+
+  - `path_for` must use a **prebuilt map**, not a comptime enum scan: the scan is O(n) per call
     (32 ns at 10 members, 490 ns at 1000, 12.7 µs at 5000 — E55).
-  - `url_for` returns an absolute URL and fills `{id}`/`{*rest}` from the map; a missing
+  - `path_for` returns an absolute path and fills `{id}`/`{*rest}` from the map; a missing
     parameter is an error, not an empty string.
   - `check_names[T]()` is called once at startup and fails if an enum member has no
     corresponding route — this is what makes "renamed the route, forgot the enum" a startup
@@ -545,8 +549,8 @@ route table is an API break.
   **Done when:** `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` prints one row per
   size and every row stays within 20% of E93.
 
-**Public API:** `Router`, `Group` (phase 3), `Path`, `url_for`, `check_names`,
-`route_names`, `RouteEntry`, `RouteOpts`.
+**Public API:** `Router`, `Group` (phase 3), `Path`, `path_for`, `url_for`, `check_names`,
+`route_names`, `RouteEntry`, `RouteOpts`, `Options.base_url`.
 
 **Gate**
 
@@ -701,7 +705,7 @@ that has to assemble a fake transport checks the transport, not the limit.
     `Group.group`: a `!` inside a void closure is a panic, so a duplicate route would crash the
     boot instead of reporting itself. The call site is `app.routes(routes)!` in a `!`-returning
     `main`, or `or { panic(err) }` otherwise.
-  - `new[A]` stores the user's app in `App.app_raw` **and** anchors it with a closure
+  - `new[A]` stores the user's app in `App.user_state_ptr` **and** anchors it with a closure
     (`keepalive: fn [a] [A] () {}`) so the GC cannot collect it (D49, E71). The generic list
     `[A]` on the anonymous function is required inside a generic function (E2).
   - `ctx.app[T]()` returns that pointer (phase 1).
@@ -1101,7 +1105,7 @@ CI. This phase produces the artifacts an outside user actually sees.
 
 - [ ] **7.1 Examples**
   - `examples/hello` — 15 lines, one route, no enum, no controller.
-  - `examples/api` — controllers, per-module route enums, pipelines, `url_for`,
+  - `examples/api` — controllers, per-module route enums, pipelines, `path_for`/`url_for`,
     `ctx.app[App]()`, error rendering. It splits `build` from `main` and ships a `_test.v` that
     drives the real routes through `vix.test`, so the split is demonstrated, not just described.
   - `examples/static` — static middleware + a file response.
@@ -1181,7 +1185,7 @@ and covered by a test. Remove what
 | `validate` — attribute schemas on DTOs | D32, D33 |
 | OpenAPI typed builder | D35 |
 | `plugin/ws` — WebSocket | D20 |
-| named routes: template helpers, `url_for` in HTML | D36 |
+| named routes: template helpers, `path_for` in HTML | D36 |
 | session, CSRF, auth helpers | deferred |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | per-worker state as a public feature | D30 |
@@ -1277,7 +1281,7 @@ gap; a phase with no decision is scope creep.
 | D55 around is primary | 1.9, 3.4 |
 | D56 raw escape hatch | 1.4 |
 | D57 `after` removed | 1.9 |
-| D68 `url_for` encoding, sorted names, `check_names` | 2.5 |
+| D68 `path_for` encoding, sorted names, `check_names` | 2.5 |
 | D69 `RouteOpts`, generic `handle`, fallible groups, nil-safe accessors | 1.3, 2.3, 3.1, 4.1 |
 | D72 adapters are values, no registry | 4.3 |
 | D73 `configure` merges the unset options | 4.3 |

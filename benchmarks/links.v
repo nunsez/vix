@@ -74,6 +74,25 @@ fn bench_path_map_literal(app &vix.App) !i64 {
 	return report('path_for (map literal)', sw.elapsed().nanoseconds() / iters)
 }
 
+// bench_ctx_path is the handler-side call: the context reaches the app, so a
+// plain named handler needs no captured pointer.
+fn bench_ctx_path(app &vix.App) !i64 {
+	mut c := vix.Ctx{}
+	app.serve_into(mut c, &vix.RawRequest{
+		method: 'GET'.bytes()
+		path:   '/'.bytes()
+	})
+	mut s := Sink{}
+	sw := time.new_stopwatch()
+	for _ in 0 .. iters {
+		s.add(c.path_for('r50', {
+			'id':   '42'
+			'post': 'a b'
+		})!.len)
+	}
+	return report('c.path_for (map literal)', sw.elapsed().nanoseconds() / iters)
+}
+
 fn bench_url_map_literal(app &vix.App) !i64 {
 	mut s := Sink{}
 	sw := time.new_stopwatch()
@@ -109,14 +128,15 @@ fn main() {
 	}
 	// Two passes: the first pays for the CPU frequency ramp, so only the second
 	// is reported.
-	mut second := [i64(0), i64(0), i64(0), i64(0)]
+	mut second := [i64(0), i64(0), i64(0), i64(0), i64(0)]
 	for pass in 0 .. 2 {
 		reused := bench_path_reused_map(app, params)!
 		literal := bench_path_map_literal(app)!
+		ctx_path := bench_ctx_path(app)!
 		absolute := bench_url_map_literal(app)!
 		concat := bench_concat(params)
 		if pass == 1 {
-			second = [reused, literal, absolute, concat]
+			second = [reused, literal, ctx_path, absolute, concat]
 		}
 	}
 	for row in second {

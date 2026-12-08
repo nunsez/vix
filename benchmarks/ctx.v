@@ -110,7 +110,9 @@ fn bench_param() i64 {
 }
 
 // StateUser is the value the state benchmark stores; the lookup compares the
-// type tag, so the concrete type does not matter.
+// type tag, so the concrete type does not matter. It is also the app struct of
+// the accessor benchmark, which is why it is `@[heap]`.
+@[heap]
 struct StateUser {
 	name string
 }
@@ -126,6 +128,25 @@ fn bench_state() !i64 {
 		s.add(i64(got.name.len))
 	}
 	return report('set() + get[StateUser]()', sw.elapsed().nanoseconds() / iters)
+}
+
+// bench_app measures the app accessor a handler calls: the context stores the
+// `App` pointer and the user's struct is one field away, so the accessor pays one
+// load more than the plain cast it replaced.
+fn bench_app() !i64 {
+	state := &StateUser{ name: 'ann' }
+	app := vix.new(state)
+	mut c := vix.Ctx{}
+	app.serve_into(mut c, &vix.RawRequest{
+		method: 'GET'.bytes()
+		path:   '/'.bytes()
+	})
+	mut s := Sink{}
+	sw := time.new_stopwatch()
+	for _ in 0 .. iters {
+		s.add(i64(c.app[StateUser]().name.len))
+	}
+	return report('app[StateUser]()', sw.elapsed().nanoseconds() / iters)
 }
 
 // bench_headers measures the two response header forms: the enum one compares
@@ -214,6 +235,7 @@ fn main() {
 	bench_reset_filled()
 	bench_param()
 	bench_state()!
+	bench_app()!
 	bench_headers()
 	bench_validation()
 }

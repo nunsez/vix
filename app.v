@@ -21,24 +21,24 @@ const drain_poll_interval = 1 * time.millisecond
 @[heap]
 pub struct App {
 mut:
-	router    Router
-	app_raw   voidptr
-	keepalive fn () = unsafe { nil }
-	opts      Options
-	limits    Limits // resolved once, so a request reads no defaults
-	workers   WorkerPool
-	inflight  u64 // concurrency slots in use, changed with atomics
-	stopping  u64 // 1 once a shutdown started; new requests are refused
-	signaled  u64 // 1 once a termination signal arrived
-	running   u64 // 1 while `run` serves, read by the signal watcher
-	serving   u64 // 1 between `run` taking the adapter and releasing it
-	env       Env // resolved run mode, read by the error renderer
-	server    Server
-	on_signal os.SignalHandler     = unsafe { nil }
-	prev_term os.SignalHandler     = unsafe { nil }
-	prev_int  os.SignalHandler     = unsafe { nil }
-	error_fn  fn (mut Ctx, IError) = unsafe { nil }
-	status_fn fn (mut Ctx)         = unsafe { nil }
+	router         Router
+	user_state_ptr voidptr
+	keepalive      fn () = unsafe { nil }
+	opts           Options
+	limits         Limits // resolved once, so a request reads no defaults
+	workers        WorkerPool
+	inflight       u64 // concurrency slots in use, changed with atomics
+	stopping       u64 // 1 once a shutdown started; new requests are refused
+	signaled       u64 // 1 once a termination signal arrived
+	running        u64 // 1 while `run` serves, read by the signal watcher
+	serving        u64 // 1 between `run` taking the adapter and releasing it
+	env            Env // resolved run mode, read by the error renderer
+	server         Server
+	on_signal      os.SignalHandler     = unsafe { nil }
+	prev_term      os.SignalHandler     = unsafe { nil }
+	prev_int       os.SignalHandler     = unsafe { nil }
+	error_fn       fn (mut Ctx, IError) = unsafe { nil }
+	status_fn      fn (mut Ctx)         = unsafe { nil }
 }
 
 // new returns an application whose handler state is the user's struct, reachable
@@ -47,10 +47,10 @@ mut:
 // holds only the `App`; the struct itself must be `@[heap]`.
 pub fn new[A](app &A) &App {
 	return &App{
-		app_raw:   voidptr(app)
-		router:    new_router()
-		keepalive: fn [app] [A]() {}
-		limits:    Limits{}.resolved()
+		user_state_ptr: voidptr(app)
+		router:         new_router()
+		keepalive:      fn [app] [A]() {}
+		limits:         Limits{}.resolved()
 	}
 }
 
@@ -351,7 +351,7 @@ pub fn (a &App) serve(raw &RawRequest) Response {
 // the `on_status` hook once.
 pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.reset()
-	c.app_raw = a.app_raw
+	c.app_ptr = a
 	c.raw = raw
 	if stdatomic.load_u64(&a.stopping) != 0 {
 		a.fail_response(mut c, fail(

@@ -93,10 +93,11 @@ fn test_get_after_reset() {
 }
 
 fn test_app() {
-	app := &StateUser{ name: 'app' }
+	state := &StateUser{ name: 'app' }
+	app := new(state)
 	mut c := state_fixture()
-	c.app_raw = app
-	assert c.app[StateUser]() == app
+	c.app_ptr = app
+	assert c.app[StateUser]() == state
 }
 
 fn test_app_panics_without_an_app() {

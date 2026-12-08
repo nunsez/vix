@@ -28,7 +28,6 @@ pub mut:
 	params  []ParamKV
 	headers []HeaderKV
 	state   []StateKV
-	app_raw voidptr
 	// resp_headers is the raw response header block, "Name: value\r\n" lines. The
 	// adapter owns the buffer and reuses it across requests; the core only appends
 	// to it. It is serialized after the chain returns, so a plug may add a header
@@ -42,11 +41,17 @@ pub mut:
 	content_type string
 	body         Body
 mut:
-	raw        &RawRequest = unsafe { nil }
+	raw &RawRequest = unsafe { nil }
+	// app_ptr is the application the context belongs to. A handler reaches its
+	// links through `c.path_for`/`c.url_for` and its own struct through
+	// `c.app[T]()`, which reads the user pointer out of the `App`. Storing the
+	// `App` instead of the user struct costs the same 8 bytes and gives the
+	// request a way back to the router and the base URL.
+	app_ptr    &App = unsafe { nil }
 	worker_raw voidptr // leased per request, see worker.v
 	method     Method
 	// The flags follow the method so they fill its padding: the struct is pinned at
-	// 320 bytes by ctx_test, which leaves room for the response header block and
+	// 384 bytes by ctx_test, which leaves room for the response header block and
 	// keeps the old order — flags after the cached strings — from costing 8 more.
 	path_ready       bool
 	body_ready       bool
@@ -63,7 +68,7 @@ mut:
 // parameters, the request state and the materialized headers, clears the method,
 // the matched route, the cached copies and the leased worker slot, and re-arms
 // the expiry guard. The backing arrays are kept, so a reused Ctx stops allocating
-// once its slices have grown. `app_raw` is per-process, not per-request, and
+// once its slices have grown. `app_ptr` is per-process, not per-request, and
 // survives; the adapter owns `raw` and overwrites it per request.
 pub fn (mut c Ctx) reset() {
 	c.params.clear()

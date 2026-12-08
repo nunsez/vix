@@ -7,6 +7,11 @@ import os
 const expired_probe_body = '--vtest-raw-body-after-request'
 const expired_probe_header = '--vtest-raw-header-after-request'
 
+// ctx_app_state is the user struct of the reset test: `vix.new` needs one, and the
+// test only checks that the app pointer survives a reset.
+@[heap]
+struct CtxAppState {}
+
 struct CtxFixture {
 	path    string
 	query   string
@@ -360,8 +365,8 @@ fn test_untouched_body_is_not_copied() {
 
 fn test_reset_drops_request_data() {
 	mut c := fixture(path: '/x', headers: 'X-A: 1\r\n', body: 'hello')
-	app := 42
-	c.app_raw = &app
+	app := new(&CtxAppState{})
+	c.app_ptr = app
 	c.params << ParamKV{
 		key:   'id'
 		value: '7'
@@ -388,7 +393,7 @@ fn test_reset_drops_request_data() {
 	assert !c.headers_ready
 	assert !c.expired, 'reset() must re-arm the expiry guard'
 	assert c.raw_body() == 'hello'.bytes(), 'the adapter-owned raw data is still readable'
-	assert c.app_raw == &app, 'app_raw is per-process and survives a reset'
+	assert c.app_ptr == app, 'app_ptr is per-process and survives a reset'
 	assert c.param('id') == ''
 	assert c.header_custom('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
 	assert c.headers.len == 1

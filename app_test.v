@@ -125,6 +125,43 @@ fn test_a_named_handler_reaches_the_app_through_a_factory() {
 	assert app_body_text(app.serve(raw_request('GET', '/users/7'))) == '/later'
 }
 
+// app_link_plain is a plain named handler: no closure, no captured app. It reaches
+// the router through the context, which is the shape a function in another file
+// or a controller method without an `app` field can use.
+fn app_link_plain(mut c Ctx) ! {
+	c.text(c.path_for('later', {})!)
+}
+
+fn test_a_plain_handler_links_through_the_context() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get(AppLinkRoute.user, app_link_plain)!
+		r.get('/later', app_ok_handler, name: 'later')!
+	})!
+	assert app_body_text(app.serve(raw_request('GET', '/users/7'))) == '/later'
+}
+
+fn test_a_plain_handler_builds_an_absolute_url() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	}).configure(base_url: 'https://api.example.com')
+	app.routes(fn (mut r Router) ! {
+		r.get(AppLinkRoute.user, fn (mut c Ctx) ! {
+			c.text(c.url_for('later', {})!)
+		})!
+		r.get('/later', app_ok_handler, name: 'later')!
+	})!
+	assert app_body_text(app.serve(raw_request('GET', '/users/7'))) == 'https://api.example.com/later'
+}
+
+fn test_path_for_on_a_context_without_an_app_is_an_error() {
+	c := &Ctx{}
+	path := c.path_for('user', {}) or { err.msg() }
+	assert path.contains('no app'), path
+}
+
 fn test_path_for_on_the_app_needs_no_request() {
 	app := new(&TestApp{
 		db: &TestDB{}
