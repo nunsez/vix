@@ -74,14 +74,11 @@ fn write_head(mut out []u8, head Head) {
 
 // write_file answers a `File` body: the head carries the real size and the path
 // goes to fasthttp, which streams the bytes with sendfile after the buffered
-// ones. A path that cannot be read is a 500, because the handler promised a body
-// the adapter cannot produce; a static middleware decides what a missing file
-// means before the response is built.
-fn write_file(mut out []u8, response vix.Response, method []u8, mut ctl fasthttp.ResponseControl) {
-	path := match response.body {
-		vix.File { response.body.path }
-		else { '' }
-	}
+// ones. The caller passes the path explicitly, because under `-prealloc` it may
+// have had to copy it off the request arena. A path that cannot be read is a 500,
+// because the handler promised a body the adapter cannot produce; a static
+// middleware decides what a missing file means before the response is built.
+fn write_file(mut out []u8, response vix.Response, method []u8, mut ctl fasthttp.ResponseControl, path string) {
 	info := os.stat(path) or {
 		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
 		write_response(mut out, vix.text('the file cannot be read').status(500), method)

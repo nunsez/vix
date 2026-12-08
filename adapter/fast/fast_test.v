@@ -31,6 +31,19 @@ fn build(limits vix.Limits) !&vix.App {
 	return build_state(limits, &State{})
 }
 
+// Probe is the request-scoped value the reuse test stores and expects the next
+// request not to see.
+@[heap]
+struct Probe {}
+
+// build_reuse is `build_state` with the pooling profile on, so the adapter keeps
+// one `Ctx` per worker instead of allocating one per request.
+fn build_reuse(limits vix.Limits, state &State) !&vix.App {
+	app := build_state(limits, state)!
+	app.configure(reuse_ctx: true)
+	return app
+}
+
 fn build_state(limits vix.Limits, state &State) !&vix.App {
 	app := vix.new(state)
 	app.configure(limits: limits)
@@ -42,6 +55,13 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 				return vix.text('copied')
 			}
 			return vix.text('no-copies')
+		})!
+		r.get('/state-set', fn (mut c vix.Ctx) !vix.Response {
+			c.set('probe', &Probe{})
+			return vix.text('set')
+		})!
+		r.get('/state-count', fn (mut c vix.Ctx) !vix.Response {
+			return vix.text('${c.state.len}')
 		})!
 		r.get('/echo', fn (mut c vix.Ctx) !vix.Response {
 			return vix.text(c.header_custom('X-Probe-19'))
@@ -77,6 +97,57 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 		})!
 	})!
 	return app
+}
+
+// test_reuse_ctx_resets_between_requests proves a reused context does not carry
+// request-scoped state into the next request: the adapter reuses one `Ctx` per
+// worker, and `reset` is what makes that safe.
+fn test_reuse_ctx_resets_between_requests() {
+	app, addr, done := start_reuse(vix.Limits{})!
+	mut conn := net.dial_tcp(addr)!
+	first := exchange(mut conn, '/state-set')!
+	assert first.ends_with('\r\n\r\nset'), 'expected the state to be set, got ${first}'
+	second := exchange(mut conn, '/state-count')!
+	assert second.ends_with('\r\n\r\n0'), 'expected the state cleared, got ${second}'
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_reuse_ctx_does_not_grow_rss serves 10 000 requests through one keep-alive
+// connection with the context reused per worker. A `reset` that forgot a field
+// would leak it on every request, which the second equal batch makes visible.
+fn test_reuse_ctx_does_not_grow_rss() {
+	app, addr, done := start_reuse(vix.Limits{})!
+	mut conn := net.dial_tcp(addr)!
+	for _ in 0 .. 1_000 {
+		exchange(mut conn, '/probe')!
+	}
+	start := rss_kb()
+	if start < 0 {
+		eprintln('skipping: this platform cannot report the resident set size')
+		conn.close()!
+		app.stop()!
+		_ := <-done
+		return
+	}
+	for _ in 0 .. 5_000 {
+		exchange(mut conn, '/probe')!
+	}
+	mid := rss_kb()
+	for _ in 0 .. 5_000 {
+		exchange(mut conn, '/probe')!
+	}
+	last := rss_kb()
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+	grown := last - mid
+	// 4 MB over 5 000 requests catches a leak of 800 bytes per request while
+	// leaving room for the collector settling.
+	assert grown < 4 * 1024, 'RSS grew by ${grown} KB in the second 5 000 requests (first batch ${mid - start} KB)'
 }
 
 // test_a_request_with_headers_copies_none is the socket half of 5.1: twenty
@@ -376,8 +447,21 @@ fn start(limits vix.Limits) !(&vix.App, string, chan string) {
 }
 
 fn start_state(limits vix.Limits, state &State) !(&vix.App, string, chan string) {
+	return start_with(limits, state, false)
+}
+
+// start_reuse starts an application with the pooling profile on.
+fn start_reuse(limits vix.Limits) !(&vix.App, string, chan string) {
+	return start_with(limits, &State{}, true)
+}
+
+fn start_with(limits vix.Limits, state &State, reuse bool) !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
-		app := build_state(limits, state)!
+		app := if reuse {
+			build_reuse(limits, state)!
+		} else {
+			build_state(limits, state)!
+		}
 		addr := free_addr()!
 		app.listen(addr)
 		mut done := chan string{}
@@ -387,6 +471,28 @@ fn start_state(limits vix.Limits, state &State) !(&vix.App, string, chan string)
 		}
 	}
 	return error('could not bind a free port after 5 attempts')
+}
+
+// exchange sends one keep-alive request and reads its response. The connection
+// stays open, so a loop exercises the same worker and connection buffer.
+fn exchange(mut conn net.TcpConn, path string) !string {
+	conn.write_string('GET ${path} HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	return read_response(mut conn)
+}
+
+// rss_kb returns the resident set size of this process in kilobytes, or -1 when
+// the platform cannot report it. `ps` is present on the platforms the adapter
+// supports under `-prealloc`.
+fn rss_kb() i64 {
+	$if windows {
+		return -1
+	} $else {
+		res := os.exec(['ps', '-o', 'rss=', '-p', os.getpid().str()])
+		if res.exit_code != 0 {
+			return -1
+		}
+		return strconv.parse_int(res.output.trim_space(), 10, 64) or { -1 }
+	}
 }
 
 // wait_listening reports whether the server answers. A message on `done` means
@@ -473,7 +579,7 @@ fn test_write_file_sends_the_path_and_its_length() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), 'GET'.bytes(), mut ctl)
+	write_file(mut out, vix.file(path), 'GET'.bytes(), mut ctl, path)
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${text}'
 	assert text.contains('Content-Length: 5\r\n'), 'expected the file length, got ${text}'
@@ -489,7 +595,7 @@ fn test_write_file_keeps_the_length_but_not_the_path_for_head() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path), 'HEAD'.bytes(), mut ctl)
+	write_file(mut out, vix.file(path), 'HEAD'.bytes(), mut ctl, path)
 	text := out.bytestr()
 	assert text.contains('Content-Length: 5\r\n'), 'expected the GET length, got ${text}'
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
@@ -503,7 +609,8 @@ fn test_write_file_lets_the_handler_override_the_type() {
 	}
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file(path).header(.content_type, 'text/x-custom'), 'GET'.bytes(), mut ctl)
+	write_file(mut out, vix.file(path).header(.content_type, 'text/x-custom'), 'GET'.bytes(), mut ctl,
+		path)
 	text := out.bytestr()
 	assert text.contains('Content-Type: text/x-custom\r\n'), 'expected the handler type, got ${text}'
 	assert text.count('Content-Type') == 1, 'expected one Content-Type, got ${text}'
@@ -512,7 +619,8 @@ fn test_write_file_lets_the_handler_override_the_type() {
 fn test_write_file_answers_500_for_an_unreadable_path() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
-	write_file(mut out, vix.file('/nonexistent/vix/file.txt'), 'GET'.bytes(), mut ctl)
+	write_file(mut out, vix.file('/nonexistent/vix/file.txt'), 'GET'.bytes(), mut ctl,
+		'/nonexistent/vix/file.txt')
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${text}'
 	assert ctl.file_path == '', 'expected no sendfile, got "${ctl.file_path}"'

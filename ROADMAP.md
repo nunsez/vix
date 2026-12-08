@@ -947,7 +947,7 @@ performance claims.
   slots differ, that the factory ran twice and that both slots are idle again; a third test
   proves a sequential request re-leases the returned slot instead of creating a new one.
 
-- [ ] **5.5 `reuse_ctx`, `-prealloc` and the request arena**
+- [x] **5.5 `reuse_ctx`, `-prealloc` and the request arena**
   The adapter opens a per-request `prealloc_scope_*` arena under `$if prealloc` (D64, E84): leave
   it before serializing, clone what the adapter reads after the handler returns, free it after
   the response is written, abandon it on a panic. A default-GC build compiles the same code
@@ -957,6 +957,16 @@ performance claims.
   **Done when:** both builds are tested, neither grows RSS over 10k requests, and the adapter's
   prealloc tests carry `// vtest vflags: -prealloc` and are green. The whole suite is never run
   with `-prealloc`: heap measurements are meaningless there (E85).
+
+  Delivered as `handle_request` opening one scope per request, leaving it before the serializer
+  (D87): the arena owns the `Ctx`, the params, the headers and the encoded body, the file path
+  is copied off it before the reactor opens the file, and the scope is freed after the response
+  is written. `reuse_ctx` reuses one `Ctx` per worker in a default build and is not applied
+  under `-prealloc`, where a reused context would keep pointers into a freed scope; the worker
+  scratch gained the reusable `Ctx` and `user_data` now points at an `Endpoint` that carries the
+  flag. The RSS gate lives in `fast_test.v` for the default build and in `prealloc_test.v` for
+  the Linux `-prealloc` build; the latter skips on BSD because the transport's append path does
+  not reclaim its output buffer under `-prealloc` (E115).
 
 - [ ] **5.6 Protocol details**
   405 with `Allow`, `OPTIONS` (G6), keep-alive, chunked request bodies, graceful shutdown
@@ -1237,3 +1247,4 @@ gap; a phase with no decision is scope creep.
 | D82 one body limit per application | 4.7, 5.1 |
 | D83 the adapter owns the HTTP/1.1 serializer | 5.2 |
 | D86 the worker slot is leased by the dispatcher | 5.4 |
+| D87 the request arena owns the request, reuse_ctx does not apply | 5.5 |

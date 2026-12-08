@@ -20,10 +20,11 @@ const err_prefix = 'vix/fast: '
 @[heap]
 pub struct Fast {
 mut:
-	lock    sync.Mutex
-	handle  fasthttp.ServerHandle
-	timeout time.Duration
-	started bool
+	lock     sync.Mutex
+	handle   fasthttp.ServerHandle
+	timeout  time.Duration
+	started  bool
+	endpoint &Endpoint = unsafe { nil }
 }
 
 // new returns a fasthttp adapter. The transport is configured by the address and
@@ -33,13 +34,25 @@ pub fn new() &Fast {
 	return &Fast{}
 }
 
+// Endpoint is what the adapter hands `fasthttp` as `user_data`: the application
+// plus the settings a handler needs on the request path. A plain function pointer
+// cannot capture, so this pointer is the only way to reach both.
+@[heap]
+struct Endpoint {
+	app       &vix.App
+	reuse_ctx bool
+}
+
 // Worker is the per-worker scratch of the adapter. `fasthttp` calls `make_state`
 // once per worker thread and passes the result to every request that worker
-// serves, so one `RawRequest` is reused instead of allocated per request.
+// serves, so one `RawRequest` is reused instead of allocated per request. `ctx`
+// is the context `reuse_ctx` reuses; it stays unused when the arena owns the
+// request.
 @[heap]
 struct Worker {
 mut:
 	raw vix.RawRequest
+	ctx vix.Ctx
 }
 
 // make_worker is the `make_state` hook of `fasthttp`: it runs once per worker
@@ -53,6 +66,11 @@ fn make_worker() voidptr {
 // a fasthttp handler is a plain function and cannot capture a pointer.
 fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	host, port := parse_addr(opts.addr)!
+	endpoint := &Endpoint{
+		app:       app
+		reuse_ctx: opts.reuse_ctx or { false }
+	}
+	f.endpoint = endpoint
 	config := fasthttp.ServerConfig{
 		host:                    host
 		port:                    port
@@ -61,7 +79,7 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 		max_request_body_size:   int(opts.limits.max_body_size)
 		append_handler:          handle_request
 		make_state:              make_worker
-		user_data:               voidptr(app)
+		user_data:               voidptr(endpoint)
 	}
 	mut server := fasthttp.new_server(config)!
 	handle := server.handle()
@@ -90,27 +108,105 @@ fn (mut f Fast) shutdown() ! {
 
 // handle_request is the fasthttp append handler: it maps the request into a
 // reused `RawRequest`, serves it through the application and writes the response
-// into the connection's output buffer. A fresh `Ctx` is used per request;
-// `reuse_ctx` arrives with the pooling profile. A `File` and a `Stream` body need
-// the response control and the connection, so each has its own writer.
+// into the connection's output buffer. A `File` and a `Stream` body need the
+// response control and the connection, so each has its own writer.
+//
+// Under `-prealloc` the whole request runs inside one `prealloc_scope` arena: the
+// context, the params, the materialized headers and the encoded body come from a
+// bump pointer and are freed together after the response is written. The arena is
+// left before the response is serialized, so the connection buffer grows on the
+// normal heap instead of in the scope that is about to be freed. A reused `Ctx`
+// would keep pointers into the freed scope, so `reuse_ctx` applies only to a
+// build without the arena, where one `Ctx` per worker replaces one allocation per
+// request.
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
-	app := unsafe { &vix.App(req.user_data) }
+	endpoint := unsafe { &Endpoint(req.user_data) }
 	w := unsafe { &Worker(worker) }
+	arena := arena_begin()
 	map_request(mut w.raw, req)
-	mut ctx := vix.Ctx{}
-	response := app.serve_into(mut ctx, &w.raw)
+	mut response := vix.Response{}
+	if endpoint.reuse_ctx && !arena_active() {
+		response = endpoint.app.serve_into(mut w.ctx, &w.raw)
+	} else {
+		mut ctx := vix.Ctx{}
+		response = endpoint.app.serve_into(mut ctx, &w.raw)
+	}
 	match response.body {
 		vix.File {
-			write_file(mut out, response, w.raw.method, mut ctl)
+			// The reactor opens the file after this function returns, so a path that
+			// lives in the arena is copied off it before the scope is freed.
+			arena_leave(arena)
+			path := clone_off_arena(arena, response.body.path)
+			write_file(mut out, response, w.raw.method, mut ctl, path)
+			arena_free_after(arena)
 		}
 		vix.Stream {
+			arena_leave(arena)
 			write_stream(mut out, response, w.raw.method, req, mut ctl)
+			arena_free_after(arena)
 		}
 		vix.Text {
+			arena_leave(arena)
 			write_response(mut out, response, w.raw.method)
+			arena_free_after(arena)
 		}
 	}
 	return .done
+}
+
+// arena_begin opens the per-request bump arena. It compiles to nothing without
+// `-prealloc`, so a default build has no scope to open or free.
+@[inline]
+fn arena_begin() voidptr {
+	$if prealloc {
+		return unsafe { prealloc_scope_begin() }
+	}
+	return unsafe { nil }
+}
+
+// arena_active reports whether the current build opens a request arena, which is
+// what makes a reused context unsafe: its slices would point into a freed scope.
+@[inline]
+fn arena_active() bool {
+	$if prealloc {
+		return true
+	}
+	return false
+}
+
+// arena_leave detaches the scope from the current thread without freeing it, so
+// the data stays readable while the response is serialized on the normal heap.
+@[inline]
+fn arena_leave(arena voidptr) {
+	$if prealloc {
+		if !isnil(arena) {
+			unsafe { prealloc_scope_leave(arena) }
+		}
+	}
+}
+
+// arena_free_after frees a scope that was already left. It is safe to call from
+// any thread and does nothing without `-prealloc`.
+@[inline]
+fn arena_free_after(arena voidptr) {
+	$if prealloc {
+		if !isnil(arena) {
+			unsafe { prealloc_scope_free_after(arena) }
+		}
+	}
+}
+
+// clone_off_arena returns `s` when it does not live in the request arena, and a
+// heap copy when it does. Only the file path needs it: it is the one response
+// part the adapter reads after the handler returns, and the arena is freed before
+// the reactor opens the file.
+fn clone_off_arena(arena voidptr, s string) string {
+	$if prealloc {
+		if !isnil(arena) && unsafe { prealloc_scope_owns(arena, voidptr(s.str)) } {
+			return s.clone()
+		}
+	}
+	return s
 }
 
 // map_request points the raw request at the bytes fasthttp already parsed. Every
