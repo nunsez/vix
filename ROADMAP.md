@@ -983,9 +983,19 @@ performance claims.
   `App.stop` tells the adapter and `handle.shutdown(timeout)` drains the in-flight requests;
   what was missing was the proof over a socket.
 
-- [ ] **5.7 Socket tests**
+- [x] **5.7 Socket tests**
   `adapter/fast/fast_test.v`: keep-alive, chunked body, 405, HEAD, range request, SSE,
   client disconnect, 10k-request soak.
+
+  Delivered across 5.1–5.6, each item a socket test in `fast_test.v` (or `prealloc_test.v`
+  under `-prealloc`): keep-alive with pipelined requests, a chunked body with an extension
+  and a trailer, a 405 with `Allow`, `HEAD` on a 1 MB file, SSE, a client disconnect that
+  stops the producer, and 10 000 requests through one connection with a bounded RSS. The
+  `Range` item is a real partial response (D90): a `File` answers a single satisfiable range
+  with `206` and `Content-Range`, an unsatisfiable one with `416`, and a multi-range or
+  malformed header with the whole file. The writer takes every header spelling from
+  `HeaderName` and reads the request header through `vix.request_header`, so the adapter
+  keeps no second parser (D91).
 
 - [ ] **5.8 GC soak and e2e benchmark**
   `benchmarks/soak.v`: 60 s at fixed RPS, sampling `gc_heap_usage()` every 1 000 requests,
@@ -996,7 +1006,8 @@ performance claims.
   `SPECIFICATION.md` as new `E*` entries.
 
 **Public API:** `adapter.fast.new`, `adapter.fast.Fast`, `vix.stream`, `vix.sse`,
-`vix.StreamWriter`, `vix.StreamProducer`, `App.worker_state`, `Ctx.worker_state`.
+`vix.StreamWriter`, `vix.StreamProducer`, `App.worker_state`, `Ctx.worker_state`,
+`vix.request_header`.
 
 **Gate**
 
@@ -1257,3 +1268,5 @@ gap; a phase with no decision is scope creep.
 | D83 the adapter owns the HTTP/1.1 serializer | 5.2 |
 | D86 the worker slot is leased by the dispatcher | 5.4 |
 | D87 the request arena owns the request, reuse_ctx does not apply | 5.5 |
+| D90 a File response answers one byte range | 5.7 |
+| D91 header spellings come from HeaderName, request_header is public | 5.7 |

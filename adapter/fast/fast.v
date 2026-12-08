@@ -145,7 +145,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			// freed.
 			arena_leave(arena)
 			path := stable_path(mut w.path_buf, arena, response.body.path)
-			write_file(mut out, response, w.raw.method, mut ctl, path)
+			write_file(mut out, response, &w.raw, mut ctl, path)
 			arena_free_after(arena)
 		}
 		vix.Stream {

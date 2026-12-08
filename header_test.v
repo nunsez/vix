@@ -85,9 +85,13 @@ struct HeaderNameCase {
 
 const header_name_cases = [
 	HeaderNameCase{.accept, 'Accept'},
+	HeaderNameCase{.accept_ranges, 'Accept-Ranges'},
+	HeaderNameCase{.allow, 'Allow'},
 	HeaderNameCase{.authorization, 'Authorization'},
 	HeaderNameCase{.cache_control, 'Cache-Control'},
+	HeaderNameCase{.connection, 'Connection'},
 	HeaderNameCase{.content_length, 'Content-Length'},
+	HeaderNameCase{.content_range, 'Content-Range'},
 	HeaderNameCase{.content_type, 'Content-Type'},
 	HeaderNameCase{.cookie, 'Cookie'},
 	HeaderNameCase{.etag, 'ETag'},
@@ -100,9 +104,17 @@ const header_name_cases = [
 	HeaderNameCase{.range, 'Range'},
 	HeaderNameCase{.referer, 'Referer'},
 	HeaderNameCase{.set_cookie, 'Set-Cookie'},
+	HeaderNameCase{.transfer_encoding, 'Transfer-Encoding'},
 	HeaderNameCase{.user_agent, 'User-Agent'},
 	HeaderNameCase{.www_authenticate, 'WWW-Authenticate'},
 ]
+
+fn test_request_header() {
+	raw := 'Host: example.com\r\nRange: bytes=0-9\r\n'.bytes()
+	assert request_header(raw, 'range') == 'bytes=0-9'
+	assert request_header(raw, 'HOST') == 'example.com'
+	assert request_header(raw, 'missing') == ''
+}
 
 @[assert_continues]
 fn test_header_name_spelling() {

@@ -3,13 +3,15 @@ module fast
 import fasthttp
 import net
 import os
+import strconv
 import strings
 import time
 import vix
 
 const content_type_binary = 'application/octet-stream'
-const chunked_header = 'Transfer-Encoding: chunked\r\n'
-const close_header = 'Connection: close\r\n'
+const chunked_header = '${vix.HeaderName.transfer_encoding.str()}: chunked\r\n'
+const close_header = '${vix.HeaderName.connection.str()}: close\r\n'
+const content_length_prefix = '${vix.HeaderName.content_length.str()}: '
 const stream_terminator = '0\r\n\r\n'
 
 // stream_write_timeout bounds one write of a stream. The connection descriptor
@@ -72,29 +74,202 @@ fn write_head(mut out []u8, head Head) {
 	}
 }
 
-// write_file answers a `File` body: the head carries the real size and the path
-// goes to fasthttp, which streams the bytes with sendfile after the buffered
-// ones. The caller passes the path explicitly, because under `-prealloc` it may
-// have had to copy it off the request arena. A path that cannot be read is a 500,
-// because the handler promised a body the adapter cannot produce; a static
-// middleware decides what a missing file means before the response is built.
-fn write_file(mut out []u8, response vix.Response, method []u8, mut ctl fasthttp.ResponseControl, path string) {
+// write_file answers a `File` body. A plain `200` that carries a satisfiable
+// single `Range` is answered as a `206` with the requested bytes; an
+// unsatisfiable range is a `416`; a malformed or multi-range header is ignored
+// and the whole file is served. The full file goes to fasthttp as a sendfile
+// (`ResponseControl.file_path`), because the transport always streams a deferred
+// file from offset 0 and has no slice; a partial body is read into the
+// connection buffer instead. The caller passes the path explicitly, because under
+// `-prealloc` it may have had to copy it off the request arena. A path that cannot
+// be read is a 500, because the handler promised a body the adapter cannot
+// produce; a static middleware decides what a missing file means before the
+// response is built.
+fn write_file(mut out []u8, response vix.Response, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
 	info := os.stat(path) or {
 		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
-		write_response(mut out, vix.text('the file cannot be read').status(500), method)
+		write_response(mut out, vix.text('the file cannot be read').status(500), raw.method)
 		return
+	}
+	size := info.size
+	headers := with_default_type(response.headers, mime_for(path))
+	// Range applies to a plain 200 only: a status the handler chose, and a 204 or
+	// 304, keep their own framing.
+	if response.status == 200 && !bodyless(response.status) {
+		rng := parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
+		match rng.kind {
+			.partial {
+				write_range(mut out, raw.method, headers, rng, size, path)
+				return
+			}
+			.unsatisfiable {
+				head := Head{
+					status:  416
+					headers: with_header(headers, vix.HeaderName.content_range.str(), 'bytes */${size}')
+				}
+				write_head(mut out, head)
+				return
+			}
+			.none {}
+		}
 	}
 	head := Head{
 		status:  response.status
-		headers: with_default_type(response.headers, mime_for(path))
-		length:  info.size
+		headers: with_header(headers, vix.HeaderName.accept_ranges.str(), 'bytes')
+		length:  size
 	}
 	write_head(mut out, head)
 	// HEAD carries the length of the GET response and no body, and a bodyless
 	// status has no body either, so neither asks the transport for the file.
-	if !bodyless(response.status) && !is_head(method) && info.size > 0 {
+	if !bodyless(response.status) && !is_head(raw.method) && size > 0 {
 		ctl.file_path = path
 	}
+}
+
+// write_range answers a satisfiable byte range. A GET reads the slice before the
+// head is written, so a read failure is still a 500 instead of a 206 whose
+// `Content-Length` the body does not honour; a HEAD writes the head only.
+fn write_range(mut out []u8, method []u8, headers []vix.HeaderKV, rng RangeSpec, size i64, path string) {
+	last := rng.start + rng.length - 1
+	head := Head{
+		status:  206
+		headers: with_header(headers, vix.HeaderName.content_range.str(), 'bytes ${rng.start}-${last}/${size}')
+		length:  rng.length
+	}
+	// HEAD carries the head only, so it must not read the slice it will not send.
+	if is_head(method) {
+		write_head(mut out, head)
+		return
+	}
+	body := read_file_range(path, rng.start, int(rng.length)) or {
+		eprintln('${err_prefix}cannot read "${path}" bytes ${rng.start}-${last}: ${err.msg()}')
+		write_response(mut out, vix.text('the file cannot be read').status(500), method)
+		return
+	}
+	write_head(mut out, head)
+	out << body
+}
+
+// RangeKind is what a `Range` header asks the adapter for. `none` is also the
+// answer to an absent, malformed or multi-range header, which a server may ignore
+// and answer with the whole file.
+enum RangeKind {
+	none
+	partial
+	unsatisfiable
+}
+
+// RangeSpec is the resolved byte range: the first byte and how many bytes.
+struct RangeSpec {
+	kind   RangeKind
+	start  i64
+	length i64
+}
+
+// parse_range resolves one `Range: bytes=...` spec against a file size. A suffix
+// range (`-N`) and an open-ended range (`N-`) are supported; a comma means
+// multipart/byteranges, which needs a boundary generator, so it is ignored.
+fn parse_range(header string, size i64) RangeSpec {
+	unit := 'bytes='
+	if header.len < unit.len || !strings.equal_fold(header[..unit.len], unit) {
+		return RangeSpec{}
+	}
+	spec := header[unit.len..].trim_space()
+	if spec.contains(',') {
+		return RangeSpec{}
+	}
+	if size == 0 {
+		return RangeSpec{
+			kind: .unsatisfiable
+		}
+	}
+	dash := spec.index('-') or { return RangeSpec{} }
+	start_text := spec[..dash].trim_space()
+	end_text := spec[dash + 1..].trim_space()
+	if start_text == '' {
+		suffix := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
+		if suffix <= 0 {
+			return RangeSpec{
+				kind: .unsatisfiable
+			}
+		}
+		if suffix >= size {
+			return RangeSpec{
+				kind:   .partial
+				length: size
+			}
+		}
+		return RangeSpec{
+			kind:   .partial
+			start:  size - suffix
+			length: suffix
+		}
+	}
+	first := strconv.parse_int(start_text, 10, 64) or { return RangeSpec{} }
+	if first < 0 || first >= size {
+		return RangeSpec{
+			kind: .unsatisfiable
+		}
+	}
+	mut last := size - 1
+	if end_text != '' {
+		end := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
+		if end < first {
+			return RangeSpec{
+				kind: .unsatisfiable
+			}
+		}
+		if end < last {
+			last = end
+		}
+	}
+	return RangeSpec{
+		kind:   .partial
+		start:  first
+		length: last - first + 1
+	}
+}
+
+// read_file_range reads `length` bytes starting at `start`. A short read is an
+// error, so a 206 never promises more bytes than it carries.
+fn read_file_range(path string, start i64, length int) ![]u8 {
+	mut file := os.open(path)!
+	defer {
+		file.close()
+	}
+	mut body := []u8{len: length}
+	n := file.read_bytes_into(u64(start), mut body)!
+	if n != length {
+		return error('short read: ${n} of ${length} bytes')
+	}
+	return body
+}
+
+// with_header returns `headers` with `name` set to `value`, replacing an existing
+// value case-insensitively so the response carries the header once.
+fn with_header(headers []vix.HeaderKV, name string, value string) []vix.HeaderKV {
+	mut out := []vix.HeaderKV{cap: headers.len + 1}
+	mut replaced := false
+	for header in headers {
+		if strings.equal_fold(header.key, name) {
+			if !replaced {
+				out << vix.HeaderKV{
+					key:   header.key
+					value: value
+				}
+				replaced = true
+			}
+			continue
+		}
+		out << header
+	}
+	if !replaced {
+		out << vix.HeaderKV{
+			key:   name
+			value: value
+		}
+	}
+	return out
 }
 
 // write_stream answers a `Stream` body. The head and every chunk go straight to
@@ -270,7 +445,7 @@ fn head_size(head Head) int {
 		if head.chunked {
 			size += chunked_header.len
 		} else {
-			size += 16 + decimal_len(head.length) + 2 // "Content-Length: " length CRLF
+			size += content_length_prefix.len + decimal_len(head.length) + 2
 		}
 	}
 	if head.close {
@@ -303,7 +478,7 @@ fn put_head(out []u8, at int, head Head) int {
 			if head.chunked {
 				pos = put_bytes(out, pos, chunked_header)
 			} else {
-				pos = put_bytes(out, pos, 'Content-Length: ')
+				pos = put_bytes(out, pos, content_length_prefix)
 				pos = put_decimal(out, pos, head.length)
 				pos = put_bytes(out, pos, '\r\n')
 			}
@@ -394,14 +569,14 @@ fn is_head(method []u8) bool {
 // has one source of truth.
 fn with_default_type(headers []vix.HeaderKV, default string) []vix.HeaderKV {
 	for header in headers {
-		if strings.equal_fold(header.key, 'content-type') {
+		if strings.equal_fold(header.key, vix.HeaderName.content_type.str()) {
 			return headers
 		}
 	}
 	mut out := []vix.HeaderKV{cap: headers.len + 1}
 	out << headers
 	out << vix.HeaderKV{
-		key:   'Content-Type'
+		key:   vix.HeaderName.content_type.str()
 		value: default
 	}
 	return out
@@ -413,8 +588,9 @@ fn with_default_type(headers []vix.HeaderKV, default string) []vix.HeaderKV {
 // does not produce (and next to a `Content-Length` it is a smuggling pair), and
 // the connection lifetime is `ResponseControl.should_close`, not a header.
 fn transport_header(key string) bool {
-	return strings.equal_fold(key, 'content-length')
-		|| strings.equal_fold(key, 'transfer-encoding') || strings.equal_fold(key, 'connection')
+	return strings.equal_fold(key, vix.HeaderName.content_length.str())
+		|| strings.equal_fold(key, vix.HeaderName.transfer_encoding.str())
+		|| strings.equal_fold(key, vix.HeaderName.connection.str())
 }
 
 // valid_header rejects a name or a value that contains a line break. A `\r\n` in
@@ -449,6 +625,7 @@ fn reason(status int) string {
 		409 { 'Conflict' }
 		413 { 'Payload Too Large' }
 		415 { 'Unsupported Media Type' }
+		416 { 'Range Not Satisfiable' }
 		422 { 'Unprocessable Content' }
 		429 { 'Too Many Requests' }
 		431 { 'Request Header Fields Too Large' }

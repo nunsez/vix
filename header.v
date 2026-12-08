@@ -9,10 +9,13 @@ module vix
 // `header_custom` and `raw_header` take arbitrary names as strings.
 pub enum HeaderName {
 	accept
+	accept_ranges
 	allow
 	authorization
 	cache_control
+	connection
 	content_length
+	content_range
 	content_type
 	cookie
 	etag
@@ -25,6 +28,7 @@ pub enum HeaderName {
 	range
 	referer
 	set_cookie
+	transfer_encoding
 	user_agent
 	www_authenticate
 }
@@ -34,10 +38,13 @@ pub enum HeaderName {
 pub fn (h HeaderName) str() string {
 	return match h {
 		.accept { 'Accept' }
+		.accept_ranges { 'Accept-Ranges' }
 		.allow { 'Allow' }
 		.authorization { 'Authorization' }
 		.cache_control { 'Cache-Control' }
+		.connection { 'Connection' }
 		.content_length { 'Content-Length' }
+		.content_range { 'Content-Range' }
 		.content_type { 'Content-Type' }
 		.cookie { 'Cookie' }
 		.etag { 'ETag' }
@@ -50,6 +57,7 @@ pub fn (h HeaderName) str() string {
 		.range { 'Range' }
 		.referer { 'Referer' }
 		.set_cookie { 'Set-Cookie' }
+		.transfer_encoding { 'Transfer-Encoding' }
 		.user_agent { 'User-Agent' }
 		.www_authenticate { 'WWW-Authenticate' }
 	}
@@ -152,6 +160,15 @@ fn find_raw_header(raw []u8, name string) ?[]u8 {
 		i = line.next
 	}
 	return none
+}
+
+// request_header returns the first value of a header in a raw header block,
+// matched case-insensitively, or `''` when the header is absent. It copies the
+// value, so the result outlives the request buffer and can cross a module
+// boundary safely; a repeated header yields the first value.
+pub fn request_header(raw []u8, name string) string {
+	value := find_raw_header(raw, name) or { return '' }
+	return value.bytestr()
 }
 
 // find_cookie returns the value of a cookie in a raw `Cookie` header value
