@@ -1,5 +1,6 @@
 module main
 
+import os
 import time
 import vix
 
@@ -146,6 +147,66 @@ fn bench_headers() i64 {
 	return report('append_header_custom()', sw2.elapsed().nanoseconds() / iters)
 }
 
+// valid_header_contains is the shipped response-header validation: four
+// single-byte searches, which the compiler turns into memchr.
+@[noinline]
+fn valid_header_contains(name string, value string) bool {
+	return !name.contains('\r') && !name.contains('\n') && !value.contains('\r')
+		&& !value.contains('\n')
+}
+
+// valid_header_onepass is the rejected variant: two scalar loops that check both
+// bytes in one pass. It wins on a one-byte value and loses on every longer one,
+// which is why the shipped version uses the searches.
+@[noinline]
+fn valid_header_onepass(name string, value string) bool {
+	for i in 0 .. name.len {
+		if name[i] == `\r` || name[i] == `\n` {
+			return false
+		}
+	}
+	for i in 0 .. value.len {
+		if value[i] == `\r` || value[i] == `\n` {
+			return false
+		}
+	}
+	return true
+}
+
+fn bench_valid(label string, f fn (string, string) bool, name string, value string) i64 {
+	mut s := Sink{}
+	// The value changes between iterations, so the compiler cannot hoist the call
+	// out of the loop and report 0 ns/op.
+	variants := [value, value + ' ', value + '  ']
+	sw := time.new_stopwatch()
+	for i in 0 .. iters {
+		if f(name, variants[i % 3]) {
+			s.add(1)
+		}
+	}
+	report(label, sw.elapsed().nanoseconds() / iters)
+	return s.total
+}
+
+// bench_validation compares the two validation shapes over the value sizes a
+// response actually carries: a 1-byte value, a session cookie, and a CSP.
+fn bench_validation() {
+	// The lengths come from a runtime value, otherwise the compiler proves the
+	// strings hold no line break and deletes the loops.
+	k := os.args.len
+	one := '1'.repeat(k)
+	cookie := 'sid=abc123; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600'.repeat(k)
+	csp := ('default-src ' + "'self' ".repeat(40)).repeat(k)
+	mut sink := Sink{}
+	sink.add(bench_valid('valid contains, 1 B', valid_header_contains, 'X-Plug-1', one))
+	sink.add(bench_valid('valid onepass, 1 B', valid_header_onepass, 'X-Plug-1', one))
+	sink.add(bench_valid('valid contains, cookie', valid_header_contains, 'Set-Cookie', cookie))
+	sink.add(bench_valid('valid onepass, cookie', valid_header_onepass, 'Set-Cookie', cookie))
+	sink.add(bench_valid('valid contains, CSP', valid_header_contains, 'Content-Security-Policy', csp))
+	sink.add(bench_valid('valid onepass, CSP', valid_header_onepass, 'Content-Security-Policy', csp))
+	println('sink ${sink.total}')
+}
+
 fn main() {
 	println('sizeof(Ctx) = ${sizeof(vix.Ctx)} B, sizeof(Response) = ${sizeof(vix.Response)} B')
 	bench_alloc()
@@ -154,4 +215,5 @@ fn main() {
 	bench_param()
 	bench_state()!
 	bench_headers()
+	bench_validation()
 }
