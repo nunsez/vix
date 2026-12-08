@@ -41,7 +41,7 @@ struct Head {
 // only when the connection's buffer has to grow.
 //
 // A `File` and a `Stream` have their own writers, because neither body is in
-// memory; a `Response` whose body is one of them reaches this function only as a
+// memory; a `Reply` whose body is one of them reaches this function only as a
 // replacement it built itself.
 fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
 	body := match c.body {

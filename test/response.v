@@ -4,10 +4,10 @@ import json2
 import vix
 
 // TestResponse is the answer a `Client` got back: the status and the body of the
-// `vix.Response` the chain produced, plus a copy of the response header block the
+// `vix.Reply` the chain produced, plus a copy of the response header block the
 // handler wrote through the context, with the assertions a test needs.
 pub struct TestResponse {
-	response vix.Response
+	response vix.Reply
 	headers  []u8
 }
 
@@ -36,7 +36,7 @@ pub fn (r &TestResponse) body() []u8 {
 
 // raw returns the response the chain produced, for a test that needs the body
 // variant itself: a file or a stream has no in-memory text to compare.
-pub fn (r &TestResponse) raw() vix.Response {
+pub fn (r &TestResponse) raw() vix.Reply {
 	return r.response
 }
 

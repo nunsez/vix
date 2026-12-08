@@ -2,13 +2,13 @@ module vix
 
 // response_text returns the text of a response body. Test files are separate
 // binaries, so a helper cannot be shared with response_test.v.
-fn response_text(r Response) string {
+fn response_text(r Reply) string {
 	return if r.body is Text { r.body.value } else { '' }
 }
 
 // content_type returns the default content type of a response, or `''` when it
 // has none. A header the handler set through `Ctx` is not part of the value.
-fn content_type(r Response) string {
+fn content_type(r Reply) string {
 	return r.content_type
 }
 

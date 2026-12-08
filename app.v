@@ -330,7 +330,7 @@ fn (a &App) drain() ! {
 //
 // The in-process test client and the transport adapters both go through here, so
 // a test exercises the same dispatch a socket does.
-pub fn (a &App) serve(raw &RawRequest) Response {
+pub fn (a &App) serve(raw &RawRequest) Reply {
 	mut c := Ctx{}
 	a.serve_into(mut c, raw)
 	return c.snapshot()

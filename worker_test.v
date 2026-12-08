@@ -30,7 +30,7 @@ fn (mut p WorkerProbe) record(slot voidptr) {
 }
 
 // worker_serve drives one request on its own goroutine, so two requests overlap.
-fn worker_serve(app &App, raw &RawRequest, done chan Response) {
+fn worker_serve(app &App, raw &RawRequest, done chan Reply) {
 	done <- app.serve(raw)
 }
 
@@ -88,7 +88,7 @@ fn test_worker_state_leases_a_slot_per_request() {
 			c.text('ok')
 		})!
 	})!
-	done := chan Response{}
+	done := chan Reply{}
 	spawn worker_serve(app, worker_request(), done)
 	spawn worker_serve(app, worker_request(), done)
 	first := <-done

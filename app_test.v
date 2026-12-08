@@ -41,7 +41,7 @@ fn raw_request(method string, path string) &RawRequest {
 }
 
 // app_body_text returns the text of a text body, or `''` for any other variant.
-fn app_body_text(r Response) string {
+fn app_body_text(r Reply) string {
 	match r.body {
 		Text { return r.body.value }
 		else { return '' }

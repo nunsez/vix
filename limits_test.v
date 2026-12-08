@@ -47,7 +47,7 @@ fn limit_request(path string, headers string, body string) &RawRequest {
 }
 
 // limit_text returns the text of a text body, or `''` for any other variant.
-fn limit_text(r Response) string {
+fn limit_text(r Reply) string {
 	match r.body {
 		Text { return r.body.value }
 		else { return '' }

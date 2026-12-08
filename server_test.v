@@ -31,7 +31,7 @@ fn (mut s ServerState) hit() {
 struct FakeServer {
 mut:
 	requests  []&RawRequest
-	responses []Response
+	responses []Reply
 	opts      Options
 	stopped   u64 // atomic: `shutdown` runs on the goroutine that calls `stop`
 }
@@ -73,7 +73,7 @@ fn (mut b BlockingServer) shutdown() ! {
 }
 
 // serve_async serves one request on its own goroutine and reports the response.
-fn serve_async(app &App, raw &RawRequest, done chan Response) {
+fn serve_async(app &App, raw &RawRequest, done chan Reply) {
 	done <- app.serve(raw)
 }
 
@@ -93,7 +93,7 @@ fn stop_async(app &App, done chan bool) {
 
 // serve_with_headers serves a request through its own context and returns the
 // response together with the header block the chain wrote.
-fn serve_with_headers(app &App, raw &RawRequest) (Response, []u8) {
+fn serve_with_headers(app &App, raw &RawRequest) (Reply, []u8) {
 	mut c := Ctx{}
 	app.serve_into(mut c, raw)
 	return c.snapshot(), c.resp_headers.clone()
@@ -135,7 +135,7 @@ fn server_request(method string, path string) &RawRequest {
 
 // server_body_text returns the text of a text body, or `''` for any other
 // variant.
-fn server_body_text(r Response) string {
+fn server_body_text(r Reply) string {
 	match r.body {
 		Text { return r.body.value }
 		else { return '' }
@@ -242,7 +242,7 @@ fn test_stop_waits_for_the_inflight_request() {
 	started := chan bool{}
 	released := chan bool{}
 	app := slow_app(state, started, released)!
-	served := chan Response{}
+	served := chan Reply{}
 	spawn serve_async(app, server_request('GET', '/slow'), served)
 	_ := <-started
 	stopped := chan bool{}
@@ -259,7 +259,7 @@ fn test_stop_times_out_with_a_stuck_request() {
 	released := chan bool{}
 	app := slow_app(state, started, released)!
 	app.configure(shutdown_timeout: 20 * time.millisecond)
-	served := chan Response{}
+	served := chan Reply{}
 	spawn serve_async(app, server_request('GET', '/slow'), served)
 	_ := <-started
 	mut timed_out := false

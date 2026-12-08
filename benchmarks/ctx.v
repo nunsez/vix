@@ -229,7 +229,7 @@ fn bench_validation() {
 }
 
 fn main() {
-	println('sizeof(Ctx) = ${sizeof(vix.Ctx)} B, sizeof(Response) = ${sizeof(vix.Response)} B')
+	println('sizeof(Ctx) = ${sizeof(vix.Ctx)} B, sizeof(Reply) = ${sizeof(vix.Reply)} B')
 	bench_alloc()
 	bench_reset_empty()
 	bench_reset_filled()

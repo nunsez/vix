@@ -1,7 +1,7 @@
 module vix
 
 // body_text returns the text of a text body, or `''` for any other variant.
-fn body_text(r Response) string {
+fn body_text(r Reply) string {
 	match r.body {
 		Text { return r.body.value }
 		else { return '' }
@@ -9,10 +9,10 @@ fn body_text(r Response) string {
 }
 
 fn test_response_size() {
-	// The budget is a test, not a comment: a field added to Response or to the
+	// The budget is a test, not a comment: a field added to Reply or to the
 	// largest Body variant has to be paid for here. `Stream` carries one function
 	// pointer, which fits in the `Body` budget the largest variant sets.
-	assert sizeof(Response) == 64
+	assert sizeof(Reply) == 64
 	assert sizeof(Body) == 32
 	assert sizeof(Text) == 24
 	assert sizeof(File) == 24
@@ -135,7 +135,7 @@ fn (mut r Recorder) write(chunk []u8) ! {
 
 // run_producer runs the producer of a stream response against a recorder and
 // returns the chunks joined by `|`.
-fn run_producer(r Response) string {
+fn run_producer(r Reply) string {
 	produce := match r.body {
 		Stream { r.body.produce }
 		else {

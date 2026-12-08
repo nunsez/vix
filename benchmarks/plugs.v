@@ -13,7 +13,7 @@ const iters = 1_000_000
 // handler is the end of every chain. It returns a zero response, so a row
 // measures the chain and nothing else.
 fn handler(mut c vix.Ctx) ! {
-	return vix.Response{}
+	return vix.Reply{}
 }
 
 // gate is one plug layer with a captured value, like real middleware.

@@ -14,8 +14,12 @@ The first release is `0.1.0`.
 
 - **The response lives in `Ctx`.** A handler is `fn (mut c Ctx) !` and fills the response
   through `c.status`, `c.text`/`c.json`/`c.html`, `c.file`, `c.stream` and the header methods;
-  it returns an error instead of a value. `Response` remains only as the snapshot
+  it returns an error instead of a value. `Reply` remains only as the snapshot
   `App.serve` returns to the in-process test client.
+- **The response snapshot is `Reply`, and `Response` is free for the live response.**
+  `App.serve`, `Ctx.snapshot()` and `test.TestResponse` use `Reply{status, content_type, body}`;
+  the fields are ordered so a literal reads positionally (`Reply{201, 'text/plain; charset=utf-8',
+  body}`). `sizeof(Reply)` stays 64 B and `sizeof(Ctx)` 376 B.
 - **The response header API is enum-first.** `append_header`, `set_header` and `delete_header`
   take a `HeaderName`; the `_custom` forms take an arbitrary name. `resp_header`,
   `resp_header_custom` and `resp_header_values` read the response back. `Ctx.header` stays the

@@ -96,7 +96,7 @@ struct Problem {
 // status; anything else becomes a 500 and is logged. The body follows the
 // `Accept` header: an HTML page for browsers, `application/problem+json` for
 // APIs, plain text otherwise. In prod the message is dropped.
-fn render(err IError, opts RenderOpts) Response {
+fn render(err IError, opts RenderOpts) Reply {
 	mut e := HttpError{}
 	if err is HttpError {
 		e = err
@@ -167,8 +167,8 @@ fn error_format(accept string) ErrorFormat {
 
 // render_problem writes the API body: a JSON object, with the message only in
 // dev.
-fn render_problem(e HttpError, message string) Response {
-	return Response{
+fn render_problem(e HttpError, message string) Reply {
+	return Reply{
 		status:       e.status
 		body:         Text{
 			value: json2.encode(Problem{
@@ -184,13 +184,13 @@ fn render_problem(e HttpError, message string) Response {
 
 // render_text writes the body for a client that asked for neither HTML nor
 // JSON. Nothing is escaped: a plain-text body needs no escaping.
-fn render_text(e HttpError, message string) Response {
+fn render_text(e HttpError, message string) Reply {
 	value := if message == '' {
 		'${e.status} ${e.code}'
 	} else {
 		'${e.status} ${e.code}: ${message}'
 	}
-	return Response{
+	return Reply{
 		status:       e.status
 		body:         Text{
 			value: value
@@ -202,7 +202,7 @@ fn render_text(e HttpError, message string) Response {
 // render_html writes a minimal error page. The code and the message are escaped
 // because both can come from user input, and in prod the message is empty so
 // the page says only that the request failed.
-fn render_html(e HttpError, message string) Response {
+fn render_html(e HttpError, message string) Reply {
 	code := html.escape(e.code)
 	mut sb := strings.new_builder(256)
 	sb.write_string('<!doctype html>\n<html><head><meta charset="utf-8"><title>')
@@ -217,7 +217,7 @@ fn render_html(e HttpError, message string) Response {
 		sb.write_string('</p>')
 	}
 	sb.write_string('</body></html>\n')
-	return Response{
+	return Reply{
 		status:       e.status
 		body:         Text{
 			value: sb.str()

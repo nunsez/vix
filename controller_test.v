@@ -38,13 +38,13 @@ fn (p &Posts) show(mut c Ctx) ! {
 
 // controller_body_text returns the text of a text body, or `''` for any other
 // variant. A `_test.v` file is compiled on its own, so the helper is local.
-fn controller_run(h Handler) Response {
+fn controller_run(h Handler) Reply {
 	mut c := Ctx{}
 	h(mut c) or { panic(err.msg()) }
 	return c.snapshot()
 }
 
-fn controller_body_text(r Response) string {
+fn controller_body_text(r Reply) string {
 	match r.body {
 		Text { return r.body.value }
 		else { return '' }

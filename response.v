@@ -3,19 +3,20 @@ module vix
 import json2
 import strings
 
-// Response is a snapshot of the response a chain produced: the status, the body
-// and the default content type. A handler does not return it — it fills in `Ctx`
-// — and the type exists so `App.serve` and the in-process client can hand a
-// finished answer to a test without exposing the context.
-pub struct Response {
+// Reply is a snapshot of the response a chain produced: the status, the default
+// content type and the body. A handler does not return it — it fills in `Ctx` —
+// and the type exists so `App.serve` and the in-process client can hand a
+// finished answer to a test without exposing the context. The fields are ordered
+// so a literal reads positionally: `Reply{201, 'text/plain; charset=utf-8', body}`.
+pub struct Reply {
 pub mut:
 	status       int = 200
-	body         Body
 	content_type string
+	body         Body
 }
 
 // Body is the response payload. The first variant is the zero value, so a
-// Response without an explicit body carries an empty text body.
+// Reply without an explicit body carries an empty text body.
 pub type Body = Text | File | Stream
 
 // Text is a response body held in memory.
@@ -144,12 +145,8 @@ pub fn (mut c Ctx) stream(produce StreamProducer) {
 
 // snapshot returns the finished response as a value. It is what `App.serve`
 // returns to a test; a handler never calls it.
-pub fn (c &Ctx) snapshot() Response {
-	return Response{
-		status:       c.status
-		body:         c.body
-		content_type: c.content_type
-	}
+pub fn (c &Ctx) snapshot() Reply {
+	return Reply{c.status, c.content_type, c.body}
 }
 
 // CookieOpts configures one cookie. The defaults produce a session cookie for

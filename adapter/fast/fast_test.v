@@ -735,8 +735,8 @@ fn test_chunked_request_reads_the_header_name() {
 
 // write_simple serializes an in-memory response whose headers live nowhere: the
 // writer tests check the framing, not the header block.
-fn text_resp(s string) vix.Response {
-	return vix.Response{
+fn text_resp(s string) vix.Reply {
+	return vix.Reply{
 		body:         vix.Text{
 			value: s
 		}
@@ -744,23 +744,23 @@ fn text_resp(s string) vix.Response {
 	}
 }
 
-fn file_resp(path string) vix.Response {
-	return vix.Response{
+fn file_resp(path string) vix.Reply {
+	return vix.Reply{
 		body: vix.File{
 			path: path
 		}
 	}
 }
 
-fn stream_resp(produce vix.StreamProducer) vix.Response {
-	return vix.Response{
+fn stream_resp(produce vix.StreamProducer) vix.Reply {
+	return vix.Reply{
 		body: vix.Stream{
 			produce: produce
 		}
 	}
 }
 
-fn with_status(r vix.Response, code int) vix.Response {
+fn with_status(r vix.Reply, code int) vix.Reply {
 	mut out := r
 	out.status = code
 	return out
@@ -768,7 +768,7 @@ fn with_status(r vix.Response, code int) vix.Response {
 
 // ctx_of copies a response snapshot into a context, so a writer test can call the
 // real writer with the shape the dispatcher produces.
-fn ctx_of(response vix.Response) vix.Ctx {
+fn ctx_of(response vix.Reply) vix.Ctx {
 	mut c := vix.Ctx{}
 	c.status = response.status
 	c.body = response.body
@@ -776,19 +776,19 @@ fn ctx_of(response vix.Response) vix.Ctx {
 	return c
 }
 
-fn write_simple(mut out []u8, response vix.Response, method []u8) {
+fn write_simple(mut out []u8, response vix.Reply, method []u8) {
 	mut c := ctx_of(response)
 	write_response(mut out, &c, method)
 }
 
 // write_file_simple is `write_file` for a response without a header block.
-fn write_file_simple(mut out []u8, response vix.Response, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
+fn write_file_simple(mut out []u8, response vix.Reply, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
 	mut c := ctx_of(response)
 	write_file(mut out, &c, raw, mut ctl, path)
 }
 
 // write_stream_simple is `write_stream` for a response without a header block.
-fn write_stream_simple(mut out []u8, response vix.Response, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
+fn write_stream_simple(mut out []u8, response vix.Reply, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
 	mut c := ctx_of(response)
 	write_stream(mut out, &c, method, req, mut ctl, arena)
 }
@@ -1043,7 +1043,7 @@ fn test_write_stream_answers_500_without_a_producer() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
-	write_stream_simple(mut out, vix.Response{
+	write_stream_simple(mut out, vix.Reply{
 		body: vix.Stream{}
 	}, 'GET'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
@@ -1165,7 +1165,7 @@ fn test_write_response_drops_the_transport_headers() {
 // not a missing length that makes the body run to the end of the connection.
 fn test_write_response_writes_a_zero_length_for_an_empty_body() {
 	mut out := []u8{}
-	write_simple(mut out, vix.Response{}, 'GET'.bytes())
+	write_simple(mut out, vix.Reply{}, 'GET'.bytes())
 	assert out.bytestr().ends_with('Content-Length: 0\r\n\r\n'), 'expected a zero length, got ${out.bytestr()}'
 }
 
