@@ -91,14 +91,25 @@ fn (mut f Fast) shutdown() ! {
 // handle_request is the fasthttp append handler: it maps the request into a
 // reused `RawRequest`, serves it through the application and writes the response
 // into the connection's output buffer. A fresh `Ctx` is used per request;
-// `reuse_ctx` arrives with the pooling profile.
-fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut _ctl fasthttp.ResponseControl) fasthttp.Step {
+// `reuse_ctx` arrives with the pooling profile. A `File` and a `Stream` body need
+// the response control and the connection, so each has its own writer.
+fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	app := unsafe { &vix.App(req.user_data) }
 	w := unsafe { &Worker(worker) }
 	map_request(mut w.raw, req)
 	mut ctx := vix.Ctx{}
 	response := app.serve_into(mut ctx, &w.raw)
-	write_response(mut out, response, w.raw.method)
+	match response.body {
+		vix.File {
+			write_file(mut out, response, w.raw.method, mut ctl)
+		}
+		vix.Stream {
+			write_stream(mut out, response, w.raw.method, req, mut ctl)
+		}
+		vix.Text {
+			write_response(mut out, response, w.raw.method)
+		}
+	}
 	return .done
 }
 

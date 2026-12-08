@@ -1,21 +1,40 @@
 module fast
 
 import fasthttp
+import io
 import net
+import os
 import strconv
 import strings
+import sync.stdatomic
 import time
 import vix
 
 // State is the application struct of this file. The adapter tests exercise the
 // real dispatch, so the app needs a state pointer even when it holds nothing.
 @[heap]
-struct State {}
+struct State {
+	file_path string
+	stream    &StreamProbe = unsafe { nil }
+}
+
+// StreamProbe is what the streaming routes report: how many chunks a producer
+// wrote and whether it returned. Both are atomics, because the producer runs on a
+// worker thread and the test reads them from its own.
+@[heap]
+struct StreamProbe {
+	chunks  u64
+	stopped u64
+}
 
 fn build(limits vix.Limits) !&vix.App {
-	app := vix.new(&State{})
+	return build_state(limits, &State{})
+}
+
+fn build_state(limits vix.Limits, state &State) !&vix.App {
+	app := vix.new(state)
 	app.configure(limits: limits)
-	app.routes(fn (mut r vix.Router) ! {
+	app.routes(fn [state] (mut r vix.Router) ! {
 		r.get('/probe', fn (mut c vix.Ctx) !vix.Response {
 			// Nothing in this chain reads a header, so the raw block must not have
 			// been split into HeaderKV. A non-zero slice means a copy happened.
@@ -26,6 +45,35 @@ fn build(limits vix.Limits) !&vix.App {
 		})!
 		r.get('/echo', fn (mut c vix.Ctx) !vix.Response {
 			return vix.text(c.header_custom('X-Probe-19'))
+		})!
+		r.get('/file', fn [state] (mut c vix.Ctx) !vix.Response {
+			return vix.file(state.file_path)
+		})!
+		r.head('/file', fn [state] (mut c vix.Ctx) !vix.Response {
+			return vix.file(state.file_path)
+		})!
+		r.get('/events', fn (mut c vix.Ctx) !vix.Response {
+			return vix.sse(fn (mut w vix.StreamWriter) ! {
+				for i in 1 .. 4 {
+					w.write('data: event-${i}\n\n'.bytes())!
+				}
+			})
+		})!
+		r.get('/forever', fn [state] (mut c vix.Ctx) !vix.Response {
+			return vix.stream(fn [state] (mut w vix.StreamWriter) ! {
+				for _ in 0 .. 1000 {
+					w.write('tick\n'.bytes()) or { break }
+					stdatomic.fetch_add_u64(&state.stream.chunks, 1)
+					time.sleep(5 * time.millisecond)
+				}
+				stdatomic.store_u64(&state.stream.stopped, 1)
+			})
+		})!
+		r.get('/panic', fn (mut c vix.Ctx) !vix.Response {
+			return vix.stream(fn (mut w vix.StreamWriter) ! {
+				w.write('data: one\n\n'.bytes())!
+				panic('boom')
+			})
 		})!
 	})!
 	return app
@@ -75,6 +123,132 @@ fn test_an_oversized_body_is_a_413_from_the_transport() {
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
+// test_a_file_response_is_sent_with_its_length is the sendfile half of 5.3: the
+// head carries the size of the file on disk and the transport streams the bytes
+// after it, so a 1 MB body is never held in memory by the adapter.
+fn test_a_file_response_is_sent_with_its_length() {
+	path := temp_file('big.bin', 'x'.repeat(1_000_000))!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	app, addr, done := start_state(vix.Limits{}, &State{
+		file_path: path
+	})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /file HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	response := read_response(mut conn)!
+	conn.close()!
+	head_end := response.index('\r\n\r\n') or { -1 }
+	assert head_end > 0, 'expected a head, got ${response[..head_end]}'
+	head := response[..head_end + 2]
+	assert head.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${head}'
+	assert head.contains('Content-Length: 1000000\r\n'), 'expected the file length, got ${head}'
+	assert head.contains('Content-Type: application/octet-stream\r\n'), 'expected a binary type, got ${head}'
+	assert response.len == head_end + 4 + 1_000_000, 'expected the whole file, got ${response.len} bytes'
+
+	// HEAD keeps the length and drops the body, so the client must not wait for
+	// one: the read stops at the empty line and the connection stays usable, which
+	// the second request on the same connection proves.
+	mut head_conn := net.dial_tcp(addr)!
+	head_conn.set_read_timeout(5 * time.second)
+	head_conn.write_string('HEAD /file HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	head_response := read_head(mut head_conn)!
+	assert head_response.contains('Content-Length: 1000000\r\n'), 'expected the GET length, got ${head_response}'
+	assert head_response.ends_with('\r\n\r\n'), 'expected no body, got ${head_response}'
+	assert !head_response.contains('Connection: close'), 'expected a reusable connection, got ${head_response}'
+	head_conn.write_string('GET /file HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	after_head := read_response(mut head_conn)!
+	head_conn.close()!
+	assert after_head.starts_with('HTTP/1.1 200 OK\r\n'), 'expected the connection to survive a HEAD, got ${after_head[..40]}'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_an_sse_stream_delivers_three_events_and_closes drives a whole server-sent
+// event stream over a socket: chunked framing, one chunk per event, and a closed
+// connection after the terminator.
+fn test_an_sse_stream_delivers_three_events_and_closes() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	raw := read_to_eof(mut conn)!
+	conn.close()!
+	head_end := raw.index('\r\n\r\n') or { -1 }
+	assert head_end > 0, 'expected a head, got ${raw}'
+	head := raw[..head_end + 2]
+	assert head.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${head}'
+	assert head.contains('Content-Type: text/event-stream\r\n'), 'expected the event type, got ${head}'
+	assert head.contains('Cache-Control: no-cache\r\n'), 'expected no caching, got ${head}'
+	assert head.contains('Transfer-Encoding: chunked\r\n'), 'expected chunked framing, got ${head}'
+	assert head.contains('Connection: close\r\n'), 'expected the close, got ${head}'
+	assert !head.contains('Content-Length'), 'expected no length, got ${head}'
+	body := decode_chunked(raw)!
+	assert body == 'data: event-1\n\ndata: event-2\n\ndata: event-3\n\n', 'expected three events, got "${body}"'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_client_disconnect_stops_the_producer proves a gone client ends the
+// producer instead of leaving the worker writing into a dead socket: the write
+// fails, the producer returns and the connection is released.
+fn test_a_client_disconnect_stops_the_producer() {
+	state := &State{
+		stream: &StreamProbe{}
+	}
+	app, addr, done := start_state(vix.Limits{}, state)!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /forever HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${head}'
+	conn.close()!
+
+	mut stopped := false
+	for _ in 0 .. 400 {
+		if stdatomic.load_u64(&state.stream.stopped) != 0 {
+			stopped = true
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	chunks := stdatomic.load_u64(&state.stream.chunks)
+	assert stopped, 'expected the producer to stop after the disconnect, wrote ${chunks} chunks'
+	assert chunks < 1000, 'expected the producer to stop early, wrote ${chunks} chunks'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_panic_inside_a_started_stream_closes_the_connection is G4: the status
+// line is already on the wire, so a panic cannot become a 500. The adapter closes
+// the connection without the terminator, and that is how the client learns the
+// body is incomplete.
+fn test_a_panic_inside_a_started_stream_closes_the_connection() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /panic HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	raw := read_to_eof(mut conn)!
+	conn.close()!
+	assert raw.contains('data: one'), 'expected the first chunk, got ${raw}'
+	assert !raw.ends_with('0\r\n\r\n'), 'expected no terminator, got ${raw}'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
 fn run_server(app &vix.App, done chan string) {
 	mut message := ''
 	app.run(new()) or { message = err.msg() }
@@ -117,6 +291,64 @@ fn read_response(mut conn net.TcpConn) !string {
 	}
 }
 
+// read_head reads one response head, which is all a HEAD response carries.
+fn read_head(mut conn net.TcpConn) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 4096}
+	for {
+		n := conn.read(mut buf)!
+		if n <= 0 {
+			return error('connection closed before the head was complete')
+		}
+		acc << buf[..n]
+		text := acc.bytestr()
+		if text.contains('\r\n\r\n') {
+			return text
+		}
+	}
+}
+
+// read_to_eof reads until the server closes the connection, which is what a
+// stream does after its terminator.
+fn read_to_eof(mut conn net.TcpConn) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 4096}
+	for {
+		n := conn.read(mut buf) or {
+			// The server closes the connection after the terminator, so EOF is the
+			// end of the body, not a failure.
+			if err is io.Eof {
+				return acc.bytestr()
+			}
+			return error('read failed: ${err.msg()}')
+		}
+		acc << buf[..n]
+	}
+}
+
+// decode_chunked returns the body of a chunked response and proves the terminator
+// arrived, so a test cannot pass on a truncated body.
+fn decode_chunked(raw string) !string {
+	head_end := raw.index('\r\n\r\n') or { return error('no head in "${raw}"') }
+	mut rest := raw[head_end + 4..]
+	mut body := ''
+	for {
+		line_end := rest.index('\r\n') or { return error('truncated chunk size') }
+		size := strconv.parse_int(rest[..line_end], 16, 32) or {
+			return error('bad chunk size "${rest[..line_end]}"')
+		}
+		rest = rest[line_end + 2..]
+		if size == 0 {
+			return body
+		}
+		if rest.len < size + 2 {
+			return error('truncated chunk')
+		}
+		body += rest[..size]
+		rest = rest[size + 2..]
+	}
+}
+
 fn content_length(head string) int {
 	for line in head.split('\r\n') {
 		lower := line.to_lower()
@@ -140,8 +372,12 @@ fn free_addr() !string {
 // retried with a fresh app, because fasthttp cannot report the port it bound when
 // asked for 0. A timeout without a returned error is a real failure, not a race.
 fn start(limits vix.Limits) !(&vix.App, string, chan string) {
+	return start_state(limits, &State{})
+}
+
+fn start_state(limits vix.Limits, state &State) !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
-		app := build(limits)!
+		app := build_state(limits, state)!
 		addr := free_addr()!
 		app.listen(addr)
 		mut done := chan string{}
@@ -230,12 +466,157 @@ fn test_write_response_omits_the_length_for_no_content() {
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
 }
 
-fn test_write_response_answers_501_for_a_file() {
+fn test_write_file_sends_the_path_and_its_length() {
+	path := temp_file('body.txt', 'hello')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
 	mut out := []u8{}
-	write_response(mut out, vix.file('/tmp/x'), 'GET'.bytes())
+	mut ctl := fasthttp.ResponseControl{}
+	write_file(mut out, vix.file(path), 'GET'.bytes(), mut ctl)
 	text := out.bytestr()
-	assert text.starts_with('HTTP/1.1 501 Not Implemented\r\n'), 'expected 501, got ${text}'
-	assert text.contains('not implemented'), 'expected an explanation, got ${text}'
+	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${text}'
+	assert text.contains('Content-Length: 5\r\n'), 'expected the file length, got ${text}'
+	assert text.contains('Content-Type: text/plain; charset=utf-8\r\n'), 'expected the guessed type, got ${text}'
+	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
+	assert ctl.file_path == path, 'expected the path for sendfile, got "${ctl.file_path}"'
+}
+
+fn test_write_file_keeps_the_length_but_not_the_path_for_head() {
+	path := temp_file('head.txt', 'hello')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	write_file(mut out, vix.file(path), 'HEAD'.bytes(), mut ctl)
+	text := out.bytestr()
+	assert text.contains('Content-Length: 5\r\n'), 'expected the GET length, got ${text}'
+	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
+	assert ctl.file_path == '', 'expected no sendfile for HEAD, got "${ctl.file_path}"'
+}
+
+fn test_write_file_lets_the_handler_override_the_type() {
+	path := temp_file('page.html', '<p>x</p>')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	write_file(mut out, vix.file(path).header(.content_type, 'text/x-custom'), 'GET'.bytes(), mut ctl)
+	text := out.bytestr()
+	assert text.contains('Content-Type: text/x-custom\r\n'), 'expected the handler type, got ${text}'
+	assert text.count('Content-Type') == 1, 'expected one Content-Type, got ${text}'
+}
+
+fn test_write_file_answers_500_for_an_unreadable_path() {
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	write_file(mut out, vix.file('/nonexistent/vix/file.txt'), 'GET'.bytes(), mut ctl)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${text}'
+	assert ctl.file_path == '', 'expected no sendfile, got "${ctl.file_path}"'
+}
+
+fn test_write_stream_answers_500_without_a_producer() {
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
+	write_stream(mut out, vix.Response{
+		body: vix.Stream{}
+	}, 'GET'.bytes(), req, mut ctl)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${text}'
+	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
+}
+
+fn test_write_stream_keeps_the_head_for_head() {
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	req := fasthttp.decode_http_request('HEAD /x HTTP/1.1\r\n\r\n'.bytes())!
+	write_stream(mut out, vix.stream(fn (mut w vix.StreamWriter) ! {
+		w.write('never'.bytes())!
+	}), 'HEAD'.bytes(), req, mut ctl)
+	text := out.bytestr()
+	assert text.contains('Transfer-Encoding: chunked\r\n'), 'expected the GET framing, got ${text}'
+	assert !text.contains('Content-Length'), 'expected no length, got ${text}'
+	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
+	assert !text.contains('Connection: close'), 'expected a reusable connection, got ${text}'
+	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
+}
+
+fn test_write_stream_omits_the_framing_for_no_content() {
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
+	write_stream(mut out, vix.stream(fn (mut w vix.StreamWriter) ! {
+		w.write('never'.bytes())!
+	}).status(204), 'GET'.bytes(), req, mut ctl)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 204 No Content\r\n'), 'expected a 204, got ${text}'
+	assert !text.contains('Transfer-Encoding'), 'expected no framing, got ${text}'
+	assert !text.contains('Content-Length'), 'expected no length, got ${text}'
+	assert !text.contains('Connection: close'), 'expected a reusable connection, got ${text}'
+	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
+}
+
+// test_put_hex covers the chunk-size field: the zero case that must not be
+// emitted, a single digit and a value above one digit.
+@[assert_continues]
+fn test_put_hex() {
+	cases := [
+		HexCase{1, '1'},
+		HexCase{15, 'f'},
+		HexCase{16, '10'},
+		HexCase{255, 'ff'},
+		HexCase{1048576, '100000'},
+	]
+	for c in cases {
+		mut buf := []u8{}
+		put_hex(mut buf, c.input)
+		got := buf.bytestr()
+		assert got == c.expected, '${c.input}: expected "${c.expected}", got "${got}"'
+	}
+}
+
+struct HexCase {
+	input    int
+	expected string
+}
+
+// test_mime_for covers the extension table and the two cases that are not an
+// extension: a dot in a directory name and a leading dot.
+@[assert_continues]
+fn test_mime_for() {
+	cases := [
+		MimeCase{'a.html', 'text/html; charset=utf-8'},
+		MimeCase{'dir.d/a.css', 'text/css; charset=utf-8'},
+		MimeCase{'A.PNG', 'image/png'},
+		MimeCase{'a.tar.gz', 'application/gzip'},
+		MimeCase{'/srv/.env', 'application/octet-stream'},
+		MimeCase{'/srv/noext', 'application/octet-stream'},
+		MimeCase{'/srv/dir.d/file', 'application/octet-stream'},
+		MimeCase{'/srv/trailing.', 'application/octet-stream'},
+	]
+	for c in cases {
+		got := mime_for(c.input)
+		assert got == c.expected, '${c.input}: expected "${c.expected}", got "${got}"'
+	}
+}
+
+struct MimeCase {
+	input    string
+	expected string
+}
+
+// temp_file writes `content` to a fresh file under one directory per process and
+// returns its path. The caller removes the directory with `os.dir(path)`.
+fn temp_file(name string, content string) !string {
+	dir := os.join_path(os.temp_dir(), 'vix-fast-${os.getpid()}')
+	os.mkdir_all(dir)!
+	path := os.join_path(dir, name)
+	os.write_file(path, content)!
+	return path
 }
 
 // test_write_response_drops_the_transport_headers proves the adapter owns framing

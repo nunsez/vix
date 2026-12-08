@@ -913,7 +913,7 @@ performance claims.
   Delivered as a single-pass writer in `adapter/fast/write.v` (E112) and
   `write_bench_test.v`, gated by `VIX_BENCH` like the other adapter benchmarks.
 
-- [ ] **5.3 `File`, `Stream`, SSE**
+- [x] **5.3 `File`, `Stream`, SSE**
   - `Body.File` → sendfile (`file_path` in fasthttp, E23).
   - `Body.Stream` and SSE → `takeover_conn`, write chunks as they are produced, handle client
     disconnect without leaking the goroutine.
@@ -922,6 +922,15 @@ performance claims.
 
   **Done when:** tests cover a 1 MB file served with the right `Content-Length`, an SSE stream
   that delivers 3 events and then closes, a client disconnect mid-stream, and `HEAD`.
+
+  Delivered as `vix.StreamWriter`/`vix.StreamProducer`/`vix.Stream{produce}` with the
+  `stream` and `sse` builders (D84, E113), and as `write_file`/`write_stream` in
+  `adapter/fast/write.v` plus `mime.v` (D85). The producer runs on the worker thread, so a
+  client that hangs up ends it through a failed `write` and no goroutine is left behind.
+  `HEAD` is proven twice: the serializer keeps the length of a file and the chunked framing of
+  a stream, and a registered `HEAD` route serves a 1 MB file with no body. Routing a `HEAD`
+  request to the `GET` route of the same path is *not* part of this task — the router
+  registers `HEAD` explicitly (`r.head`) and G5's auto-routing half is still open.
 
 - [ ] **5.4 Worker state**
   `make_state fn () voidptr` exposed as `ctx.worker_state()` — per-worker storage with no
@@ -962,7 +971,8 @@ performance claims.
   `benchmarks/e2e.v`: hello world, JSON, 5 plugs, 1 param. Record the numbers in
   `SPECIFICATION.md` as new `E*` entries.
 
-**Public API:** `adapter.fast.new`, `adapter.fast.Fast`.
+**Public API:** `adapter.fast.new`, `adapter.fast.Fast`, `vix.stream`, `vix.sse`,
+`vix.StreamWriter`, `vix.StreamProducer`.
 
 **Gate**
 

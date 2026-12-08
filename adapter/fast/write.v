@@ -1,39 +1,257 @@
 module fast
 
+import fasthttp
+import net
+import os
 import strings
+import time
 import vix
 
-// write_response serializes a response into the connection's output buffer. A
-// `Text` body is written in full; `File` and `Stream` answer 501 until their
-// writer lands. The request method is needed for HEAD and the status for 204/304,
-// both of which carry no body.
+const content_type_binary = 'application/octet-stream'
+const chunked_header = 'Transfer-Encoding: chunked\r\n'
+const close_header = 'Connection: close\r\n'
+const stream_terminator = '0\r\n\r\n'
+
+// stream_write_timeout bounds one write of a stream. The connection descriptor
+// stays non-blocking, so a client that stops reading cannot hold a worker
+// forever: the timeout turns it into an error the producer sees.
+const stream_write_timeout = 30 * time.second
+
+// Head is the part of a response the adapter serializes before any body: the
+// status, the headers the adapter keeps and the framing. `chunked` replaces
+// `Content-Length` with `Transfer-Encoding: chunked`, which is what a stream
+// needs; a bodyless status carries neither, and `close` tells the client the
+// connection ends after the body.
+struct Head {
+	status  int
+	headers []vix.HeaderKV
+	length  i64
+	chunked bool
+	close   bool
+}
+
+// write_response serializes a response whose body is in memory. The whole
+// response is sized first and written in one pass: a single capacity check, then
+// one copy per part. No intermediate string is built, so a response allocates
+// only when the connection's buffer has to grow.
 //
-// The whole response is sized first and written in one pass: a single capacity
-// check, then one copy per part. No intermediate string is built, so a response
-// allocates only when the connection's buffer has to grow.
+// A `File` and a `Stream` have their own writers, because neither body is in
+// memory; a `Response` whose body is one of them reaches this function only as a
+// replacement it built itself.
 fn write_response(mut out []u8, response vix.Response, method []u8) {
-	mut status := response.status
-	mut body := ''
-	match response.body {
-		vix.Text {
-			body = response.body.value
-		}
-		vix.File {
-			status = 501
-			body = 'file responses are not implemented by the fasthttp adapter yet'
-		}
-		vix.Stream {
-			status = 501
-			body = 'stream responses are not implemented by the fasthttp adapter yet'
-		}
+	body := match response.body {
+		vix.Text { response.body.value }
+		else { '' }
+	}
+	head := Head{
+		status:  response.status
+		headers: response.headers
+		length:  i64(body.len)
 	}
 	// A 204 and a 304 are terminated by the header section and must not carry a
-	// body or a Content-Length. The check is on the final status, so a `File` or a
-	// `Stream` answered with 501 still carries its explanation.
-	bodyless := status == 204 || status == 304
-	phrase := reason(status)
-	mut size := 9 + decimal_len(status) + 1 + phrase.len + 2 // "HTTP/1.1 " status " " phrase CRLF
-	for header in response.headers {
+	// body. The check is on the final status, so a replacement response keeps its
+	// own framing.
+	with_body := !bodyless(response.status) && !is_head(method)
+	size := head_size(head) + if with_body { body.len } else { 0 }
+	out.ensure_cap(out.len + size)
+	mut at := unsafe { put_head(out, out.len, head) }
+	if with_body {
+		at = unsafe { put_bytes(out, at, body) }
+	}
+	unsafe {
+		out.len = at
+	}
+}
+
+// write_head serializes a head without a body into `out`.
+fn write_head(mut out []u8, head Head) {
+	out.ensure_cap(out.len + head_size(head))
+	at := unsafe { put_head(out, out.len, head) }
+	unsafe {
+		out.len = at
+	}
+}
+
+// write_file answers a `File` body: the head carries the real size and the path
+// goes to fasthttp, which streams the bytes with sendfile after the buffered
+// ones. A path that cannot be read is a 500, because the handler promised a body
+// the adapter cannot produce; a static middleware decides what a missing file
+// means before the response is built.
+fn write_file(mut out []u8, response vix.Response, method []u8, mut ctl fasthttp.ResponseControl) {
+	path := match response.body {
+		vix.File { response.body.path }
+		else { '' }
+	}
+	info := os.stat(path) or {
+		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
+		write_response(mut out, vix.text('the file cannot be read').status(500), method)
+		return
+	}
+	head := Head{
+		status:  response.status
+		headers: with_default_type(response.headers, mime_for(path))
+		length:  info.size
+	}
+	write_head(mut out, head)
+	// HEAD carries the length of the GET response and no body, and a bodyless
+	// status has no body either, so neither asks the transport for the file.
+	if !bodyless(response.status) && !is_head(method) && info.size > 0 {
+		ctl.file_path = path
+	}
+}
+
+// write_stream answers a `Stream` body. The head and every chunk go straight to
+// the socket: a takeover connection must not leave bytes in the reactor's write
+// buffer, because the reactor recycles that buffer without flushing it. `manual`
+// hands the descriptor to the handler, which closes it when the producer returns;
+// chunked framing is what tells the client where the body ends.
+//
+// A producer that returns early, fails or panics closes the connection without
+// the terminator, so the client sees an incomplete body instead of a short one
+// that looks complete.
+fn write_stream(mut out []u8, response vix.Response, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl) {
+	produce := match response.body {
+		vix.Stream { response.body.produce }
+		else { vix.StreamProducer(unsafe { nil }) }
+	}
+	if produce == unsafe { nil } {
+		eprintln('${err_prefix}a Stream response carries no producer')
+		write_response(mut out, vix.text('the stream has no producer').status(500), method)
+		return
+	}
+	// A HEAD and a bodyless status end at the empty line: the connection stays with
+	// the reactor, so the response must not promise a close the adapter does not
+	// perform.
+	close := !bodyless(response.status) && !is_head(method)
+	head := Head{
+		status:  response.status
+		headers: with_default_type(response.headers, content_type_binary)
+		chunked: !bodyless(response.status)
+		close:   close
+	}
+	if !close {
+		write_head(mut out, head)
+		return
+	}
+	ctl.takeover_mode = .manual
+	mut conn := conn_from(req.client_conn_fd)
+	mut head_bytes := []u8{cap: 512}
+	write_head(mut head_bytes, head)
+	conn.write(head_bytes) or {
+		eprintln('${err_prefix}cannot write a stream head: ${err.msg()}')
+		conn.close() or {}
+		return
+	}
+	mut writer := ConnWriter{
+		conn: conn
+	}
+	if produce_guarded(mut writer, produce) {
+		conn.write(stream_terminator.bytes()) or {}
+	}
+	conn.close() or {}
+}
+
+// ConnWriter is the adapter's `vix.StreamWriter`: it frames each chunk the
+// producer writes and pushes it to the connection immediately. The framing buffer
+// is reused across chunks, so a chunk costs one write and no allocation.
+struct ConnWriter {
+mut:
+	conn &net.TcpConn = unsafe { nil }
+	buf  []u8
+}
+
+// write sends one chunk. The size is framed in hexadecimal, which is what chunked
+// encoding requires; a zero-length chunk would terminate the body, so it is not
+// written at all.
+fn (mut w ConnWriter) write(chunk []u8) ! {
+	if chunk.len == 0 {
+		return
+	}
+	w.buf.clear()
+	put_hex(mut w.buf, chunk.len)
+	w.buf << `\r`
+	w.buf << `\n`
+	unsafe { w.buf.push_many(chunk.data, chunk.len) }
+	w.buf << `\r`
+	w.buf << `\n`
+	w.conn.write(w.buf)!
+}
+
+// produce_guarded runs the producer under a recover frame and reports whether it
+// returned instead of panicking. A panic after the head is on the wire cannot
+// become an error response — the status line is already sent — so the caller
+// closes the connection, and the missing terminator is how the client learns the
+// body is incomplete.
+fn produce_guarded(mut writer ConnWriter, produce vix.StreamProducer) bool {
+	mut completed := false
+	stream_frame(mut writer, produce, &completed)
+	return completed
+}
+
+// stream_frame is the recover frame of `produce_guarded`: `recover()` must be
+// called directly in a `defer` block, and a function that recovers returns the
+// zero value of its result type, so the outcome travels through a pointer.
+fn stream_frame(mut writer ConnWriter, produce vix.StreamProducer, completed &bool) {
+	defer {
+		if msg := recover() {
+			eprintln('${err_prefix}panic in a stream producer: ${msg}')
+		}
+	}
+	mut out := vix.StreamWriter(writer)
+	produce(mut out) or {
+		eprintln('${err_prefix}stream producer failed: ${err.msg()}')
+		return
+	}
+	unsafe {
+		*completed = true
+	}
+}
+
+// conn_from wraps the connection descriptor in a `net.TcpConn` so a stream can
+// write to it. The descriptor stays non-blocking: `TcpConn.write` applies its
+// write timeout only when `send` reports it would block, which never happens on a
+// blocking socket, so a stalled client would hold the worker forever.
+fn conn_from(fd int) &net.TcpConn {
+	net.set_blocking(fd, false) or {}
+	return &net.TcpConn{
+		sock:          net.TcpSocket{
+			Socket: net.Socket{
+				handle: fd
+			}
+		}
+		handle:        fd
+		is_blocking:   false
+		read_timeout:  stream_write_timeout
+		write_timeout: stream_write_timeout
+	}
+}
+
+// put_hex appends the lowercase hexadecimal spelling of `n` without leading
+// zeros, which is the chunk-size field of chunked framing.
+fn put_hex(mut out []u8, n int) {
+	mut digits := [16]u8{}
+	mut i := digits.len
+	mut value := n
+	for value > 0 {
+		i--
+		digit := u8(value & 0xf)
+		digits[i] = if digit < 10 { digit + `0` } else { digit + (`a` - 10) }
+		value >>= 4
+	}
+	if i == digits.len {
+		out << `0`
+		return
+	}
+	out << digits[i..]
+}
+
+// head_size returns the number of bytes `put_head` writes. It is the pass that
+// sees every header before the write, so a header with a line break is dropped
+// and reported here, once.
+fn head_size(head Head) int {
+	phrase := reason(head.status)
+	mut size := 9 + decimal_len(i64(head.status)) + 1 + phrase.len + 2 // "HTTP/1.1 " status " " phrase CRLF
+	for header in head.headers {
 		if !valid_header(header.key, header.value) {
 			eprintln('${err_prefix}skipping a response header with a line break')
 			continue
@@ -43,43 +261,54 @@ fn write_response(mut out []u8, response vix.Response, method []u8) {
 		}
 		size += header.key.len + 2 + header.value.len + 2 // name ": " value CRLF
 	}
-	if !bodyless {
-		size += 16 + decimal_len(body.len) + 2 // "Content-Length: " length CRLF
+	if !bodyless(head.status) {
+		if head.chunked {
+			size += chunked_header.len
+		} else {
+			size += 16 + decimal_len(head.length) + 2 // "Content-Length: " length CRLF
+		}
 	}
-	size += 2 // the empty line before the body
-	with_body := !bodyless && !is_head(method)
-	if with_body {
-		size += body.len
+	if head.close {
+		size += close_header.len
 	}
+	return size + 2 // the empty line before the body
+}
 
-	out.ensure_cap(out.len + size)
+// put_head writes the status line, the headers the adapter keeps, the framing and
+// the empty line into `out` at `at`, and returns the offset after them. The
+// caller has reserved the space `head_size` reported.
+fn put_head(out []u8, at int, head Head) int {
+	mut pos := at
 	unsafe {
-		mut at := out.len
-		at = put_bytes(out, at, 'HTTP/1.1 ')
-		at = put_decimal(out, at, status)
-		at = put_bytes(out, at, ' ')
-		at = put_bytes(out, at, phrase)
-		at = put_bytes(out, at, '\r\n')
-		for header in response.headers {
+		pos = put_bytes(out, pos, 'HTTP/1.1 ')
+		pos = put_decimal(out, pos, i64(head.status))
+		pos = put_bytes(out, pos, ' ')
+		pos = put_bytes(out, pos, reason(head.status))
+		pos = put_bytes(out, pos, '\r\n')
+		for header in head.headers {
 			if !valid_header(header.key, header.value) || transport_header(header.key) {
 				continue
 			}
-			at = put_bytes(out, at, header.key)
-			at = put_bytes(out, at, ': ')
-			at = put_bytes(out, at, header.value)
-			at = put_bytes(out, at, '\r\n')
+			pos = put_bytes(out, pos, header.key)
+			pos = put_bytes(out, pos, ': ')
+			pos = put_bytes(out, pos, header.value)
+			pos = put_bytes(out, pos, '\r\n')
 		}
-		if !bodyless {
-			at = put_bytes(out, at, 'Content-Length: ')
-			at = put_decimal(out, at, body.len)
-			at = put_bytes(out, at, '\r\n')
+		if !bodyless(head.status) {
+			if head.chunked {
+				pos = put_bytes(out, pos, chunked_header)
+			} else {
+				pos = put_bytes(out, pos, 'Content-Length: ')
+				pos = put_decimal(out, pos, head.length)
+				pos = put_bytes(out, pos, '\r\n')
+			}
 		}
-		at = put_bytes(out, at, '\r\n')
-		if with_body {
-			at = put_bytes(out, at, body)
+		if head.close {
+			pos = put_bytes(out, pos, close_header)
 		}
-		out.len = at
+		pos = put_bytes(out, pos, '\r\n')
 	}
+	return pos
 }
 
 // put_bytes copies `s` into `out` at `at` and returns the offset after it. The
@@ -95,9 +324,9 @@ fn put_bytes(out []u8, at int, s string) int {
 
 // put_decimal writes `n` in decimal at `at` and returns the offset after it. The
 // caller has already reserved the space, so the write is unchecked. The magnitude
-// is unsigned so `min_i32` and `min_i64` format correctly.
+// is unsigned so `min_i64` formats correctly.
 @[direct_array_access; inline; unsafe]
-fn put_decimal(out []u8, at int, n int) int {
+fn put_decimal(out []u8, at int, n i64) int {
 	mut magnitude := u64(n)
 	mut pos := at
 	if n < 0 {
@@ -124,7 +353,7 @@ fn put_decimal(out []u8, at int, n int) int {
 
 // decimal_len returns the number of bytes `put_decimal` writes for `n`.
 @[inline]
-fn decimal_len(n int) int {
+fn decimal_len(n i64) int {
 	mut magnitude := u64(n)
 	mut sign := 0
 	if n < 0 {
@@ -140,12 +369,37 @@ fn decimal_len(n int) int {
 	return sign + count
 }
 
+// bodyless reports whether the status is terminated by the header section: a 204
+// and a 304 carry neither a body nor a framing header.
+@[inline]
+fn bodyless(status int) bool {
+	return status == 204 || status == 304
+}
+
 // is_head reports whether the request method is HEAD without allocating a string
 // for every response.
 @[inline]
 fn is_head(method []u8) bool {
 	return method.len == 4 && method[0] == `H` && method[1] == `E` && method[2] == `A`
 		&& method[3] == `D`
+}
+
+// with_default_type returns `headers` with a `Content-Type` added when the
+// response carries none. A header the handler set always wins, so the media type
+// has one source of truth.
+fn with_default_type(headers []vix.HeaderKV, default string) []vix.HeaderKV {
+	for header in headers {
+		if strings.equal_fold(header.key, 'content-type') {
+			return headers
+		}
+	}
+	mut out := []vix.HeaderKV{cap: headers.len + 1}
+	out << headers
+	out << vix.HeaderKV{
+		key:   'Content-Type'
+		value: default
+	}
+	return out
 }
 
 // transport_header reports whether the adapter owns the header, so a value a

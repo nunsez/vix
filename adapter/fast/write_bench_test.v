@@ -46,21 +46,11 @@ fn test_write_response_bench() {
 // converging. It builds the status line, every header and the length as
 // interpolated strings, so each part is allocated before it is copied into `out`.
 fn write_response_interpolated(mut out []u8, response vix.Response, method []u8) {
-	mut status := response.status
-	mut body := ''
-	match response.body {
-		vix.Text {
-			body = response.body.value
-		}
-		vix.File {
-			status = 501
-			body = 'file responses are not implemented by the fasthttp adapter yet'
-		}
-		vix.Stream {
-			status = 501
-			body = 'stream responses are not implemented by the fasthttp adapter yet'
-		}
+	body := match response.body {
+		vix.Text { response.body.value }
+		else { '' }
 	}
+	status := response.status
 	bodyless := status == 204 || status == 304
 	out << 'HTTP/1.1 ${status} ${reason(status)}\r\n'.bytes()
 	for header in response.headers {

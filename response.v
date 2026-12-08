@@ -35,9 +35,28 @@ pub:
 // carries no content type: set a `Content-Type` header before the stream
 // starts, and the adapter writes `application/octet-stream` when none is set.
 // The status is written with the headers, so a plug can still change it while it
-// holds the response and a change after the stream starts is lost. The producer
-// and the writer belong to the adapter.
-pub struct Stream {}
+// holds the response and a change after the stream starts is lost. The adapter
+// supplies the writer and frames the body.
+pub struct Stream {
+pub:
+	produce StreamProducer = unsafe { nil }
+}
+
+// StreamWriter is what a stream producer writes into. The adapter supplies the
+// implementation, so the core knows nothing about the transport: `write` sends
+// one chunk to the client immediately, which is what makes a server-sent event
+// visible before the next one exists.
+pub interface StreamWriter {
+mut:
+	write(chunk []u8) !
+}
+
+// StreamProducer writes the body of a `Stream` response after the head has been
+// sent. Returning ends the body. Returning an error or panicking closes the
+// connection without the end of the body, because a half-written body cannot be
+// recovered; a producer must return as soon as `write` fails, which is how it
+// learns that the client is gone.
+pub type StreamProducer = fn (mut w StreamWriter) !
 
 // SameSite is the `SameSite` cookie attribute. `none` means the attribute value
 // `None` — the cookie is sent on cross-site requests and must be `Secure`. The
@@ -55,6 +74,7 @@ pub enum SameSite {
 const content_type_text = 'text/plain; charset=utf-8'
 const content_type_html = 'text/html; charset=utf-8'
 const content_type_json = 'application/json; charset=utf-8'
+const content_type_events = 'text/event-stream'
 
 // single_header builds the one-element header list the builders use.
 fn single_header(name HeaderName, value string) []HeaderKV {
@@ -121,6 +141,35 @@ pub fn file(path string) Response {
 			path: path
 		}
 	}
+}
+
+// stream returns a response whose body the adapter produces after the head is
+// written. Each `write` reaches the client as it happens, so the producer decides
+// the pace of the response:
+//
+//	vix.stream(fn (mut w vix.StreamWriter) ! {
+//		w.write('hello'.bytes())!
+//	})
+//
+// The content type is `application/octet-stream` unless a `Content-Type` header
+// is set.
+pub fn stream(produce StreamProducer) Response {
+	return Response{
+		body: Stream{
+			produce: produce
+		}
+	}
+}
+
+// sse returns a server-sent-events response: `text/event-stream` and
+// `Cache-Control: no-cache`. The producer writes whole events, each one a
+// `data:` line and a blank line:
+//
+//	vix.sse(fn (mut w vix.StreamWriter) ! {
+//		w.write('data: hello\n\n'.bytes())!
+//	})
+pub fn sse(produce StreamProducer) Response {
+	return stream(produce).header(.content_type, content_type_events).header(.cache_control, 'no-cache')
 }
 
 // header appends a response header by its known name and returns the modified

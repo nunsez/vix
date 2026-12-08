@@ -10,12 +10,13 @@ fn body_text(r Response) string {
 
 fn test_response_size() {
 	// The budget is a test, not a comment: a field added to Response or to the
-	// largest Body variant has to be paid for here. `Stream` is an empty marker,
-	// so the `Body` budget is what pays for any field it grows later.
+	// largest Body variant has to be paid for here. `Stream` carries one function
+	// pointer, which fits in the `Body` budget the largest variant sets.
 	assert sizeof(Response) == 88
 	assert sizeof(Body) == 32
 	assert sizeof(Text) == 24
 	assert sizeof(File) == 24
+	assert sizeof(Stream) == 8
 }
 
 fn test_zero_response_is_empty_text() {
@@ -86,6 +87,59 @@ fn test_file_builder() {
 			assert false, 'file: expected a File body'
 		}
 	}
+}
+
+fn test_stream_builder_carries_a_producer() {
+	r := stream(fn (mut w StreamWriter) ! {
+		w.write('one'.bytes())!
+		w.write('two'.bytes())!
+	})
+	assert r.status == 200
+	assert r.headers.len == 0
+	assert run_producer(r) == 'one|two'
+}
+
+fn test_sse_builder_sets_the_event_headers() {
+	r := sse(fn (mut w StreamWriter) ! {
+		w.write('data: x\n\n'.bytes())!
+	})
+	assert r.headers.len == 2
+	assert r.headers[0].key == 'Content-Type'
+	assert r.headers[0].value == 'text/event-stream'
+	assert r.headers[1].key == 'Cache-Control'
+	assert r.headers[1].value == 'no-cache'
+	assert run_producer(r) == 'data: x\n\n'
+}
+
+// Recorder is the `StreamWriter` of this file: it records what a producer writes,
+// so a builder is checked without an adapter.
+struct Recorder {
+mut:
+	chunks []string
+}
+
+fn (mut r Recorder) write(chunk []u8) ! {
+	r.chunks << chunk.bytestr()
+}
+
+// run_producer runs the producer of a stream response against a recorder and
+// returns the chunks joined by `|`.
+fn run_producer(r Response) string {
+	produce := match r.body {
+		Stream { r.body.produce }
+		else {
+			assert false, 'expected a Stream body'
+			return ''
+		}
+	}
+	if produce == unsafe { nil } {
+		assert false, 'expected a producer'
+		return ''
+	}
+	mut recorder := Recorder{}
+	mut writer := StreamWriter(&recorder)
+	produce(mut writer) or { assert false, 'producer failed: ${err.msg()}' }
+	return recorder.chunks.join('|')
 }
 
 fn test_header_is_chainable() {
