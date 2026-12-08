@@ -154,7 +154,7 @@ fn join_prefix(outer string, inner string) string {
 	if base == '/' {
 		base = ''
 	}
-	for base.len > 0 && base[base.len - 1] == `/` {
+	for base != '' && base[base.len - 1] == `/` {
 		base = base[..base.len - 1]
 	}
 	return base + inner
