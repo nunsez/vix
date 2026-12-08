@@ -79,23 +79,23 @@ fn (l Limits) resolved() Limits {
 }
 
 // check_body_size returns the error a body of `length` bytes violates against the
-// application limit, or none. It is the check for a caller that does not know the
-// matched route; `App.check_body_size` is the one that takes a route into account.
+// application limit, or none. It is the check an adapter runs before it reads a
+// declared `Content-Length`, and the dispatcher runs the same one on the body it
+// received.
 pub fn (l Limits) check_body_size(length i64) ?HttpError {
-	resolved := l.resolved()
-	return resolved.body_error(length, resolved.max_body_size)
+	return l.resolved().body_error(length)
 }
 
-// body_error is the body check of a resolved Limits against `max`: the dispatcher
-// and the route-aware check resolve once and then ask the fields they need.
-fn (l Limits) body_error(length i64, max i64) ?HttpError {
-	if length <= max {
+// body_error is the body check of a resolved Limits: the dispatcher and the
+// adapter resolve once and then ask the field they need.
+fn (l Limits) body_error(length i64) ?HttpError {
+	if length <= l.max_body_size {
 		return none
 	}
 	return fail(
 		status:  413
 		code:    'payload_too_large'
-		message: 'request body is ${length} bytes, the limit is ${max}'
+		message: 'request body is ${length} bytes, the limit is ${l.max_body_size}'
 	)
 }
 

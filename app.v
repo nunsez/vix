@@ -278,11 +278,11 @@ pub fn (a &App) serve(raw &RawRequest) Response {
 // already reused. An adapter with `reuse_ctx` on keeps one `Ctx` per worker and
 // passes it here; correctness must not depend on whether it does (D18).
 //
-// A request that violates a limit never reaches the chain: an oversized header
-// block or too many headers is a 431, a request that finds every concurrency slot
-// taken a 503 and a request that outlives its deadline a 504. The body limit needs
-// the matched route, so it is checked in the dispatch; the error is rendered by
-// the same renderer as any other failure.
+// A request that violates a limit never reaches the chain: an oversized body is a
+// 413, an oversized header block or too many headers is a 431, a request that
+// finds every concurrency slot taken a 503 and a request that outlives its
+// deadline a 504. Every limit is checked here, before the match, and the error is
+// rendered by the same renderer as any other failure.
 //
 // A request that arrives after `stop` started is refused with a 503 without
 // touching the chain, and a panic anywhere below this point is rendered as a 500
@@ -303,6 +303,8 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) Response {
 		limits := a.limits
 		count := if raw.header_count > 0 { raw.header_count } else { header_count(raw.headers) }
 		if err := limits.headers_error(count, raw.headers.len) {
+			response = a.fail_response(mut c, err)
+		} else if err := limits.body_error(i64(raw.body.len)) {
 			response = a.fail_response(mut c, err)
 		} else if !a.acquire(limits.max_concurrent) {
 			response = a.fail_response(mut c, limits.busy_error())
@@ -412,33 +414,6 @@ fn (a &App) panic_response(mut c Ctx, msg string) Response {
 	))
 }
 
-// check_body_size returns the error a body of `length` bytes violates for the route
-// that `method` and `path` match, or none. An adapter calls it after parsing the
-// request line and before reading the body, so a body above the limit of the
-// matched route is rejected instead of buffered; a path that matches no route gets
-// the application limit. The match it needs is why only a declared length above
-// the application limit is worth asking about.
-pub fn (a &App) check_body_size(method []u8, path []u8, length i64) ?HttpError {
-	resolved := method_from(method.bytestr()) or {
-		return a.limits.body_error(length, a.limits.max_body_size)
-	}
-	return a.limits.body_error(length, a.matched_body_limit(a.router.trie.match(resolved,
-		path)))
-}
-
-// matched_body_limit resolves the body limit a match is held to: the route's own
-// when it raised it, and the application limit for a route that kept it and for a
-// path that matches nothing.
-fn (a &App) matched_body_limit(result MatchResult) i64 {
-	if result.kind == .hit {
-		route_max := a.router.routes[result.handler].max_body_size
-		if route_max > 0 {
-			return route_max
-		}
-	}
-	return a.limits.max_body_size
-}
-
 // acquire takes one concurrency slot, or reports that every slot is busy. It is
 // two atomic operations instead of a lock and a queue, so a request that finds
 // the server full gets its 503 immediately instead of waiting behind the others;
@@ -458,10 +433,9 @@ fn (a &App) release() {
 	stdatomic.sub_u64(&a.inflight, 1)
 }
 
-// dispatch_into is the match-and-render half of `serve_into`. The body limit is
-// checked here rather than before the match, because the limit belongs to the
-// route: an upload route raises it, and a request that matches nothing gets the
-// application limit.
+// dispatch_into is the match-and-render half of `serve_into`. The request limits
+// are already applied by the caller, so this function only resolves the method,
+// matches the path and runs the chain of the route that matched.
 fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 	method := method_from(raw.method.bytestr()) or {
 		return a.fail_response(mut c, fail(
@@ -473,9 +447,6 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) Response {
 	c.method = method
 	c.params.clear()
 	result := a.router.trie.match(method, raw.path)
-	if err := a.limits.body_error(i64(raw.body.len), a.matched_body_limit(result)) {
-		return a.fail_response(mut c, err)
-	}
 	match result.kind {
 		.hit {
 			entry := a.router.routes[result.handler]

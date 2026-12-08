@@ -19,22 +19,19 @@ module vix
 // owns.
 pub struct Group {
 mut:
-	router        &Router = unsafe { nil }
-	prefix        string
-	plugs         []Plug
-	pipes         []string
-	max_body_size i64
+	router &Router = unsafe { nil }
+	prefix string
+	plugs  []Plug
+	pipes  []string
 }
 
 // RouteChain is what a group adds to one registration: the mount prefix, the
-// plugs of every enclosing group from the outermost inward, the names of the
-// pipelines the group asked for and the body limit it raised. The zero value is a
-// top-level route with the application limit.
+// plugs of every enclosing group from the outermost inward and the names of the
+// pipelines the group asked for. The zero value is a top-level route.
 struct RouteChain {
-	prefix        string
-	plugs         []Plug
-	pipes         []string
-	max_body_size i64
+	prefix string
+	plugs  []Plug
+	pipes  []string
 }
 
 // group mounts routes under `prefix` and passes a group to `f`. Every route
@@ -67,20 +64,6 @@ pub fn (mut g Group) group(prefix string, f fn (mut g Group) !) !void {
 // a route was registered does not reach that route: add plugs before routes.
 pub fn (mut g Group) use(plug Plug) {
 	g.plugs << plug
-}
-
-// max_body_size raises the request body limit for every route registered in this
-// group and in the groups nested inside it, so an upload mount point declares the
-// budget once instead of on every route:
-//
-//	g.max_body_size(16 << 20)
-//	g.post('/avatars', upload)!
-//
-// A route that sets its own `max_body_size` wins over the group, and a non-positive
-// `limit` keeps the application limit. Like `use` and `pipe`, the call applies to
-// the routes registered after it, because the chain is composed at registration.
-pub fn (mut g Group) max_body_size(limit i64) {
-	g.max_body_size = limit
 }
 
 // pipe attaches the named pipeline to every route registered in this group and in
@@ -147,21 +130,19 @@ pub fn (mut g Group) options[T](target T, h Handler, opts RouteOpts) !void {
 // so a plug added to a nested group never reaches its parent or a sibling.
 fn (g &Group) child(prefix string) Group {
 	return Group{
-		router:        g.router
-		prefix:        join_prefix(g.prefix, prefix)
-		plugs:         g.plugs.clone()
-		pipes:         g.pipes.clone()
-		max_body_size: g.max_body_size
+		router: g.router
+		prefix: join_prefix(g.prefix, prefix)
+		plugs:  g.plugs.clone()
+		pipes:  g.pipes.clone()
 	}
 }
 
 // chain is the registration context of this group.
 fn (g &Group) chain() RouteChain {
 	return RouteChain{
-		prefix:        g.prefix
-		plugs:         g.plugs
-		pipes:         g.pipes
-		max_body_size: g.max_body_size
+		prefix: g.prefix
+		plugs:  g.plugs
+		pipes:  g.pipes
 	}
 }
 

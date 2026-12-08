@@ -36,40 +36,6 @@ fn limit_app(state &LimitState, limits Limits) !&App {
 	return app
 }
 
-// upload_app builds an app whose routes declare their own body limits: `/small`
-// keeps the application limit, `/upload` raises it, and the `/files` group raises
-// it once for the routes inside.
-fn upload_app(state &LimitState, app_limit i64) !&App {
-	app := new(state)
-	app.configure(
-		limits: Limits{
-			max_body_size: app_limit
-		}
-	)
-	app.routes(fn (mut r Router) ! {
-		r.post('/small', fn (mut c Ctx) !Response {
-			c.app[LimitState]().hit()
-			return text('small')
-		})!
-		r.post('/upload', fn (mut c Ctx) !Response {
-			c.app[LimitState]().hit()
-			return text('upload')
-		}, max_body_size: 32)!
-		r.group('/files', fn (mut g Group) ! {
-			g.max_body_size(64)
-			g.post('/upload', fn (mut c Ctx) !Response {
-				c.app[LimitState]().hit()
-				return text('group upload')
-			})!
-			g.post('/tiny', fn (mut c Ctx) !Response {
-				c.app[LimitState]().hit()
-				return text('tiny')
-			}, max_body_size: 16)!
-		})!
-	})!
-	return app
-}
-
 // limit_request builds the adapter-side request a test serves.
 fn limit_request(path string, headers string, body string) &RawRequest {
 	return &RawRequest{
@@ -77,15 +43,6 @@ fn limit_request(path string, headers string, body string) &RawRequest {
 		path:    path.bytes()
 		headers: headers.bytes()
 		body:    body.bytes()
-	}
-}
-
-// limit_post builds the adapter-side POST request the upload routes answer.
-fn limit_post(path string, body string) &RawRequest {
-	return &RawRequest{
-		method: 'POST'.bytes()
-		path:   path.bytes()
-		body:   body.bytes()
 	}
 }
 
@@ -148,6 +105,16 @@ fn test_a_body_at_the_limit_passes() {
 	assert state.hits == 1
 }
 
+fn test_an_oversized_body_is_a_413_before_a_miss() {
+	state := &LimitState{}
+	app := limit_app(state, Limits{
+		max_body_size: 8
+	})!
+	r := app.serve(limit_request('/missing', '', 'more than eight bytes'))
+	assert r.status == 413, 'expected 413 before a 404, got ${r.status}'
+	assert state.hits == 0
+}
+
 fn test_an_oversized_header_block_is_a_431() {
 	state := &LimitState{}
 	app := limit_app(state, Limits{
@@ -180,67 +147,6 @@ fn test_the_adapter_supplied_header_count_is_used() {
 	raw.header_count = 3
 	r := app.serve(raw)
 	assert r.status == 431, 'expected 431, got ${r.status}'
-	assert state.hits == 0
-}
-
-fn test_a_route_limit_raises_the_application_limit() {
-	state := &LimitState{}
-	app := upload_app(state, 8)!
-	body := '01234567890123456789' // 20 bytes, above the 8-byte application limit
-	upload := app.serve(limit_post('/upload', body))
-	assert upload.status == 200, 'expected 200 from the raised route, got ${upload.status}'
-	small := app.serve(limit_post('/small', body))
-	assert small.status == 413, 'expected 413 from the default route, got ${small.status}'
-	assert state.hits == 1, 'only the accepted request must reach the chain'
-}
-
-fn test_a_group_limit_applies_and_a_route_limit_wins() {
-	state := &LimitState{}
-	app := upload_app(state, 8)!
-	body := '01234567890123456789012345678901234567890123456789' // 50 bytes
-	group := app.serve(limit_post('/files/upload', body))
-	assert group.status == 200, 'expected the group limit to admit 50 bytes, got ${group.status}'
-	tiny := app.serve(limit_post('/files/tiny', body))
-	assert tiny.status == 413, 'expected the route limit to win over the group, got ${tiny.status}'
-	assert state.hits == 1
-}
-
-fn test_check_body_size_answers_for_the_matched_route() {
-	state := &LimitState{}
-	app := upload_app(state, 8)!
-	if err := app.check_body_size('POST'.bytes(), '/upload'.bytes(), 20) {
-		assert false, 'expected the raised route to admit 20 bytes, got ${err.status}'
-	}
-	if err := app.check_body_size('POST'.bytes(), '/upload'.bytes(), 40) {
-		assert err.status == 413, 'expected 413 above the route limit, got ${err.status}'
-	} else {
-		assert false, 'expected 413 above the route limit'
-	}
-	if err := app.check_body_size('POST'.bytes(), '/small'.bytes(), 20) {
-		assert err.status == 413, 'expected 413 above the application limit, got ${err.status}'
-	} else {
-		assert false, 'expected 413 above the application limit'
-	}
-	// A path that matches nothing falls back to the application limit.
-	if err := app.check_body_size('POST'.bytes(), '/missing'.bytes(), 20) {
-		assert err.status == 413, 'expected the application limit on a miss, got ${err.status}'
-	} else {
-		assert false, 'expected the application limit on a miss'
-	}
-	// An unsupported method has no route either.
-	if err := app.check_body_size('TRACE'.bytes(), '/upload'.bytes(), 20) {
-		assert err.status == 413, 'expected the application limit for an unknown method, got ${err.status}'
-	} else {
-		assert false, 'expected the application limit for an unknown method'
-	}
-	assert state.hits == 0, 'the check must not run a handler'
-}
-
-fn test_a_missed_route_still_gets_the_application_body_limit() {
-	state := &LimitState{}
-	app := upload_app(state, 8)!
-	r := app.serve(limit_request('/missing', '', 'more than eight bytes'))
-	assert r.status == 413, 'expected 413 before a 404, got ${r.status}'
 	assert state.hits == 0
 }
 

@@ -22,33 +22,25 @@ pub struct Path {
 //
 //	r.get('/health', h)
 //	r.get('/users', h, name: 'users', plugs: [auth])
-//	r.post('/avatars', upload, max_body_size: 16 << 20)
 @[params]
 pub struct RouteOpts {
 pub:
 	name  string
 	plugs []Plug
-	// max_body_size is the largest request body this route accepts, in bytes. Zero or
-	// a negative value keeps the application limit, and a positive value is capped
-	// by nothing else: an upload route raises it, and an adapter rejects a larger
-	// body before reading it.
-	max_body_size i64
 }
 
-// RouteEntry is one registered route: the pattern, the composed handler, the name
-// it can be looked up by (empty for an anonymous route) and the body limit it
-// declared (zero for the application limit). The handler already includes the
-// route plugs, which are composed at registration. The
-// pattern is kept parsed as well, so the dispatcher extracts the path values of
-// a hit without the matcher carrying a parameter slice through its recursion;
+// RouteEntry is one registered route: the pattern, the composed handler and the
+// name it can be looked up by (empty for an anonymous route). The handler already
+// includes the route plugs, which are composed at registration. The pattern is
+// kept parsed as well, so the dispatcher extracts the path values of a hit
+// without the matcher carrying a parameter slice through its recursion;
 // `has_params` lets a static route skip that step entirely.
 struct RouteEntry {
-	path          string
-	name          string
-	handler       Handler = unsafe { nil }
-	segments      []Segment
-	has_params    bool
-	max_body_size i64
+	path       string
+	name       string
+	handler    Handler = unsafe { nil }
+	segments   []Segment
+	has_params bool
 }
 
 // Router holds the route trie, the registered routes and the name index. It must
@@ -158,29 +150,15 @@ fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts
 	composed := r.compose_route(chain, opts.plugs, h)!
 	r.trie.insert(method, path, r.routes.len)!
 	r.routes << RouteEntry{
-		path:          path
-		name:          name
-		handler:       composed
-		segments:      segments
-		has_params:    has_params(segments)
-		max_body_size: route_body_limit(opts.max_body_size, chain.max_body_size)
+		path:       path
+		name:       name
+		handler:    composed
+		segments:   segments
+		has_params: has_params(segments)
 	}
 	if name != '' {
 		r.names[name] = r.routes.len - 1
 	}
-}
-
-// route_body_limit resolves the body limit a route stores: its own when it set one,
-// the group's otherwise, and zero when neither did — so a stored value is either
-// zero or positive.
-fn route_body_limit(route i64, group i64) i64 {
-	if route > 0 {
-		return route
-	}
-	if group > 0 {
-		return group
-	}
-	return 0
 }
 
 // has_untyped_path reports whether an enum member carries a `@[Path]` attribute

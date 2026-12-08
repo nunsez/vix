@@ -8,7 +8,8 @@ Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFIC
 
 **54 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
 update it in the same commit that completes the work — a box ticked without a green gate is a
-lie. `[x]` is done, `[~]` is deferred with no date, `[ ]` is open.
+lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or superseded (kept for
+history), `[ ]` is open.
 
 | milestone | phases | tasks | what it unlocks |
 | --- | --- | --- | --- |
@@ -811,7 +812,7 @@ that has to assemble a fake transport checks the transport, not the limit.
 
   | limit | status | note |
   | --- | --- | --- |
-  | body size | 413 | checked before reading, not after; the limit belongs to the route (4.10) |
+  | body size | 413 | checked before reading, not after; one limit per application (D82) |
   | header count/size | 431 | |
   | request deadline | 504 | deadline propagated via `Ctx` |
   | concurrent requests | 503 | a semaphore, not a queue |
@@ -845,23 +846,17 @@ that has to assemble a fake transport checks the transport, not the limit.
   take `mut c Ctx` rather than the `&Ctx` sketched above, so a hook can read request headers
   (D80).
 
-- [x] **4.10 Per-route body limit**
-  `RouteOpts.max_body_size` and `Group.max_body_size(limit)` set the largest body a route accepts;
-  zero keeps the application limit and a route value wins over its group. The dispatcher checks
-  the body after the match, so a miss gets the application limit, and
-  `App.check_body_size(method []u8, path []u8, length i64)` lets an adapter reject an oversized
-  body **before** it reads it. Only the body limit is per route: headers, deadline and
-  concurrency are application-wide.
-
-  **Done when:** a route with a raised limit accepts a body above the application limit, a
-  sibling without one still gets a 413, a group limit applies and a route value wins over it,
-  `App.check_body_size` answers for the matched route without running a handler, and a path
-  that matches nothing gets the application limit.
+- [-] **4.10 Per-route body limit** — removed, superseded by D82.
+  The task added `RouteOpts.max_body_size`, `Group.max_body_size(limit)`,
+  `RouteEntry.max_body_size` and `App.check_body_size`. The dispatcher checked the body after
+  the match, so the limit protected no memory, and a raised route forced the transport to
+  buffer up to the largest route limit for every route. v0.1 keeps one application-wide limit
+  (`Limits.max_body_size`), enforced by the dispatcher before the match and by the adapter
+  before it reads the body.
 
 **Public API:** `App`, `new`, `Options`, `Server`, `configure`, `serve`, `serve_into`, `stop`,
 `error_handler`, `on_status`, `vix.test.new`, `Client`, `TestResponse`, `Limits`,
-`Limits.check_body_size`, `Limits.check_headers`, `App.check_body_size`,
-`RouteOpts.max_body_size`, `Group.max_body_size`, `Ctx.remaining`, `Ctx.timed_out`.
+`Limits.check_body_size`, `Limits.check_headers`, `Ctx.remaining`, `Ctx.timed_out`.
 
 **Gate**
 
@@ -1119,6 +1114,7 @@ and covered by a test. Remove what
 | session, CSRF, auth helpers | deferred |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | per-worker state as a public feature | D30 |
+| per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
 | green threads (M:N): arena and `worker_state` become per-task, `worker_state` a leased slot | D65, R9 |
 
 ## Risk checkpoints
@@ -1215,8 +1211,9 @@ gap; a phase with no decision is scope creep.
 | D72 adapters are values, no registry | 4.3 |
 | D73 `configure` merges the unset options | 4.3 |
 | D76 request limits are enforced by the dispatcher | 4.7 |
-| D77 a route declares its own body limit | 4.10 |
+| D77 a route declares its own body limit (superseded by D82) | 4.10 |
 | D78 graceful shutdown, `stop`, signal watcher | 4.8 |
 | D79 panic recovery, `error_handler`, `on_status` | 4.9 |
 | D80 the hooks take a mutable context | 4.9 |
 | D81 the fasthttp adapter maps without copying | 5.1 |
+| D82 one body limit per application | 4.7, 5.1 |
