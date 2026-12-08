@@ -1,0 +1,268 @@
+module fast
+
+import fasthttp
+import net
+import strconv
+import strings
+import time
+import vix
+
+// State is the application struct of this file. The adapter tests exercise the
+// real dispatch, so the app needs a state pointer even when it holds nothing.
+@[heap]
+struct State {}
+
+fn build(limits vix.Limits) !&vix.App {
+	app := vix.new(&State{})
+	app.configure(limits: limits)
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/probe', fn (mut c vix.Ctx) !vix.Response {
+			// Nothing in this chain reads a header, so the raw block must not have
+			// been split into HeaderKV. A non-zero slice means a copy happened.
+			if c.headers.len != 0 {
+				return vix.text('copied')
+			}
+			return vix.text('no-copies')
+		})!
+		r.get('/echo', fn (mut c vix.Ctx) !vix.Response {
+			return vix.text(c.header_custom('X-Probe-19'))
+		})!
+	})!
+	return app
+}
+
+// test_a_request_with_headers_copies_none is the socket half of 5.1: twenty
+// request headers reach the handler, and a handler that reads none of them sees
+// an unmaterialized header slice.
+fn test_a_request_with_headers_copies_none() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut probe := net.dial_tcp(addr)!
+	probe.write_string(request_with_headers('/probe', 20))!
+	probe_response := read_response(mut probe)!
+	probe.close()!
+	assert probe_response.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${probe_response}'
+	assert probe_response.ends_with('\r\n\r\nno-copies'), 'expected an unmaterialized header slice, got ${probe_response}'
+
+	mut echo := net.dial_tcp(addr)!
+	echo.write_string(request_with_headers('/echo', 20))!
+	echo_response := read_response(mut echo)!
+	echo.close()!
+	assert echo_response.ends_with('\r\n\r\nvalue-19'), 'expected the last header value, got ${echo_response}'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_an_oversized_body_is_a_413_from_the_transport proves the body limit is the
+// transport's pre-read bound: fasthttp rejects the request before the handler runs,
+// so a body over `Limits.max_body_size` never reaches the chain.
+fn test_an_oversized_body_is_a_413_from_the_transport() {
+	app, addr, done := start(vix.Limits{
+		max_body_size: 8
+	})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.write_string('POST /probe HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\nmore than eight bytes')!
+	response := read_response(mut conn)!
+	conn.close()!
+	assert response.starts_with('HTTP/1.1 413'), 'expected a transport 413, got ${response}'
+	assert !response.contains('no-copies'), 'the handler must not run for an oversized body'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+fn run_server(app &vix.App, done chan string) {
+	mut message := ''
+	app.run(new()) or { message = err.msg() }
+	done <- message
+}
+
+fn request_with_headers(path string, count int) string {
+	mut sb := strings.new_builder(64 + count * 24)
+	sb.write_string('GET ${path} HTTP/1.1\r\nHost: localhost\r\n')
+	for i in 0 .. count {
+		sb.write_string('X-Probe-${i}: value-${i}\r\n')
+	}
+	sb.write_string('\r\n')
+	return sb.str()
+}
+
+// read_response reads one HTTP/1.1 response: the head up to CRLFCRLF and then the
+// number of body bytes its Content-Length declares. The server keeps the
+// connection alive, so reading to EOF would block.
+fn read_response(mut conn net.TcpConn) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 4096}
+	mut total := -1
+	for {
+		n := conn.read(mut buf)!
+		if n <= 0 {
+			return error('connection closed before the response was complete')
+		}
+		acc << buf[..n]
+		text := acc.bytestr()
+		if total < 0 {
+			head_end := text.index('\r\n\r\n') or { -1 }
+			if head_end >= 0 {
+				total = head_end + 4 + content_length(text[..head_end])
+			}
+		}
+		if total >= 0 && acc.len >= total {
+			return text
+		}
+	}
+}
+
+fn content_length(head string) int {
+	for line in head.split('\r\n') {
+		lower := line.to_lower()
+		if lower.starts_with('content-length:') {
+			value := lower.all_after(':').trim_space()
+			return strconv.parse_int(value, 10, 32) or { 0 }
+		}
+	}
+	return 0
+}
+
+fn free_addr() !string {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	listener.close()!
+	return addr.str()
+}
+
+// start binds a server to a free port and waits until it answers. A port taken
+// between `free_addr` and the bind makes `run` return an error; that attempt is
+// retried with a fresh app, because fasthttp cannot report the port it bound when
+// asked for 0. A timeout without a returned error is a real failure, not a race.
+fn start(limits vix.Limits) !(&vix.App, string, chan string) {
+	for _ in 0 .. 5 {
+		app := build(limits)!
+		addr := free_addr()!
+		app.listen(addr)
+		mut done := chan string{}
+		spawn run_server(app, done)
+		if wait_listening(addr, done)! {
+			return app, addr, done
+		}
+	}
+	return error('could not bind a free port after 5 attempts')
+}
+
+// wait_listening reports whether the server answers. A message on `done` means
+// `run` returned, so the attempt lost the port and the caller may retry.
+fn wait_listening(addr string, done chan string) !bool {
+	for _ in 0 .. 200 {
+		mut message := ''
+		if done.try_pop(mut message) == .success {
+			return false
+		}
+		mut conn := net.dial_tcp(addr) or {
+			time.sleep(10 * time.millisecond)
+			continue
+		}
+		conn.close()!
+		return true
+	}
+	return error('the server did not start on ${addr}')
+}
+
+fn test_map_request_splits_the_target() {
+	req := fasthttp.decode_http_request('GET /users/42?page=2&x=%2F HTTP/1.1\r\nHost: example\r\n\r\n'.bytes())!
+	mut raw := vix.RawRequest{}
+	map_request(mut raw, req)
+	assert raw.method == 'GET'.bytes(), 'expected GET, got ${raw.method.bytestr()}'
+	assert raw.path == '/users/42'.bytes(), 'expected /users/42, got ${raw.path.bytestr()}'
+	assert raw.query == 'page=2&x=%2F'.bytes(), 'expected the bare query, got ${raw.query.bytestr()}'
+	assert raw.headers == 'Host: example'.bytes(), 'expected the raw header block, got ${raw.headers.bytestr()}'
+}
+
+fn test_map_request_without_a_query() {
+	req := fasthttp.decode_http_request('GET /health HTTP/1.1\r\n\r\n'.bytes())!
+	mut raw := vix.RawRequest{}
+	map_request(mut raw, req)
+	assert raw.path == '/health'.bytes(), 'expected /health, got ${raw.path.bytestr()}'
+	assert raw.query.len == 0, 'expected no query, got ${raw.query.bytestr()}'
+}
+
+fn test_map_request_borrows_the_body() {
+	req := fasthttp.decode_http_request('POST /upload HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello'.bytes())!
+	mut raw := vix.RawRequest{}
+	map_request(mut raw, req)
+	assert raw.body == 'hello'.bytes(), 'expected the body, got ${raw.body.bytestr()}'
+}
+
+fn test_write_response_drops_a_header_with_a_line_break() {
+	mut out := []u8{}
+	write_response(mut out, vix.text('ok').header_custom('X-Bad', 'a\r\nInjected: 1'), 'GET'.bytes())
+	text := out.bytestr()
+	assert !text.contains('Injected'), 'expected the line break to be rejected, got ${text}'
+	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a status line, got ${text}'
+	assert text.ends_with('\r\n\r\nok'), 'expected the body, got ${text}'
+}
+
+fn test_write_response_writes_content_length_once() {
+	mut out := []u8{}
+	write_response(mut out, vix.text('hi').header_custom('Content-Length', '99'), 'GET'.bytes())
+	text := out.bytestr()
+	assert text.count('Content-Length') == 1, 'expected one Content-Length, got ${text}'
+	assert text.ends_with('Content-Length: 2\r\n\r\nhi'), 'expected the real length, got ${text}'
+}
+
+fn test_write_response_keeps_the_length_but_not_the_body_for_head() {
+	mut out := []u8{}
+	write_response(mut out, vix.text('hello'), 'HEAD'.bytes())
+	text := out.bytestr()
+	assert text.contains('Content-Length: 5\r\n'), 'expected the GET length, got ${text}'
+	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
+}
+
+fn test_write_response_omits_the_length_for_no_content() {
+	mut out := []u8{}
+	write_response(mut out, vix.no_content(), 'GET'.bytes())
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 204 No Content\r\n'), 'expected 204, got ${text}'
+	assert !text.contains('Content-Length'), 'expected no Content-Length, got ${text}'
+	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
+}
+
+fn test_write_response_answers_501_for_a_file() {
+	mut out := []u8{}
+	write_response(mut out, vix.file('/tmp/x'), 'GET'.bytes())
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 501 Not Implemented\r\n'), 'expected 501, got ${text}'
+	assert text.contains('not implemented'), 'expected an explanation, got ${text}'
+}
+
+fn test_parse_addr() {
+	cases := [
+		AddrCase{':8080', '', 8080, ''},
+		AddrCase{'127.0.0.1:3000', '127.0.0.1', 3000, ''},
+		AddrCase{'[::1]:9000', '::1', 9000, ''},
+		AddrCase{'', '', 0, 'no listen address'},
+		AddrCase{'localhost', '', 0, 'cannot parse listen address'},
+		AddrCase{':0', '', 0, 'out of range'},
+		AddrCase{':http', '', 0, 'cannot parse the port'},
+	]
+	for c in cases {
+		host, port := parse_addr(c.input) or {
+			assert c.want_error != '', '${c.input}: expected a host and a port, got ${err.msg()}'
+			assert err.msg().contains(c.want_error), '${c.input}: expected "${c.want_error}", got "${err.msg()}"'
+			continue
+		}
+		assert c.want_error == '', '${c.input}: expected the error "${c.want_error}"'
+		assert host == c.host, '${c.input}: expected the host "${c.host}", got "${host}"'
+		assert port == c.port, '${c.input}: expected the port ${c.port}, got ${port}'
+	}
+}
+
+struct AddrCase {
+	input      string
+	host       string
+	port       int
+	want_error string
+}

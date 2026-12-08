@@ -1,0 +1,191 @@
+module fast
+
+import fasthttp
+import net
+import strconv
+import sync
+import time
+import vix
+
+const err_prefix = 'vix/fast: '
+
+// Fast serves a `vix.App` over `fasthttp`. It is a `vix.Server`: pass it to
+// `App.run`, which resolves the deployment settings and hands them here.
+//
+//	app.listen(':8080').run(fast.new())!
+//
+// The adapter owns the transport, so it is constructed separately from the
+// application settings; `App.listen` and `App.configure` decide the address and
+// the limits.
+@[heap]
+pub struct Fast {
+mut:
+	lock    sync.Mutex
+	handle  fasthttp.ServerHandle
+	timeout time.Duration
+	started bool
+}
+
+// new returns a fasthttp adapter. The transport is configured by the address and
+// the limits the application resolved before `run`, so the constructor takes no
+// arguments.
+pub fn new() &Fast {
+	return &Fast{}
+}
+
+// Worker is the per-worker scratch of the adapter. `fasthttp` calls `make_state`
+// once per worker thread and passes the result to every request that worker
+// serves, so one `RawRequest` is reused instead of allocated per request.
+@[heap]
+struct Worker {
+mut:
+	raw vix.RawRequest
+}
+
+// make_worker is the `make_state` hook of `fasthttp`: it runs once per worker
+// thread and allocates the scratch that worker reuses.
+fn make_worker() voidptr {
+	return voidptr(&Worker{})
+}
+
+// run builds the fasthttp server from the resolved options and blocks until it
+// stops. The application reaches the request handler through `user_data`, because
+// a fasthttp handler is a plain function and cannot capture a pointer.
+fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
+	host, port := parse_addr(opts.addr)!
+	config := fasthttp.ServerConfig{
+		host:                    host
+		port:                    port
+		family:                  family_of(host)
+		max_request_buffer_size: opts.limits.max_header_size
+		max_request_body_size:   int(opts.limits.max_body_size)
+		append_handler:          handle_request
+		make_state:              make_worker
+		user_data:               voidptr(app)
+	}
+	mut server := fasthttp.new_server(config)!
+	handle := server.handle()
+	f.lock.lock()
+	f.handle = handle
+	f.timeout = opts.shutdown_timeout
+	f.started = true
+	f.lock.unlock()
+	server.run()!
+}
+
+// shutdown stops accepting connections and waits for the in-flight requests,
+// bounded by the shutdown timeout the application resolved. A shutdown before
+// `run` reached the transport has nothing to stop and returns.
+fn (mut f Fast) shutdown() ! {
+	f.lock.lock()
+	started := f.started
+	handle := f.handle
+	timeout := f.timeout
+	f.lock.unlock()
+	if !started {
+		return
+	}
+	return handle.shutdown(timeout: timeout)
+}
+
+// handle_request is the fasthttp append handler: it maps the request into a
+// reused `RawRequest`, serves it through the application and writes the response
+// into the connection's output buffer. A fresh `Ctx` is used per request;
+// `reuse_ctx` arrives with the pooling profile.
+fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut _ctl fasthttp.ResponseControl) fasthttp.Step {
+	app := unsafe { &vix.App(req.user_data) }
+	w := unsafe { &Worker(worker) }
+	map_request(mut w.raw, req)
+	mut ctx := vix.Ctx{}
+	response := app.serve_into(mut ctx, &w.raw)
+	write_response(mut out, response, w.raw.method)
+	return .done
+}
+
+// map_request points the raw request at the bytes fasthttp already parsed. Every
+// field is a subslice of `req.buffer`: no header, body or path byte is copied,
+// and the slices stay valid for the duration of the handler call.
+fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest) {
+	buf := req.buffer
+	raw.method = borrowed(buf, req.method)
+	target := borrowed(buf, req.path)
+	at := index_byte(target, `?`)
+	if at < 0 {
+		raw.path = target
+		raw.query = []u8{}
+	} else {
+		raw.path = target[..at]
+		raw.query = target[at + 1..]
+	}
+	raw.headers = borrowed(buf, req.header_fields)
+	raw.body = borrowed(buf, req.body)
+	// fasthttp exposes the header block but not its line count, so the adapter
+	// leaves `header_count` at zero and the dispatcher counts the block itself.
+	// Duplicating the scan here would not make it cheaper, only harder to keep in
+	// one place.
+	raw.header_count = 0
+}
+
+// index_byte returns the offset of `b` in `raw`, or -1 when it is absent. The
+// loop is by index: an element-wise `for b in raw` over `[]u8` is an order of
+// magnitude slower on V 0.5.3.
+fn index_byte(raw []u8, b u8) int {
+	for i in 0 .. raw.len {
+		if raw[i] == b {
+			return i
+		}
+	}
+	return -1
+}
+
+// borrowed returns the bytes a fasthttp slice names, without copying them.
+@[inline]
+fn borrowed(buf []u8, s fasthttp.Slice) []u8 {
+	if s.len <= 0 {
+		return []u8{}
+	}
+	return buf[s.start..s.start + s.len]
+}
+
+// parse_addr splits a listen address into a host and a port. An empty host is the
+// wildcard bind, `[::1]:8080` is an IPv6 literal, and a port that does not parse
+// or is out of range is an error rather than a silent default. It does not use
+// `net.split_address`, which parses the port with `string.int()` and so accepts
+// `8080x` as 8080 (E11).
+fn parse_addr(addr string) !(string, int) {
+	if addr == '' {
+		return error('${err_prefix}no listen address; call App.listen or set VIX_ADDR')
+	}
+	mut host := ''
+	mut port_text := ''
+	if addr.starts_with('[') {
+		end := addr.index(']') or {
+			return error('${err_prefix}cannot parse listen address "${addr}"')
+		}
+		host = addr[1..end]
+		rest := addr[end + 1..]
+		if !rest.starts_with(':') {
+			return error('${err_prefix}cannot parse listen address "${addr}"')
+		}
+		port_text = rest[1..]
+	} else {
+		at := addr.last_index(':') or {
+			return error('${err_prefix}cannot parse listen address "${addr}"')
+		}
+		host = addr[..at]
+		port_text = addr[at + 1..]
+	}
+	port := strconv.parse_int(port_text, 10, 32) or {
+		return error('${err_prefix}cannot parse the port of "${addr}"')
+	}
+	if port <= 0 || port > 65535 {
+		return error('${err_prefix}the port of "${addr}" is out of range')
+	}
+	return host, port
+}
+
+// family_of picks the address family of a host: a literal with a colon is IPv6,
+// everything else — including the empty wildcard host — is IPv4.
+fn family_of(host string) net.AddrFamily {
+	return if host.contains(':') { .ip6 } else { .ip }
+}

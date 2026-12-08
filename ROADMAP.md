@@ -883,16 +883,28 @@ performance claims.
 
 **Files:** `adapter/fast/{fast.v,write.v,stream.v}`, tests, `benchmarks/{e2e.v,soak.v}`.
 
-- [ ] **5.1 Map the request into `Ctx`**
-  From `fasthttp.RequestCtx`: method, raw path, raw query, body, headers — as borrowed slices,
+- [x] **5.1 Map the request into `Ctx`**
+  From `fasthttp.HttpRequest`: method, raw path, raw query, body, headers — as borrowed slices,
   no copies, no `http.parse_request` (E42: ~2 µs per request).
 
   - `raw_path` is the raw percent-encoded target (E20).
   - Headers are materialized on the first `header()` call into `[]HeaderKV` (E43).
   - The `Ctx` is filled, not allocated, when `reuse_ctx` is on (D18).
 
+  Delivered as `adapter/fast/{fast.v,write.v}` plus a socket test and
+  `map_bench_test.v` (E110). `fast.new()` takes no arguments: the transport is
+  configured from the resolved `Options`, not by a second set of settings. The
+  address is split at `run`, `Limits` feed fasthttp's head and body bounds, the
+  application reaches the plain append handler through `user_data`, and
+  `make_state` gives each worker one reused `RawRequest`. A fresh `Ctx` is served
+  per request; `reuse_ctx` and the arena are 5.5. `header_count` stays zero and
+  the dispatcher counts the block, because fasthttp does not expose the count
+  (E110). The writer is a placeholder for 5.2: it writes a `Text` body and
+  answers `File`/`Stream` with a 501.
+
   **Done when:** a socket test asserts that a request with 20 headers performs zero header
-  copies when the handler reads none.
+  copies when the handler reads none. — met: the handler sees `c.headers.len == 0`, and
+  a sibling route proves the same headers arrive (`X-Probe-19` round-trips).
 
 - [ ] **5.2 Own serializer**
   Write status line, headers, `Content-Length` and body into the adapter's output buffer.
@@ -952,7 +964,7 @@ performance claims.
   `benchmarks/e2e.v`: hello world, JSON, 5 plugs, 1 param. Record the numbers in
   `SPECIFICATION.md` as new `E*` entries.
 
-**Public API:** `adapter.fast.new(opts)`.
+**Public API:** `adapter.fast.new`, `adapter.fast.Fast`.
 
 **Gate**
 
@@ -1207,3 +1219,4 @@ gap; a phase with no decision is scope creep.
 | D78 graceful shutdown, `stop`, signal watcher | 4.8 |
 | D79 panic recovery, `error_handler`, `on_status` | 4.9 |
 | D80 the hooks take a mutable context | 4.9 |
+| D81 the fasthttp adapter maps without copying | 5.1 |
