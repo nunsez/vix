@@ -46,6 +46,34 @@ fn main() {
 }
 ```
 
+## Panic recovery
+
+A panic in a handler does not reach the transport: the dispatcher catches it, logs it and
+renders a 500 through `App.error_handler`, so a nil dereference cannot take the process down.
+The log line names the method and the matched route pattern. There is no stack trace to log,
+because `recover()` returns only the message.
+
+A group that needs its own answer installs a frame of its own. It runs inside the chain, so it
+catches first and **replaces** `App.error_handler` for the routes below it:
+
+```v oksyntax
+fn group_recover(next vix.Handler) vix.Handler {
+	return fn [next] (mut c vix.Ctx) ! {
+		defer {
+			if msg := recover() {
+				eprintln('panic on ${c.req.method().str()} ${c.req.route()}: ${msg}')
+				c.render_error(vix.fail(status: 500, code: 'internal', message: msg))
+			}
+		}
+		next(mut c)!
+	}
+}
+```
+
+Install it with `g.use(group_recover)` on the group, or `r.use` for the whole application.
+`render_error` clears the response, negotiates the body on `Accept` and hides the message
+outside `VIX_ENV=dev`, so the group answers like the framework does.
+
 ## Status
 
 Pre-release. The core (routing, middleware, pipelines, `Ctx`, responses, limits, shutdown and

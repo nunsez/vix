@@ -1107,15 +1107,21 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   enters a chain (404, 405, a limit rejection, a shutdown 503) is not logged. A request whose
   handler panicked is logged by the logger's own `recover` frame as a 500 with the panic message,
   and the panic is re-thrown so the framework still renders and reports it (E138); a stack trace
-  stays with 6.3. `App.on_status` is the hook that sees every response, and the only one that
-  sees a status a custom `error_handler` rewrites. What a line costs is measured in
+  is not available at all, because `recover()` returns only the message (E107). `App.on_status`
+  is the hook that sees every response, and the only one that sees a status a custom
+  `error_handler` rewrites. What a line costs is measured in
   `middleware/logger/logger_bench_test.v` (E137).
 
   **Public API:** `new`, `LogOpts`, `LogEntry`, `LogSink`, `log_text`, `log_json`.
 
-- [ ] **6.3 `recover/`**
-  Turns a panic into a 500 and logs the stack (G4). Distinct from the app-level handler: this
-  one is opt-in per group.
+- [-] **6.3 `recover/`** — removed, superseded by D113.
+  The dispatcher already turns a panic into a 500 under one unconditional frame, and that frame
+  sits outside the chain, so it is the only one that reaches a 404, a 405, a limit rejection,
+  the match and the scratch factory. Moving the policy into `middleware/` loses those paths,
+  and `fasthttp` recovers nothing, so a forgotten middleware would take the process down. The
+  other half of the task, a logged stack trace, is not available at all: `recover()` returns
+  only the message (E107). A group that wants its own answer installs ten lines of user code,
+  shown in `README.md`.
 
 - [ ] **6.4 `cors/`, `request_id/`, `timeout/`**
   Each a factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
@@ -1425,6 +1431,7 @@ gap; a phase with no decision is scope creep.
 | D87 the request arena owns the request, reuse_ctx does not apply | 5.5 |
 | D90 a File response answers one byte range | 5.7 |
 | D91 header spellings come from HeaderName, request_header is public | 5.7 |
+| D113 panic recovery stays in the dispatcher, no `recover` middleware | 4.9, 6.3 (removed) |
 
 ## Deferred design note — OpenAPI (v0.2)
 
