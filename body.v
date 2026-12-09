@@ -284,8 +284,8 @@ fn (mut l LimitReader) read(mut buf []u8) !int {
 	mut stream := l.stream
 	n := stream.read(mut buf) or { return err }
 	l.read += n
-	if err := l.limits.body_error(l.read) {
-		return err
+	if l.read > l.limits.max_body_size {
+		return error_body_too_large(l.read, l.limits.max_body_size)
 	}
 	return n
 }

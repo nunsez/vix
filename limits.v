@@ -92,11 +92,18 @@ fn (l Limits) body_error(length i64) ?HttpError {
 	if length <= l.max_body_size {
 		return none
 	}
-	return fail(
+	return error_body_too_large(length, l.max_body_size)
+}
+
+// error_body_too_large is the error itself, built only when a body is over the
+// limit: a reader that checks the limit on every read compares two integers and
+// nothing else.
+fn error_body_too_large(length i64, limit i64) HttpError {
+	return HttpError{
 		status:  413
 		code:    'payload_too_large'
-		message: 'request body is ${length} bytes, the limit is ${l.max_body_size}'
-	)
+		message: 'request body is ${length} bytes, the limit is ${limit}'
+	}
 }
 
 // check_headers returns the error a header block of `count` lines and `size`
