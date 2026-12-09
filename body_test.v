@@ -141,6 +141,56 @@ fn test_body_str_reads_a_stream_of_unknown_length() {
 	assert c.req.body_str()! == 'hello world'
 }
 
+fn test_a_streamed_body_is_a_c_string() {
+	// A V string is a C string: the byte after the body must be zero, or a C
+	// consumer of `body_str` reads past the end of it.
+	mut declared := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: 'hello world'.bytes()
+			size: 4
+		}
+		length: 11
+	})
+	body := declared.req.body_str()!
+	assert body == 'hello world'
+	assert unsafe { body.str[body.len] } == 0
+
+	// The same when the body fills its buffer exactly: the terminator needs a byte
+	// the buffer did not have, so the buffer grows for it.
+	mut chunked := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: 'x'.repeat(body_chunk).bytes()
+			size: 4096
+		}
+		length: -1
+	})
+	full := chunked.req.body_str()!
+	assert full.len == body_chunk
+	assert unsafe { full.str[full.len] } == 0
+}
+
+fn test_a_streamed_body_that_declares_no_length_is_empty() {
+	mut c := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: []u8{}
+			size: 4
+		}
+		length: 0
+	})
+	assert c.req.body_str()! == ''
+
+	// A declared zero is not a promise: a reader that sends bytes anyway is read to
+	// its end, the same way a body longer than its `Content-Length` is.
+	mut lying := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: 'still here'.bytes()
+			size: 4
+		}
+		length: 0
+	})
+	assert lying.req.body_str()! == 'still here'
+}
+
 fn test_the_body_is_read_once() {
 	mut c := body_fixture(Buffered{
 		data: 'hello'.bytes()

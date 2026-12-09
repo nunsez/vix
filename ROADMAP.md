@@ -1625,6 +1625,7 @@ gap; a phase with no decision is scope creep.
 | D123 timeout middleware narrows the request deadline, `Request.shorten_deadline` | 6.4d |
 | D124 the request body is a `BodySource`, read once | 6b.1 |
 | D125 a stream producer writes into `io.Writer` | 6b.2 |
+| D126 a streamed body is read into the string's own buffer | 6b.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

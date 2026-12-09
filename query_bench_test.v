@@ -1,5 +1,6 @@
 module vix
 
+import io
 import net.urllib
 import os
 import time
@@ -79,6 +80,106 @@ fn bench_body_read(name string, streamed bool) int {
 	return sink
 }
 
+// bench_adapter is a fake streaming transport: it hands the body over in
+// `size`-byte pieces, which is what a socket adapter does and what the 1 KiB rows
+// above cannot show, because a whole body in one piece measures the allocation
+// overhead and not the copy.
+struct BenchAdapter {
+mut:
+	data []u8
+	pos  int
+	size int
+}
+
+fn (mut r BenchAdapter) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	end := if r.pos + r.size < r.data.len { r.pos + r.size } else { r.data.len }
+	n := copy(mut buf, r.data[r.pos..end])
+	r.pos += n
+	return n
+}
+
+// bench_body_64k measures a 64 KiB body as a streaming adapter delivers it.
+// `length` is the announced `Content-Length`: positive for a body that declares
+// its size, zero for a buffered body, negative for a chunked one that declares
+// nothing. `piece` is how much the transport hands over per read.
+//
+// Three ways to consume the body are compared: the whole body as a string, the
+// whole body as bytes through `io.read_all`, and a handler that never buffers it.
+fn bench_body_64k(name string, length i64, piece int, read fn (mut Request) int) int {
+	payload := []u8{len: 64 * 1024, init: u8(65)}
+	mut adapter := BenchAdapter{
+		data: payload
+		size: piece
+	}
+	mut raw := &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/b'.bytes()
+	}
+	streamed := length != 0
+	if streamed {
+		raw.source = Streaming{
+			reader: &adapter
+			length: length
+		}
+	} else {
+		raw.source = Buffered{
+			data: payload
+		}
+	}
+	n := 20_000
+	mut sink := 0
+	// The rows allocate tens of kilobytes each; collecting first keeps one row from
+	// paying for the garbage of the previous one.
+	gc_collect()
+	sw := time.new_stopwatch()
+	for _ in 0 .. n {
+		raw.body_taken = false
+		if streamed {
+			adapter.pos = 0
+		}
+		mut c := Ctx{
+			req: Request{
+				raw: raw
+			}
+		}
+		sink += read(mut c.req)
+	}
+	report(name, sw.elapsed().nanoseconds(), n)
+	return sink
+}
+
+// read_body_str_len reads the body as a string and returns its length.
+fn read_body_str_len(mut r Request) int {
+	return r.body_str() or { '' }.len
+}
+
+// read_body_all reads the body as bytes, which is what a handler that wants no
+// copy of the string does.
+fn read_body_all(mut r Request) int {
+	mut reader := r.body_reader() or { return 0 }
+	bytes := io.read_all(reader: reader) or { return 0 }
+	return bytes.len
+}
+
+// read_body_count consumes the body in chunks and keeps no copy of it, which is
+// the shape a hashing or forwarding handler has.
+fn read_body_count(mut r Request) int {
+	mut reader := r.body_reader() or { return 0 }
+	mut buf := []u8{len: 8 * 1024}
+	mut total := 0
+	for {
+		n := reader.read(mut buf) or { break }
+		if n == 0 {
+			break
+		}
+		total += n
+	}
+	return total
+}
+
 // bench_run returns a checksum so that the measured loop is not optimized away.
 fn bench_run(name string, f fn (mut Ctx) int) int {
 	n := bench_iters()
@@ -152,5 +253,18 @@ fn test_query_bench() {
 	})
 	checksum += bench_body_read('body_str buffered 1 KiB', false)
 	checksum += bench_body_read('body_str streamed 1 KiB', true)
+	checksum += bench_body_64k('body_str buffered 64 KiB', 0, 0, read_body_str_len)
+	checksum += bench_body_64k('body_str streamed 64 KiB, 4 KiB pieces', 64 * 1024, 4 * 1024,
+		read_body_str_len)
+	checksum += bench_body_64k('body_str streamed 64 KiB, 1 piece', 64 * 1024, 64 * 1024,
+		read_body_str_len)
+	checksum += bench_body_64k('body_str chunked 64 KiB, 4 KiB pieces', -1, 4 * 1024,
+		read_body_str_len)
+	checksum += bench_body_64k('body_str chunked 64 KiB, 1 piece', -1, 64 * 1024,
+		read_body_str_len)
+	checksum += bench_body_64k('body_reader+read_all streamed 64 KiB', 64 * 1024, 4 * 1024,
+		read_body_all)
+	checksum += bench_body_64k('body_reader+count streamed 64 KiB', 64 * 1024, 4 * 1024,
+		read_body_count)
 	println('checksum: ${checksum}')
 }

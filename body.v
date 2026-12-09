@@ -62,6 +62,10 @@ pub fn (r &RawRequest) body_length() i64 {
 //
 // A handler that reads the body through this reader must not retain it past the
 // request: the transport owns the bytes.
+//
+// For a body a handler needs whole, `body_str` is the cheaper accessor: it reads
+// into one buffer sized for the body, while `io.read_all` grows its own in small
+// steps and copies it repeatedly.
 pub fn (mut c Request) body_reader() !io.Reader {
 	c.check_alive('body_reader')
 	if isnil(c.raw) {
@@ -160,30 +164,71 @@ fn (c &Request) body_limit_error(length i64) ?HttpError {
 }
 
 // read_body_str reads a body source into a string. `hint` is the declared length:
-// the output buffer is reserved for it up to `body_reserve`, so a body that
-// arrives as announced is read without a single reallocation. A body longer than
-// announced, or one with no length at all, still reads to its end, which the limit
-// check caps.
+// the buffer is reserved for it up to `body_reserve`, so a body that arrives as
+// announced is read without a single reallocation. A body longer than announced,
+// or one with no length at all, still reads to its end, which the limit check
+// caps.
 //
 // The reservation is bounded on purpose. `hint` is a number the client chose, so
 // trusting it would let a request with a large `Content-Length` and an empty body
 // allocate that much before a byte arrives.
+//
+// The reader fills the buffer the string points at and nothing writes to it
+// afterwards, so a streamed body is copied once, like a buffered one, and not
+// through a chunk buffer and a second copy of the output.
 fn read_body_str(mut reader io.Reader, hint i64) !string {
-	mut out := []u8{len: 0, cap: if hint > 0 && hint <= body_reserve { int(hint) } else { 0 }}
-	mut chunk := []u8{len: body_chunk}
+	mut out := []u8{len: 0, cap: body_reserve_for(hint)}
+	// `out.len` is the space the buffer has and `filled` is how much of it is real,
+	// the same split `io.read_all` uses. The last byte is never offered to the
+	// reader: it is kept for the terminator a V string needs, so a body that fills
+	// its buffer does not force a reallocation for that one byte.
+	unsafe {
+		out.grow_len(out.cap)
+	}
+	mut filled := 0
 	for {
-		n := reader.read(mut chunk) or {
+		if filled == out.len - 1 {
+			// The buffer is full and the body may be over. One byte decides which:
+			// growing first would copy the whole body only to find the end, which is
+			// what an announced length would have told us for free.
+			mut probe := []u8{len: 1}
+			n := reader.read(mut probe) or {
+				if err is io.Eof {
+					break
+				}
+				return err
+			}
+			if n == 0 {
+				break
+			}
+			unsafe {
+				out.grow_len(out.len)
+				out[filled] = probe[0]
+			}
+			filled++
+			continue
+		}
+		n := reader.read(mut out[filled..out.len - 1]) or {
 			if err is io.Eof {
 				break
 			}
 			return err
 		}
+		filled += n
 		if n == 0 {
 			break
 		}
-		unsafe { out.push_many(chunk.data, n) }
 	}
-	return out.bytestr()
+	if filled == 0 {
+		return ''
+	}
+	// `tos` takes a C string, so the body needs a terminator after it: `url.v`
+	// writes the same byte before it hands a buffer to `tos`, and a V string that
+	// a C function reads has to end in zero.
+	unsafe {
+		out[filled] = 0
+		return tos(out.data, filled)
+	}
 }
 
 // body_chunk is how much a streamed body is read at a time: small enough to stay
@@ -193,6 +238,20 @@ const body_chunk = 8 * 1024
 // body_reserve is the most a declared length may pre-allocate. A larger body is
 // still read whole; it just grows the buffer instead of reserving it up front.
 const body_reserve = 64 * 1024
+
+// body_reserve_for is the buffer a streamed body is read into: the announced
+// length, bounded, plus the byte the terminator needs. A length the transport does
+// not know (`-1`) starts at one chunk; a declared zero starts at the terminator,
+// so an empty body allocates one byte and not eight kilobytes.
+fn body_reserve_for(hint i64) int {
+	if hint < 0 {
+		return body_chunk + 1
+	}
+	if hint > body_reserve {
+		return body_reserve + 1
+	}
+	return int(hint) + 1
+}
 
 // SliceReader is an `io.Reader` over a body the adapter already buffered. It
 // copies, so the caller never holds a slice the transport may reuse.
