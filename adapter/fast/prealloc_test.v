@@ -7,6 +7,7 @@ import strconv
 import time
 import vix
 import vix.middleware.logger
+import vix.middleware.request_id
 
 // The `-prealloc` half of the adapter's memory contract: every request runs in
 // its own `prealloc_scope` arena, so request-scoped allocation is a bump pointer
@@ -25,6 +26,10 @@ struct PreState {}
 fn build_prealloc() !&vix.App {
 	app := vix.new(&PreState{})
 	app.routes(fn (mut r vix.Router) ! {
+		// The id middleware runs on every route of this file: its id string is
+		// allocated inside the request arena, which is the part of the memory
+		// contract the other tests do not reach.
+		r.use(request_id.new())
 		r.get('/ok', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
@@ -197,6 +202,41 @@ fn test_stable_path_copies_only_an_arena_path() {
 	kept := stable_path(mut buf, arena, literal)
 	assert kept == literal, 'expected a literal unchanged, got "${kept}"'
 	arena_free_after(arena)
+}
+
+// response_header returns the value of `name` in a raw response head, or `''`.
+fn response_header(response string, name string) string {
+	head := response.all_before('\r\n\r\n')
+	for line in head.split('\r\n') {
+		if line.len > name.len && line[..name.len].to_lower() == name.to_lower()
+			&& line[name.len] == `:` {
+			return line[name.len + 1..].trim_space()
+		}
+	}
+	return ''
+}
+
+// test_the_request_id_survives_the_arena drives the middleware through the real
+// adapter: the id is allocated inside the request scope and copied into the
+// response header, so it must reach the client whole and differ per request.
+fn test_the_request_id_survives_the_arena() {
+	app, addr, done := start()!
+	mut conn := net.dial_tcp(addr)!
+	scope := unsafe { prealloc_scope_begin() }
+	conn.write_string('GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	first := read_response(mut conn)!
+	conn.write_string('GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	second := read_response(mut conn)!
+	unsafe { prealloc_scope_end(scope) }
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+	a := response_header(first, 'X-Request-Id')
+	b := response_header(second, 'X-Request-Id')
+	assert a.len == 36, 'expected an id in the first response, got "${a}"'
+	assert b.len == 36, 'expected an id in the second response, got "${b}"'
+	assert a != b, 'expected two ids, got "${a}" twice'
 }
 
 // test_a_takeover_stream_serves_under_the_arena exercises the one path where the
