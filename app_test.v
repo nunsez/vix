@@ -632,6 +632,65 @@ fn test_a_405_carries_allow_without_committing_the_block() {
 	assert c.resp.header_custom('X-Mw') == '', 'an uncommitted middleware header must not survive a 405'
 }
 
+// AppStatusLog records the order in which the `on_status` hooks ran.
+struct AppStatusLog {
+mut:
+	order []string
+}
+
+fn (mut l AppStatusLog) add(name string) {
+	l.order << name
+}
+
+fn test_on_status_hooks_run_in_registration_order() {
+	log := &AppStatusLog{}
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.on_status(fn [log] (mut _ Ctx) {
+		log.add('first')
+	})
+	app.on_status(fn [log] (mut _ Ctx) {
+		log.add('second')
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/x', app_ok_handler)!
+	})!
+	assert app.serve(raw_request('GET', '/x')).status == 200
+	assert log.order == ['first', 'second'], 'expected both hooks in order, got ${log.order}'
+}
+
+// AppPanicReport records the message and the path an `on_panic` hook saw.
+struct AppPanicReport {
+mut:
+	msg  string
+	path string
+}
+
+fn (mut r AppPanicReport) record(path string, msg string) {
+	r.msg = msg
+	r.path = path
+}
+
+fn test_on_panic_sees_the_message_and_the_request() {
+	report := &AppPanicReport{}
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.on_panic(fn [report] (mut c Ctx, msg string) {
+		report.record(c.req.path(), msg)
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/panic', fn (mut _ Ctx) ! {
+			panic('boom from the on_panic test')
+		})!
+	})!
+	resp := app.serve(raw_request('GET', '/panic'))
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+	assert report.msg == 'boom from the on_panic test', 'expected the message, got "${report.msg}"'
+	assert report.path == '/panic', 'expected the path, got "${report.path}"'
+}
+
 // app_panics reports whether `f` panicked. `recover()` must be called directly in
 // a defer block, and a function that recovers returns the zero value of its result
 // type, so the answer travels through a pointer.

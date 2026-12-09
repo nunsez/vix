@@ -76,8 +76,8 @@ The first release is `0.1.0`.
   than to the handler is `Response.commit`'s.
 
 - **Registration is refused once `run` takes the adapter.** `App.use`, `routes`, `configure`,
-  `error_handler`, `on_status` and `scratch` panic instead of mutating data the request path
-  reads without a lock.
+  `error_handler`, `on_status`, `on_panic` and `scratch` panic instead of mutating data the
+  request path reads without a lock.
 
 - **Global middleware wraps the whole dispatch.** `app.use(mw)` composes one chain around the
   dispatcher, so a middleware sees a 404, a 405, the automatic `OPTIONS`, a limit rejection and a
@@ -102,6 +102,11 @@ The first release is `0.1.0`.
 - **`HttpError.allow` and `FailOpts.allow`.** A 405 carries its `Allow` value on the error and
   the renderer writes it after trimming the response, so the header survives without committing
   the block.
+
+- **`App.on_panic`.** A hook that reports a panic the core frame recovered, with the message and
+  the request, before the 500 is rendered.
+
+- **`on_status` may be called more than once.** The hooks run in registration order.
 
 - **`vix.middleware.request_id`.** `request_id.new(header: 'X-Request-Id', force: false)` gives
   every request an id, reuses the one a proxy sent when it is 1–128 printable ASCII bytes and

@@ -16,8 +16,8 @@ const drain_poll_interval = 1 * time.millisecond
 // App is one application: the router, the pointer to the user's own struct, the
 // closure that keeps that struct reachable, the deployment settings, the request
 // limits and the error hooks. It must be created with `new`; `listen` and
-// `configure` set the settings, `error_handler` and `on_status` set the hooks, and
-// `run` serves the application through a server adapter.
+// `configure` set the settings, `error_handler`, `on_status` and `on_panic` set
+// the hooks, and `run` serves the application through a server adapter.
 @[heap]
 pub struct App {
 mut:
@@ -40,7 +40,8 @@ mut:
 	prev_term      os.SignalHandler     = unsafe { nil }
 	prev_int       os.SignalHandler     = unsafe { nil }
 	error_fn       fn (mut Ctx, IError) = unsafe { nil }
-	status_fn      fn (mut Ctx)         = unsafe { nil }
+	status_fns     []fn (mut Ctx)
+	panic_fn       fn (mut Ctx, string) = unsafe { nil }
 }
 
 // new returns an application whose handler state is the user's struct, reachable
@@ -225,13 +226,14 @@ pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
 	return a
 }
 
-// on_status sets the function that sees every response before it leaves the
+// on_status adds a function that sees every response before it leaves the
 // application and returns the app. It runs once per request — for a handler
 // response, a rendered error, a 404, a 405 and a limit rejection — and its result
 // is what the adapter writes, so it is the place for a header every response
-// carries. A panic inside the hook is logged and the response it was given is
-// kept:
+// carries. Several hooks run in registration order; a panic inside one is logged,
+// the response it was given is restored, and the hooks after it do not run:
 //
+//	app.on_status(metrics.observe)
 //	app.on_status(fn (mut c vix.Ctx) {
 //		c.resp.append_header_custom('X-Request-ID', c.req.header(.accept)) or {}
 //	})
@@ -240,7 +242,23 @@ pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
 // request is the reason the hook exists.
 pub fn (mut a App) on_status(f fn (mut c Ctx)) &App {
 	a.check_open('App.on_status')
-	a.status_fn = f
+	a.status_fns << f
+	return a
+}
+
+// on_panic adds a function that is called when the core frame recovers a panic,
+// with the message and the request it happened on. It runs before the 500 is
+// rendered, so it can report the panic to an error tracker; it cannot replace the
+// response, and a panic inside the hook is logged and ignored. A user recover
+// middleware installed with `App.use` catches first, so a panic it handles does not
+// reach this hook.
+//
+//	app.on_panic(fn (mut c vix.Ctx, msg string) {
+//		sentry.capture(msg, path: c.req.path(), route: c.req.route())
+//	})
+pub fn (mut a App) on_panic(f fn (mut c Ctx, msg string)) &App {
+	a.check_open('App.on_panic')
+	a.panic_fn = f
 	return a
 }
 
@@ -489,7 +507,7 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 // core frame; the hook has its own recover frame, so a panicking hook cannot skip
 // the mark.
 fn (a &App) finish(mut c Ctx) {
-	if a.status_fn != unsafe { nil } {
+	if a.status_fns.len > 0 {
 		a.status_guarded(mut c)
 	}
 	c.req.expired = true
@@ -533,15 +551,11 @@ fn (a &App) serve_terminal(mut c Ctx) ! {
 	}
 }
 
-// status_guarded applies the `on_status` hook under its own recover frame: a hook
+// status_guarded applies the `on_status` hooks under one recover frame: a hook
 // that panics is logged and the response it was given is restored, because a
-// post-processing failure must not turn a 200 into an empty one. The snapshot is
-// taken before the hook and costs nothing on the normal path beyond three values
-// and a header block copy.
+// post-processing failure must not turn a 200 into an empty one. The caller checks
+// that at least one hook exists, so the snapshot is taken only when it is needed.
 fn (a &App) status_guarded(mut c Ctx) {
-	if a.status_fn == unsafe { nil } {
-		return
-	}
 	status := c.resp.status
 	body := c.resp.body
 	ct := c.resp.content_type
@@ -557,7 +571,9 @@ fn (a &App) status_guarded(mut c Ctx) {
 			c.resp.committed = committed
 		}
 	}
-	a.status_fn(mut c)
+	for hook in a.status_fns {
+		hook(mut c)
+	}
 }
 
 // fail_response renders a failure into the context: the `error_handler` hook when
@@ -613,11 +629,26 @@ fn (a &App) panic_response(mut c Ctx, msg string) {
 		}
 	}
 	eprintln('${err_prefix}panic on ${c.req.method().str()} ${c.req.route()}: ${msg}')
+	a.panic_guarded(mut c, msg)
 	a.fail_response(mut c, fail(
 		status:  500
 		code:    'internal'
 		message: msg
 	))
+}
+
+// panic_guarded runs the `on_panic` hook: a hook that panics must not replace the
+// 500 the core frame is about to render, so it is logged and ignored.
+fn (a &App) panic_guarded(mut c Ctx, msg string) {
+	if a.panic_fn == unsafe { nil } {
+		return
+	}
+	defer {
+		if m := recover() {
+			eprintln('${err_prefix}on_panic panicked: ${m}')
+		}
+	}
+	a.panic_fn(mut c, msg)
 }
 
 // acquire takes one concurrency slot, or reports that every slot is busy. It is

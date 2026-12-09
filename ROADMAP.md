@@ -1176,7 +1176,8 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   benchmark shows no regression beyond the noise.
 
   **Public API:** `App.use` added; `Router.use` removed. `Method` gains `unknown`;
-  `HttpError` and `FailOpts` gain `allow`; registration after `run` panics.
+  `HttpError` and `FailOpts` gain `allow`; `App.on_status` may be called more than once and
+  `App.on_panic` is new; registration after `run` panics.
 
   Delivered as `App.chain` and `compose_chain` in `app.v`: `compose_route` lost `app.global`, the
   terminal returns the error and `serve_into` renders it once, and the core recover frame is the
@@ -1192,6 +1193,8 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
     block, instead of committing the header block.
   - D120: registration is refused once `run` takes the adapter, reusing `serving` and costing
     nothing on the request path.
+  - D121: `on_status` is a list and `on_panic` reports a recovered panic; both live on the
+    `App`, not on `Ctx`.
   - D119: global middleware is registered with `App.use`; `Router` has no `use`, and `routes` no
     longer recomposes a chain that does not depend on the routes.
 
