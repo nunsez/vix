@@ -12,6 +12,12 @@ The first release is `0.1.0`.
 
 ### Changed
 
+- **`StaticOpts.gzip` is `StaticOpts.encoders`.** A mount takes a list of `Encoder{name,
+  encode}` instead of one bool, answers with the coding the request rates highest, and falls
+  back to the next one in the list. The middleware imports no codec: gzip, zstd and brotli are
+  all supplied by the caller, so a mount that never compresses links none of them. Compression
+  is still off by default.
+
 - **Each middleware is its own package under `middleware/`.** `import vix.middleware` is gone:
   a caller imports `vix.middleware.logger` and calls `logger.new(...)`, or imports
   `vix.middleware.staticfiles` and calls `staticfiles.serve(...)`. The static package is not
@@ -75,6 +81,10 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.middleware.staticfiles.Encoder`.** An `Encoder` is one HTTP content coding: the name
+  the answer carries and the function that produces the body, so `Encoder{'gzip', gzip.compress}`
+  is the whole gzip coding and zstd is a closure over `zstd.compress`. The middleware imports no
+  codec, which makes an uncompressed mount 38 368 B smaller.
 - **`vix.middleware.staticfiles.serve` can skip hidden names.** `serve(root: ..., skip_hidden: true)`
   refuses a path segment that starts with a dot in both lookup modes, so a `.env` or a `.git`
   under the root is neither served nor indexed. A name without an extension is still served.

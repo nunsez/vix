@@ -1162,6 +1162,22 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Public API:** `StaticOpts.skip_hidden`.
 
+- [x] **6.8 `staticfiles`: caller-supplied encoders**
+  `serve(root: ..., encoders: [...])` replaces `gzip bool`: the mount answers with any
+  content coding the caller supplies, picks the one the request rates highest, and keeps
+  compression off by default. The middleware imports no codec, so gzip, zstd and brotli are
+  all the caller's: a mount that never compresses links none of them.
+
+  **Done when:** a caller-supplied coding answers with its own `Content-Encoding`, a list
+  falls back to the coding the client accepts, `q` beats the list order, `q=0` refuses, an
+  unnamed encoder is a startup error, and the request rows are measured per coding.
+
+  Delivered as `Encoder` and `static_select_encoder`/`static_quality`; zstd encodes the
+  asset 7x cheaper than gzip but the request row drops 4%, and dropping the gzip import
+  shrank an uncompressed mount by 38 368 B (E141).
+
+  **Public API:** `Encoder`, `StaticOpts.encoders`.
+
 **Gate**
 
 ```

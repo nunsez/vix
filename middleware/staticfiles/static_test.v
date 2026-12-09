@@ -1,6 +1,7 @@
 module staticfiles
 
 import compress.gzip
+import compress.zstd
 import os
 import vix
 import vix.test
@@ -152,7 +153,7 @@ fn test_a_range_is_left_to_the_adapter() {
 
 fn test_a_range_request_is_never_compressed() {
 	dir := fixture()
-	app := static_app(root: dir, gzip: true)!
+	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.range, 'bytes=0-').header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -242,7 +243,7 @@ fn test_a_symlink_out_of_the_root_is_refused() {
 
 fn test_gzip_is_used_when_the_client_asks_for_it() {
 	dir := fixture()
-	app := static_app(root: dir, gzip: true)!
+	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -255,7 +256,7 @@ fn test_gzip_is_used_when_the_client_asks_for_it() {
 
 fn test_a_client_without_gzip_gets_the_file() {
 	dir := fixture()
-	app := static_app(root: dir, gzip: true)!
+	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -265,7 +266,7 @@ fn test_a_client_without_gzip_gets_the_file() {
 
 fn test_gzip_quality_zero_refuses_the_encoding() {
 	dir := fixture()
-	app := static_app(root: dir, gzip: true)!
+	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip;q=0').get('/big.css')
 	assert r.header(.content_encoding) == '', 'q=0 must not be compressed'
@@ -276,7 +277,7 @@ fn test_gzip_is_off_by_default() {
 	app := static_app(root: dir)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip').get('/big.css')
-	assert r.header(.content_encoding) == '', 'gzip is opt-in'
+	assert r.header(.content_encoding) == '', 'compression is opt-in'
 	assert r.header(.vary) == '', 'an uncompressed mount does not vary'
 }
 
@@ -419,7 +420,7 @@ fn test_scan_honours_the_mount_prefix() {
 
 fn test_scan_still_compresses() {
 	dir := fixture()
-	app := static_app(root: dir, scan: true, gzip: true)!
+	app := static_app(root: dir, scan: true, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.header(.content_encoding) == 'gzip', 'expected a gzip body, got "${r.header(.content_encoding)}"'
@@ -505,4 +506,70 @@ fn test_dot_names_are_served_by_default() {
 	assert scanned.get('/.env').status() == 200, 'a mount serves what the tree contains'
 	mut plain := test.new(static_app(root: dir)!)
 	assert plain.get('/.env').status() == 200, 'the default is the same without an index'
+}
+
+// zstd_encoder is the caller-side wrapper the doc comment of Encoder shows: the
+// middleware imports no zstd, so the test supplies it the way a program would.
+fn zstd_encoder() Encoder {
+	return Encoder{
+		name:   'zstd'
+		encode: fn (b []u8) ![]u8 {
+			return zstd.compress(b)
+		}
+	}
+}
+
+// tagged_encoder is a coding that prefixes the body, so a test can tell which encoder
+// answered without depending on a real codec.
+fn tagged_encoder(name string) Encoder {
+	return Encoder{
+		name:   name
+		encode: fn [name] (b []u8) ![]u8 {
+			mut out := '[${name}]'.bytes()
+			out << b
+			return out
+		}
+	}
+}
+
+fn test_a_caller_supplied_encoder_answers_with_its_own_coding() {
+	dir := fixture()
+	app := static_app(root: dir, encoders: [zstd_encoder()])!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
+	assert r.header(.vary) == 'Accept-Encoding', 'a compressed answer varies on encoding'
+	plain := os.read_file(os.join_path(dir, 'big.css'))!
+	assert zstd.decompress(r.body())!.bytestr() == plain, 'the body must decompress to the file'
+}
+
+fn test_a_list_falls_back_to_the_coding_the_client_accepts() {
+	dir := fixture()
+	app := static_app(root: dir, encoders: [zstd_encoder(), Encoder{'gzip', gzip.compress}])!
+	mut client := test.new(app)
+	modern := client.header(.accept_encoding, 'gzip, zstd').get('/big.css')
+	assert modern.header(.content_encoding) == 'zstd', 'the list order breaks a tie'
+	legacy := client.header(.accept_encoding, 'gzip').get('/big.css')
+	assert legacy.header(.content_encoding) == 'gzip', 'a client without zstd falls back to gzip'
+	plain := client.header(.accept_encoding, 'identity').get('/big.css')
+	assert plain.header(.content_encoding) == '', 'a client that accepts neither gets the file'
+}
+
+fn test_a_higher_quality_wins_regardless_of_the_order() {
+	dir := fixture()
+	app := static_app(root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'aa;q=0.5, bb;q=1').get('/big.css')
+	assert r.header(.content_encoding) == 'bb', 'the higher quality wins, got "${r.header(.content_encoding)}"'
+	tie := client.header(.accept_encoding, 'bb, aa').get('/big.css')
+	assert tie.header(.content_encoding) == 'aa', 'a tie keeps the configured order'
+	refused := client.header(.accept_encoding, 'aa;q=0, bb;q=0').get('/big.css')
+	assert refused.header(.content_encoding) == '', 'q=0 refuses every coding'
+}
+
+fn test_an_encoder_needs_a_name() {
+	if _ := serve(root: fixture(), encoders: [Encoder{'', fn (b []u8) ![]u8 { return b }}]) {
+		assert false, 'an unnamed encoder must be an error'
+	}
 }

@@ -1,21 +1,37 @@
 module staticfiles
 
-import compress.gzip
 import os
 import strconv
 import time
 import vix
 import vix.url
 
-// gzip_min_size is the smallest file worth compressing. Below it the gzip header
-// and the deflate framing make the body larger than the file, so the middleware serves
-// the file as it is.
-const gzip_min_size = 256
+// compress_min_size is the smallest file worth compressing. Below it the framing of a
+// coding costs more than it saves, so the middleware serves the file as it is.
+const compress_min_size = 256
 
-// gzip_max_size is the largest file the middleware compresses. Above it a request would
-// read the whole file into memory and deflate it on every hit, so the middleware serves
-// the file as it is; a directory of large assets ships pre-compressed files.
-const gzip_max_size = 8_388_608
+// compress_max_size is the largest file the middleware compresses. Above it a request
+// would read the whole file into memory and encode it on every hit, so the middleware
+// serves the file as it is; a directory of large assets ships pre-compressed files.
+const compress_max_size = 8_388_608
+
+// Encoder is one HTTP content coding the middleware can answer with. `name` is the
+// token the request asks for and the value of the `Content-Encoding` header the answer
+// carries; `encode` turns the bytes of a file into the body. The middleware imports no
+// codec at all, so a program that compresses supplies the one it wants and is the only
+// one that links it:
+//
+//	staticfiles.serve(root: 'public', encoders: [
+//		staticfiles.Encoder{'zstd', fn (b []u8) ![]u8 {
+//			return zstd.compress(b)
+//		}},
+//		staticfiles.Encoder{'gzip', gzip.compress},
+//	])!
+pub struct Encoder {
+pub:
+	name   string          @[required]
+	encode fn ([]u8) ![]u8 @[required]
+}
 
 // StaticOpts configures the static-file middleware. `root` is required; every other
 // field has a default, and a caller names only the fields it changes.
@@ -36,10 +52,14 @@ pub:
 	// max_age is the `Cache-Control: max-age` of the answer in seconds. Zero omits
 	// the header, so a cache falls back to its own heuristics.
 	max_age int
-	// gzip compresses a compressible file when the request accepts `gzip`. It is
-	// opt-in because compression runs per request: pre-compress large assets
-	// instead of enabling it for a directory of them.
-	gzip bool
+	// encoders are the content codings the mount can answer with, in order of preference,
+	// and a request that accepts none of them gets the file as it is. The list is empty
+	// by default, because compression runs per request: pre-compress large assets instead
+	// of enabling it for a directory of them. A coding the request rates higher wins
+	// regardless of the order, so a list is also how a mount offers zstd with a gzip
+	// fallback. The middleware imports no codec, so even gzip is supplied here:
+	// `Encoder{'gzip', gzip.compress}`.
+	encoders []Encoder
 	// scan builds the URL-to-file index once, when the middleware is built, instead of
 	// looking the file up on every request. A hit then costs one map lookup and a
 	// miss costs none, with no `stat` and no `real_path`; the price is a snapshot:
@@ -62,7 +82,7 @@ struct StaticConfig {
 	prefix      string
 	index       string
 	max_age     int
-	gzip        bool
+	encoders    []Encoder
 	scan        bool
 	skip_hidden bool
 mut:
@@ -109,13 +129,18 @@ pub fn serve(opts StaticOpts) !vix.Middleware {
 		prefix = prefix.trim_right('/')
 	}
 	sep := os.path_separator
+	for encoder in opts.encoders {
+		if encoder.name == '' {
+			return error('vix.middleware.staticfiles: an encoder needs a name')
+		}
+	}
 	mut cfg := StaticConfig{
 		root:        root
 		dir_prefix:  if root.ends_with(sep) { root } else { root + sep }
 		prefix:      prefix
 		index:       opts.index
 		max_age:     opts.max_age
-		gzip:        opts.gzip
+		encoders:    opts.encoders
 		scan:        opts.scan
 		skip_hidden: opts.skip_hidden
 	}
@@ -211,7 +236,7 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	if cfg.max_age > 0 {
 		c.resp.set_header(.cache_control, 'public, max-age=${cfg.max_age}')!
 	}
-	if cfg.gzip {
+	if cfg.encoders.len > 0 {
 		// The answer depends on the request's encoding even when this one is not
 		// compressed, so a shared cache must key on it.
 		c.resp.append_header(.vary, 'Accept-Encoding')!
@@ -232,14 +257,16 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 		c.resp.file(file.path)
 		return true
 	}
-	if cfg.gzip && file.size >= gzip_min_size && file.size <= gzip_max_size
-		&& static_compressible(mime) && static_accepts_gzip(c.req.header(.accept_encoding)) {
-		packed := gzip.compress(os.read_bytes(file.path)!)!
-		c.resp.append_header(.content_encoding, 'gzip')!
-		c.resp.body = vix.Text{
-			value: packed.bytestr()
+	if cfg.encoders.len > 0 && file.size >= compress_min_size && file.size <= compress_max_size
+		&& static_compressible(mime) {
+		if encoder := static_select_encoder(cfg.encoders, c.req.header(.accept_encoding)) {
+			packed := encoder.encode(os.read_bytes(file.path)!)!
+			c.resp.append_header(.content_encoding, encoder.name)!
+			c.resp.body = vix.Text{
+				value: packed.bytestr()
+			}
+			return true
 		}
-		return true
 	}
 	c.resp.file(file.path)
 	return true
@@ -479,9 +506,30 @@ fn strip_weak(tag string) string {
 	return tag
 }
 
-// static_accepts_gzip reports whether an `Accept-Encoding` header asks for gzip.
-// An explicit `gzip` entry wins over `*`, and a quality of zero refuses it.
-fn static_accepts_gzip(header string) bool {
+// static_select_encoder picks the coding to answer with: the one the request rates
+// highest, and the first in the configured order when two rate the same. The order is
+// the mount's preference, so a client that names several codings without a quality
+// gets the one the caller put first, and a client that accepts none of them gets none.
+fn static_select_encoder(encoders []Encoder, header string) ?Encoder {
+	mut best := -1
+	mut best_quality := f32(0)
+	for i, encoder in encoders {
+		quality := static_quality(header, encoder.name)
+		if quality > best_quality {
+			best = i
+			best_quality = quality
+		}
+	}
+	if best < 0 {
+		return none
+	}
+	return encoders[best]
+}
+
+// static_quality returns the quality the request gives one content coding, or zero when
+// it does not ask for it. An explicit entry wins over `*`, and a quality of zero refuses
+// the coding, which is how a client says "anything but this".
+fn static_quality(header string, name string) f32 {
 	mut explicit := f32(-1)
 	mut star := f32(-1)
 	for part in header.split(',') {
@@ -489,21 +537,21 @@ fn static_accepts_gzip(header string) bool {
 		if entry == '' {
 			continue
 		}
-		name := entry.all_before(';').trim_space().to_lower()
+		token := entry.all_before(';').trim_space().to_lower()
 		quality := encoding_quality(entry)
-		match name {
-			'gzip', 'x-gzip' { explicit = quality }
-			'*' { star = quality }
-			else {}
+		if token == name || (token == 'x-gzip' && name == 'gzip') {
+			explicit = quality
+		} else if token == '*' {
+			star = quality
 		}
 	}
 	if explicit >= 0 {
-		return explicit > 0
+		return explicit
 	}
 	if star >= 0 {
-		return star > 0
+		return star
 	}
-	return false
+	return 0
 }
 
 // encoding_quality returns the `q` parameter of one `Accept-Encoding` entry, or 1

@@ -1,6 +1,7 @@
 module staticfiles
 
 import compress.gzip
+import compress.zstd
 import os
 import time
 import vix
@@ -59,8 +60,8 @@ fn bench_root() string {
 
 // bench_app builds an application whose only route is the catch-all the middleware
 // falls through to.
-fn bench_app(root string, compress bool, scan bool) !&vix.App {
-	mw := serve(root: root, gzip: compress, scan: scan)!
+fn bench_app(root string, encoders []Encoder, scan bool) !&vix.App {
+	mw := serve(root: root, encoders: encoders, scan: scan)!
 	app := vix.new(&BenchState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)
@@ -74,16 +75,31 @@ fn bench_app(root string, compress bool, scan bool) !&vix.App {
 // the application, the asset and the client, so they differ in nothing but the
 // middleware.
 struct BenchRow {
-	label    string
-	compress bool
-	scan     bool
+	label string
+	codec string
+	scan  bool
 }
 
 const bench_rows = [
-	BenchRow{'gzip=false', false, false},
-	BenchRow{'gzip=true', true, false},
-	BenchRow{'scan=true', false, true},
+	BenchRow{'gzip=false', 'none', false},
+	BenchRow{'gzip=true', 'gzip', false},
+	BenchRow{'zstd=true', 'zstd', false},
+	BenchRow{'scan=true', 'none', true},
 ]
+
+// bench_encoders is the coding list of one row: empty for the uncompressed rows, one
+// entry for the compressed ones.
+fn bench_encoders(codec string) []Encoder {
+	return match codec {
+		'gzip' { [Encoder{'gzip', gzip.compress}] }
+		'zstd' {
+			[Encoder{'zstd', fn (b []u8) ![]u8 {
+				return zstd.compress(b)
+			}}]
+		}
+		else { []Encoder{} }
+	}
+}
 
 // bench_compressible returns the checksum and the ns/op of `iters` calls. The
 // argument has to depend on the loop counter: the predicate is pure, so with a
@@ -102,13 +118,13 @@ fn bench_compressible(mime string, iters int) (int, i64) {
 	return sink, sw.elapsed().nanoseconds() / iters
 }
 
-// bench_accepts is `bench_compressible` for the encoding predicate.
+// bench_accepts is `bench_compressible` for the coding negotiation.
 fn bench_accepts(encoding string, iters int) (int, i64) {
 	probe := [encoding, encoding, encoding, encoding]
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for i in 0 .. iters {
-		if static_accepts_gzip(probe[i & 3]) {
+		if static_quality(probe[i & 3], 'gzip') > 0 {
 			sink++
 		}
 	}
@@ -139,12 +155,17 @@ fn bench_read(path string, iters int) (int, i64) {
 	return sink, sw.elapsed().nanoseconds() / iters
 }
 
-// bench_pack is the deflate the `gzip` path pays on every hit.
-fn bench_pack(bytes []u8, iters int) (int, i64) {
+// bench_pack is the encode a compressed path pays on every hit: `gzip` for the deflate
+// rows and `zstd` for the coding a caller supplies.
+fn bench_pack(codec string, bytes []u8, iters int) (int, i64) {
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		packed := gzip.compress(bytes) or { panic(err) }
+		packed := if codec == 'zstd' {
+			zstd.compress(bytes) or { panic(err) }
+		} else {
+			gzip.compress(bytes) or { panic(err) }
+		}
 		sink += packed.len
 	}
 	return sink, sw.elapsed().nanoseconds() / iters
@@ -203,7 +224,7 @@ fn test_bench_static_conditions() {
 		sink += first_sink
 		second_sink, ns := bench_accepts(encoding, bench_call_iters)
 		sink += second_sink
-		println('static_accepts_gzip(${encoding:-20}) ${ns:4} ns/op')
+		println('static_quality gzip(${encoding:-20}) ${ns:4} ns/op')
 	}
 	asset := os.join_path(bench_root(), 'asset.css')
 	bytes := os.read_bytes(asset) or { panic(err) }
@@ -212,13 +233,15 @@ fn test_bench_static_conditions() {
 	read_sink, read_ns := bench_read(asset, bench_req_iters)
 	sink += read_sink
 	println('os.read_bytes(760 B)          ${read_ns:4} ns/op')
-	first_pack, _ := bench_pack(bytes, bench_req_iters)
-	sink += first_pack
-	pack_sink, pack_ns := bench_pack(bytes, bench_req_iters)
-	sink += pack_sink
-	println('gzip.compress(760 B)          ${pack_ns:4} ns/op')
+	for codec in ['gzip', 'zstd'] {
+		first_pack, _ := bench_pack(codec, bytes, bench_req_iters)
+		sink += first_pack
+		pack_sink, pack_ns := bench_pack(codec, bytes, bench_req_iters)
+		sink += pack_sink
+		println('${codec}.compress(760 B)          ${pack_ns:4} ns/op')
+	}
 	for row in bench_rows {
-		app := bench_app(os.dir(asset), row.compress, row.scan)!
+		app := bench_app(os.dir(asset), bench_encoders(row.codec), row.scan)!
 		mut client := test.new(app)
 		// A row that fell through to the catch-all would measure the router instead of
 		// the middleware, and the status is the only thing that tells them apart.
