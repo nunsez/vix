@@ -85,11 +85,13 @@ struct HeaderNameCase {
 
 const header_name_cases = [
 	HeaderNameCase{.accept, 'Accept'},
+	HeaderNameCase{.accept_encoding, 'Accept-Encoding'},
 	HeaderNameCase{.accept_ranges, 'Accept-Ranges'},
 	HeaderNameCase{.allow, 'Allow'},
 	HeaderNameCase{.authorization, 'Authorization'},
 	HeaderNameCase{.cache_control, 'Cache-Control'},
 	HeaderNameCase{.connection, 'Connection'},
+	HeaderNameCase{.content_encoding, 'Content-Encoding'},
 	HeaderNameCase{.content_length, 'Content-Length'},
 	HeaderNameCase{.content_range, 'Content-Range'},
 	HeaderNameCase{.content_type, 'Content-Type'},
@@ -98,6 +100,7 @@ const header_name_cases = [
 	HeaderNameCase{.host, 'Host'},
 	HeaderNameCase{.if_modified_since, 'If-Modified-Since'},
 	HeaderNameCase{.if_none_match, 'If-None-Match'},
+	HeaderNameCase{.if_range, 'If-Range'},
 	HeaderNameCase{.last_modified, 'Last-Modified'},
 	HeaderNameCase{.location, 'Location'},
 	HeaderNameCase{.origin, 'Origin'},
@@ -106,6 +109,7 @@ const header_name_cases = [
 	HeaderNameCase{.set_cookie, 'Set-Cookie'},
 	HeaderNameCase{.transfer_encoding, 'Transfer-Encoding'},
 	HeaderNameCase{.user_agent, 'User-Agent'},
+	HeaderNameCase{.vary, 'Vary'},
 	HeaderNameCase{.www_authenticate, 'WWW-Authenticate'},
 ]
 

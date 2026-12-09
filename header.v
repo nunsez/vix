@@ -9,11 +9,13 @@ module vix
 // `header_custom` and `raw_header` take arbitrary names as strings.
 pub enum HeaderName {
 	accept
+	accept_encoding
 	accept_ranges
 	allow
 	authorization
 	cache_control
 	connection
+	content_encoding
 	content_length
 	content_range
 	content_type
@@ -22,6 +24,7 @@ pub enum HeaderName {
 	host
 	if_modified_since
 	if_none_match
+	if_range
 	last_modified
 	location
 	origin
@@ -30,6 +33,7 @@ pub enum HeaderName {
 	set_cookie
 	transfer_encoding
 	user_agent
+	vary
 	www_authenticate
 }
 
@@ -38,11 +42,13 @@ pub enum HeaderName {
 pub fn (h HeaderName) str() string {
 	return match h {
 		.accept { 'Accept' }
+		.accept_encoding { 'Accept-Encoding' }
 		.accept_ranges { 'Accept-Ranges' }
 		.allow { 'Allow' }
 		.authorization { 'Authorization' }
 		.cache_control { 'Cache-Control' }
 		.connection { 'Connection' }
+		.content_encoding { 'Content-Encoding' }
 		.content_length { 'Content-Length' }
 		.content_range { 'Content-Range' }
 		.content_type { 'Content-Type' }
@@ -51,6 +57,7 @@ pub fn (h HeaderName) str() string {
 		.host { 'Host' }
 		.if_modified_since { 'If-Modified-Since' }
 		.if_none_match { 'If-None-Match' }
+		.if_range { 'If-Range' }
 		.last_modified { 'Last-Modified' }
 		.location { 'Location' }
 		.origin { 'Origin' }
@@ -59,6 +66,7 @@ pub fn (h HeaderName) str() string {
 		.set_cookie { 'Set-Cookie' }
 		.transfer_encoding { 'Transfer-Encoding' }
 		.user_agent { 'User-Agent' }
+		.vary { 'Vary' }
 		.www_authenticate { 'WWW-Authenticate' }
 	}
 }
