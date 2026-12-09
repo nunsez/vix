@@ -1225,11 +1225,25 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Public API:** `new`, `CorsOpts`; `HeaderName` gains the `access_control_*` members.
 
-- [ ] **6.4d `timeout/`**
+- [x] **6.4d `timeout/`**
   A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
   `pub fn new(opts TimeoutOpts) vix.Middleware`, called as `timeout.new(...)`.
 
   **Done when:** it has a test.
+
+  Delivered as `timeout.new(duration: 2 * time.second)` (D123). A handler cannot be
+  interrupted, so the middleware narrows the request deadline for its scope instead of
+  trying to stop it: `Request.shorten_deadline` sets the earlier of `now + duration` and
+  the current deadline, and the dispatcher's existing check turns an overrun into a 504
+  `request_timeout`. `remaining()` reports the narrowed budget, so a handler can pass it
+  to a dependency or stop through `timed_out()`. A group budget applies only to the
+  group's matched routes, a global one covers a 404 too, and a shorter application
+  deadline is never extended. The 504 message is now `request deadline exceeded`,
+  because the error cannot name one budget. The test covers the 504, a response inside
+  the budget, the narrowed `remaining()`, the application deadline winning, the group
+  boundary, a 404 and the startup panic; `ctx_test.v` covers the accessor itself.
+
+  **Public API:** `new`, `TimeoutOpts`; `Request.shorten_deadline`.
 
 - [x] **6.5 `staticfiles.serve_file`**
   A file a handler names, with the cache layer of a mount: `ETag`, `Last-Modified`, `max_age`
@@ -1538,6 +1552,7 @@ gap; a phase with no decision is scope creep.
 | D114 request id middleware, durable response headers, `vix.uuidv7` | 6.4a |
 | D115 global middleware wraps the dispatcher | 6.4b |
 | D122 CORS middleware, preflight answered before the match | 6.4c |
+| D123 timeout middleware narrows the request deadline, `Request.shorten_deadline` | 6.4d |
 
 ## Deferred design note — OpenAPI (v0.2)
 

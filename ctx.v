@@ -144,6 +144,30 @@ pub fn (c &Request) timed_out() bool {
 	return c.deadline != 0 && time.sys_mono_now() >= c.deadline
 }
 
+// shorten_deadline narrows the request deadline to `d` from now and returns what
+// is left of it. It is what a middleware uses to give its scope a smaller budget
+// than the application's: the dispatcher still renders the 504, and
+// `remaining()` reports the narrowed value to the handler.
+//
+// It never extends a deadline. A request whose deadline is already earlier keeps
+// it, and an expired request stays expired, so no middleware can grant more time
+// than the application allowed. A request with no deadline gets one, and
+// `d <= 0` changes nothing.
+pub fn (mut r Request) shorten_deadline(d time.Duration) time.Duration {
+	if d <= 0 {
+		return r.remaining()
+	}
+	now := time.sys_mono_now()
+	if r.deadline != 0 && now >= r.deadline {
+		return 0
+	}
+	candidate := now + u64(d)
+	if r.deadline == 0 || candidate < r.deadline {
+		r.deadline = candidate
+	}
+	return time.Duration(r.deadline - now)
+}
+
 // query returns the decoded value of a query parameter, or `''` when the
 // parameter is absent or has an empty value. Duplicate keys: the first value
 // wins. The lookup scans the raw query and allocates nothing when the value

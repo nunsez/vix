@@ -126,12 +126,14 @@ fn (l Limits) headers_error(count int, size int) ?HttpError {
 	return none
 }
 
-// timeout_error is the failure of a request that outlived its deadline.
-fn (l Limits) timeout_error() HttpError {
+// timeout_error is the failure of a request that outlived its deadline. The
+// message names no duration: the deadline is the application's, or a smaller one
+// a middleware narrowed it to, so the error cannot know which budget was spent.
+fn (_ Limits) timeout_error() HttpError {
 	return fail(
 		status:  504
 		code:    'request_timeout'
-		message: 'request took longer than ${l.request_timeout}'
+		message: 'request deadline exceeded'
 	)
 }
 

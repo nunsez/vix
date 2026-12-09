@@ -1,6 +1,7 @@
 module vix
 
 import os
+import time
 
 // The expiry guard panics, so it is proven in a subprocess: the test binary
 // re-runs itself with a probe argument and only the probe reaches the call.
@@ -485,4 +486,38 @@ fn test_a_context_with_no_request_reports_a_get_with_no_route() {
 	c := &Ctx{}
 	assert c.req.method() == .get
 	assert c.req.route() == ''
+}
+
+fn test_shorten_deadline_narrows_the_budget() {
+	mut c := Ctx{}
+	c.req.deadline = time.sys_mono_now() + u64(30 * time.second)
+	left := c.req.shorten_deadline(5 * time.second)
+	assert left <= 5 * time.second, 'expected at most 5s, got ${left}'
+	assert left > 4 * time.second, 'expected about 5s, got ${left}'
+	assert c.req.remaining() <= left, 'expected remaining() to report the narrowed budget'
+}
+
+fn test_shorten_deadline_never_extends() {
+	mut c := Ctx{}
+	c.req.deadline = time.sys_mono_now() + u64(2 * time.second)
+	left := c.req.shorten_deadline(30 * time.second)
+	assert left <= 2 * time.second, 'expected the earlier deadline to win, got ${left}'
+	assert left > time.second, 'expected about 2s, got ${left}'
+}
+
+fn test_shorten_deadline_leaves_an_expired_request_expired() {
+	mut c := Ctx{}
+	c.req.deadline = time.sys_mono_now() - 1
+	assert c.req.shorten_deadline(30 * time.second) == 0
+	assert c.req.timed_out(), 'a shortened expired request must stay expired'
+	assert c.req.remaining() == 0
+}
+
+fn test_shorten_deadline_sets_a_deadline_on_a_request_without_one() {
+	mut c := Ctx{}
+	assert c.req.deadline == 0
+	assert c.req.shorten_deadline(5 * time.second) > 4 * time.second
+	assert c.req.deadline != 0, 'expected the request to get a deadline'
+	assert c.req.shorten_deadline(0) > 4 * time.second, 'a non-positive duration must change nothing'
+	assert c.req.shorten_deadline(-time.second) > 4 * time.second, 'a negative duration must change nothing'
 }
