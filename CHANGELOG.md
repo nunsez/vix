@@ -75,6 +75,10 @@ The first release is `0.1.0`.
   on every response is still `on_status`'s job, and a header that belongs to the answer rather
   than to the handler is `Response.commit`'s.
 
+- **Registration is refused once `run` takes the adapter.** `App.use`, `routes`, `configure`,
+  `error_handler`, `on_status` and `scratch` panic instead of mutating data the request path
+  reads without a lock.
+
 - **Global middleware wraps the whole dispatch.** `app.use(mw)` composes one chain around the
   dispatcher, so a middleware sees a 404, a 405, the automatic `OPTIONS`, a limit rejection and a
   shutdown 503, not only a matched route. The deadline, the concurrency slot and the scratch

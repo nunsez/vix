@@ -631,3 +631,36 @@ fn test_a_405_carries_allow_without_committing_the_block() {
 	assert c.resp.header(.allow) == 'GET, OPTIONS', 'expected Allow, got ${c.resp.header(.allow)}'
 	assert c.resp.header_custom('X-Mw') == '', 'an uncommitted middleware header must not survive a 405'
 }
+
+// app_panics reports whether `f` panicked. `recover()` must be called directly in
+// a defer block, and a function that recovers returns the zero value of its result
+// type, so the answer travels through a pointer.
+fn app_panics(out &bool, f fn ()) {
+	defer {
+		if _ := recover() {
+			unsafe {
+				*out = true
+			}
+		}
+	}
+	f()
+}
+
+fn test_registration_after_run_is_refused() {
+	mut app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.serving = 1
+	mut used := false
+	app_panics(&used, fn [app] () {
+		app.use(fn (next Handler) Handler {
+			return next
+		})
+	})
+	assert used, 'App.use while the server is running must panic'
+	mut configured := false
+	app_panics(&configured, fn [app] () {
+		app.configure(Options{ addr: ':0' })
+	})
+	assert configured, 'App.configure while the server is running must panic'
+}

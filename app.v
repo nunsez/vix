@@ -58,6 +58,17 @@ pub fn new[A](app &A) &App {
 	return a
 }
 
+// check_open refuses a registration call once `run` has taken the adapter. The
+// registration data is read on the request path without a lock, so mutating it
+// while a worker runs would be a data race; `serving` is set before the adapter
+// starts and cleared after it stops, and it is not read per request, so this guard
+// costs nothing on the hot path.
+fn (a &App) check_open(what string) {
+	if stdatomic.load_u64(&a.serving) != 0 {
+		panic('vix: ${what} while the server is running; register before run')
+	}
+}
+
 // routes registers the routes of the application. The closure returns an error,
 // so a bad registration — a duplicate route, a path without a leading slash, an
 // unknown pipeline — is reported to the caller instead of panicking:
@@ -67,6 +78,7 @@ pub fn new[A](app &A) &App {
 //		r.get('/users', users.index)!
 //	})!
 pub fn (mut a App) routes(f fn (mut r Router) !) ! {
+	a.check_open('App.routes')
 	f(mut a.router)!
 }
 
@@ -78,6 +90,7 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 // A `Router` alone has no dispatcher, so global middleware is registered on the
 // `App` and not on a `Router`.
 pub fn (mut a App) use(mw Middleware) {
+	a.check_open('App.use')
 	a.global << mw
 	a.compose_chain()
 }
@@ -156,6 +169,7 @@ pub fn (a &App) url_for[T](name T, params map[string]string) !string {
 //	app.configure(workers: 4).listen(':8080')
 //	app.configure(limits: Limits{max_body_size: 8 << 20})
 pub fn (mut a App) configure(opts Options) &App {
+	a.check_open('App.configure')
 	if opts.addr != '' {
 		a.opts.addr = opts.addr
 	}
@@ -206,6 +220,7 @@ pub fn (mut a App) listen(addr string) &App {
 // header slice only if the hook asks for it. A hook that wants the status an
 // `HttpError` carries recovers it with `err is vix.HttpError`.
 pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
+	a.check_open('App.error_handler')
 	a.error_fn = f
 	return a
 }
@@ -224,6 +239,7 @@ pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
 // Like `error_handler`, the context is mutable: a response header derived from the
 // request is the reason the hook exists.
 pub fn (mut a App) on_status(f fn (mut c Ctx)) &App {
+	a.check_open('App.on_status')
 	a.status_fn = f
 	return a
 }
@@ -264,6 +280,7 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 	$if T !is Resettable {
 		$compile_error('scratch: T must implement Resettable')
 	}
+	a.check_open('App.scratch')
 	factory := opts.factory or {
 		fn () Resettable {
 			return &T{}
