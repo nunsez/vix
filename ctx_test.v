@@ -26,7 +26,9 @@ fn fixture(f CtxFixture) Ctx {
 		path:    f.path.bytes()
 		query:   f.query.bytes()
 		headers: f.headers.bytes()
-		body:    f.body.bytes()
+		source:  BodySource(Buffered{
+			data: f.body.bytes()
+		})
 	}
 	return Ctx{
 		req: Request{
@@ -41,7 +43,7 @@ fn testsuite_begin() {
 			expired_probe_body {
 				mut c := fixture(path: '/x', body: 'hello')
 				c.req.expired = true
-				println(c.req.raw_body().len)
+				println(c.req.body_str()!.len)
 				exit(0)
 			}
 			expired_probe_header {
@@ -65,8 +67,11 @@ fn test_ctx_size() {
 }
 
 fn test_raw_request_size() {
-	// five borrowed slices and the header count the adapter supplies
-	assert sizeof(RawRequest) == 5 * sizeof([]u8) + sizeof(i64)
+	// Four borrowed slices, the body source and the header count the adapter
+	// supplies. `BodySource` is a sumtype, so it is 16-byte aligned inside the
+	// struct: 56 B for the type and 8 B of padding after the count and the flag.
+	assert sizeof(RawRequest) == 264
+	assert sizeof(BodySource) == 56
 }
 
 fn test_param_table() {
@@ -253,8 +258,8 @@ fn test_path_and_body_cached() {
 	mut c := fixture(path: '/a/b', body: 'hello')
 	assert c.req.path() == '/a/b'
 	assert c.req.path() == '/a/b'
-	assert c.req.body_str() == 'hello'
-	assert c.req.body_str() == 'hello'
+	assert c.req.body_str()! == 'hello'
+	assert c.req.body_str()! == 'hello'
 }
 
 fn test_nil_raw_is_safe() {
@@ -264,26 +269,8 @@ fn test_nil_raw_is_safe() {
 	assert c.req.param('a') == ''
 	assert c.req.header_custom('a') == ''
 	assert c.req.cookie('a') == ''
-	assert c.req.raw_body().len == 0
+	assert c.req.body_str()! == ''
 	assert c.req.raw_header('a').len == 0
-}
-
-fn test_raw_body_is_borrowed() {
-	mut raw := &RawRequest{
-		path: '/x'.bytes()
-		body: [u8(`h`), `e`, `l`, `l`, `o`]
-	}
-	mut c := Ctx{
-		req: Request{
-			raw: raw
-		}
-	}
-	body := c.req.raw_body()
-	assert body == 'hello'.bytes()
-	assert c.req.cached_body == '', 'raw_body() must not fill the copy cache'
-	raw.body[0] = `j`
-	assert body.bytestr() == 'jello', 'raw_body() must point at the adapter buffer, not a copy'
-	assert c.req.body_str() == 'jello', 'body_str() copies the current bytes'
 }
 
 fn test_raw_header_is_borrowed() {
@@ -305,7 +292,7 @@ fn test_raw_header_is_borrowed() {
 fn test_raw_accessors_panic_after_the_request() {
 	body_result := os.exec([os.executable(), expired_probe_body])
 	assert body_result.exit_code != 0
-	assert body_result.output.contains('vix: raw_body() called after the request ended'), body_result.output
+	assert body_result.output.contains('vix: body_str() called after the request ended'), body_result.output
 	header_result := os.exec([os.executable(), expired_probe_header])
 	assert header_result.exit_code != 0
 	assert header_result.output.contains('vix: raw_header() called after the request ended'), header_result.output
@@ -346,7 +333,7 @@ fn body_handler(path string, body string, n int) int {
 	mut sink := 0
 	for _ in 0 .. n {
 		mut c := fixture(path: path, body: body)
-		sink += c.req.body_str().len
+		sink += c.req.body_str() or { '' }.len
 	}
 	return sink
 }
@@ -387,7 +374,7 @@ fn test_reset_drops_request_data() {
 	}
 	assert c.req.header_custom('x-a') == '1'
 	assert c.req.path() == '/x'
-	assert c.req.body_str() == 'hello'
+	assert c.req.body_str()! == 'hello'
 	c.req.expired = true
 
 	c.reset()
@@ -401,7 +388,6 @@ fn test_reset_drops_request_data() {
 	assert !c.req.body_ready
 	assert !c.req.headers_ready
 	assert !c.req.expired, 'reset() must re-arm the expiry guard'
-	assert c.req.raw_body() == 'hello'.bytes(), 'the adapter-owned raw data is still readable'
 	assert c.req.app_ptr == app, 'app_ptr is per-process and survives a reset'
 	assert c.req.param('id') == ''
 	assert c.req.header_custom('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
@@ -463,10 +449,10 @@ fn test_reset_reuses_backing_arrays() {
 fn test_accessors_on_a_context_without_a_request() {
 	c := &Ctx{}
 	assert c.req.path() == '', 'path() on an empty context must be empty'
-	assert c.req.body_str() == '', 'body_str() on an empty context must be empty'
+	assert c.req.body_str()! == '', 'body_str() on an empty context must be empty'
 	assert c.req.query_string() == ''
 	assert c.req.header(.accept) == ''
-	assert c.req.raw_body().len == 0
+	assert c.req.body_str()! == ''
 	assert c.req.raw_header('x').len == 0
 }
 

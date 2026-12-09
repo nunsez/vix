@@ -1,0 +1,378 @@
+module vix
+
+import io
+
+// ChunkReader delivers a body in fixed-size pieces, so a test checks that a
+// handler sees the same bytes whatever chunk boundaries the transport chooses.
+struct ChunkReader {
+mut:
+	data []u8
+	pos  int
+	size int
+}
+
+fn (mut r ChunkReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	end := if r.pos + r.size < r.data.len { r.pos + r.size } else { r.data.len }
+	n := copy(mut buf, r.data[r.pos..end])
+	r.pos += n
+	return n
+}
+
+// body_fixture builds a context whose request carries `source` and no
+// application, so the default limits apply. It is local instead of reusing the
+// `fixture` of `ctx_test.v` because every test file here compiles on its own.
+fn body_fixture(source BodySource) Ctx {
+	raw := &RawRequest{
+		path:   '/body'.bytes()
+		source: source
+	}
+	return Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+}
+
+// BodyState is the app struct of this file: the handlers only read the request.
+@[heap]
+struct BodyState {}
+
+// body_app returns an application with one POST route and `max` as the body limit.
+fn body_app(max i64, handler Handler) !&App {
+	app := new(&BodyState{})
+	app.configure(
+		limits: Limits{
+			max_body_size: max
+		}
+	)
+	app.routes(fn [handler] (mut r Router) ! {
+		r.post('/body', handler)!
+	})!
+	return app
+}
+
+// body_streaming_request builds the adapter-side request of a streamed body that
+// announces `length`.
+fn body_streaming_request(mut reader io.Reader, length i64) &RawRequest {
+	return &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Streaming{
+			reader: reader
+			length: length
+		}
+	}
+}
+
+// body_status_of runs `read` and returns the status of the `HttpError` it failed
+// with, or 0 when it did not fail.
+fn body_status_of(read fn () !) int {
+	mut status := 0
+	read() or {
+		if err is HttpError {
+			status = err.status
+		}
+	}
+	return status
+}
+
+fn test_body_str_caches_the_buffered_body() {
+	mut raw := &RawRequest{
+		path:   '/x'.bytes()
+		source: Buffered{
+			data: 'hello'.bytes()
+		}
+	}
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	assert c.req.body_str()! == 'hello'
+	raw.source = Buffered{
+		data: 'jello'.bytes()
+	}
+	assert c.req.body_str()! == 'hello', 'the first read is the cached one'
+	assert c.req.cached_body == 'hello'
+}
+
+fn test_body_reader_reads_a_buffered_body() {
+	mut c := body_fixture(Buffered{
+		data: 'hello'.bytes()
+	})
+	mut reader := c.req.body_reader() or { panic(err) }
+	assert body_read_all(mut reader) == 'hello'
+}
+
+fn test_body_reader_reads_a_stream_across_chunk_boundaries() {
+	mut c := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: 'hello world'.bytes()
+			size: 3
+		}
+		length: -1
+	})
+	mut reader := c.req.body_reader() or { panic(err) }
+	assert body_read_all(mut reader) == 'hello world'
+}
+
+fn test_body_str_reads_a_stream() {
+	mut c := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: 'hello world'.bytes()
+			size: 4
+		}
+		length: 11
+	})
+	assert c.req.body_str()! == 'hello world'
+}
+
+fn test_body_str_reads_a_stream_of_unknown_length() {
+	mut c := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: 'hello world'.bytes()
+			size: 5
+		}
+		length: -1
+	})
+	assert c.req.body_str()! == 'hello world'
+}
+
+fn test_the_body_is_read_once() {
+	mut c := body_fixture(Buffered{
+		data: 'hello'.bytes()
+	})
+	_ := c.req.body_reader() or { panic(err) }
+	assert body_status_of(fn [mut c] () ! {
+		c.req.body_str()!
+	}) == 500, 'a second read of the body is a handler bug'
+}
+
+fn test_body_str_consumes_the_one_body_source() {
+	mut c := body_fixture(Buffered{
+		data: 'hello'.bytes()
+	})
+	assert c.req.body_str()! == 'hello'
+	assert body_status_of(fn [mut c] () ! {
+		c.req.body_reader()!
+	}) == 500, 'body_str() and body_reader() share the one source'
+}
+
+fn test_body_length_is_the_buffer_or_the_declared_length() {
+	buffered := &RawRequest{
+		source: Buffered{
+			data: 'hello'.bytes()
+		}
+	}
+	assert buffered.body_length() == 5
+	mut chunk := ChunkReader{
+		data: 'hello'.bytes()
+		size: 2
+	}
+	streamed := body_streaming_request(mut chunk, 5)
+	assert streamed.body_length() == 5
+	unknown := body_streaming_request(mut chunk, -1)
+	assert unknown.body_length() == -1
+}
+
+fn test_a_buffered_body_over_the_limit_is_a_413() {
+	app := body_app(4, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	raw := &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Buffered{
+			data: '0123456789'.bytes()
+		}
+	}
+	resp := app.serve(raw)
+	assert resp.status == 413, 'expected 413, got ${resp.status}'
+}
+
+fn test_a_declared_body_over_the_limit_is_refused_before_it_is_read() {
+	app := body_app(4, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	mut chunk := ChunkReader{
+		data: '0123456789'.bytes()
+		size: 3
+	}
+	raw := body_streaming_request(mut chunk, 10)
+	resp := app.serve(raw)
+	assert resp.status == 413, 'expected 413, got ${resp.status}'
+	assert chunk.pos == 0, 'the declared length must be refused before a byte is read'
+}
+
+fn test_a_streamed_body_over_the_limit_is_a_413() {
+	app := body_app(4, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	mut chunk := ChunkReader{
+		data: '0123456789'.bytes()
+		size: 3
+	}
+	raw := body_streaming_request(mut chunk, -1)
+	resp := app.serve(raw)
+	assert resp.status == 413, 'expected 413, got ${resp.status}'
+}
+
+fn test_a_reused_raw_request_reads_its_body_again() {
+	app := body_app(1 << 20, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	raw := &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Buffered{
+			data: 'hi'.bytes()
+		}
+	}
+	assert body_reply_text(app.serve(raw)) == 'hi'
+	assert body_reply_text(app.serve(raw)) == 'hi', 'the dispatcher re-arms the body for the next request'
+}
+
+fn test_a_request_without_a_body_is_empty() {
+	raw := &RawRequest{}
+	assert raw.body_length() == 0
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	assert c.req.body_str()! == ''
+	mut empty := Ctx{}
+	assert empty.req.body_str()! == ''
+	mut reader := empty.req.body_reader() or { panic(err) }
+	assert body_read_all(mut reader) == ''
+}
+
+fn test_a_streamed_reader_over_the_limit_is_a_413() {
+	app := body_app(4, fn (mut c Ctx) ! {
+		mut reader := c.req.body_reader()!
+		mut buf := []u8{len: 16}
+		// The reader stops at the limit itself: the handler never sees the end of
+		// the body, it sees the `413` the limiter returns.
+		for {
+			reader.read(mut buf)!
+		}
+	})!
+	mut chunk := ChunkReader{
+		data: '0123456789'.bytes()
+		size: 3
+	}
+	resp := app.serve(body_streaming_request(mut chunk, -1))
+	assert resp.status == 413, 'expected 413, got ${resp.status}'
+	assert chunk.pos == 6, 'the limiter stops as soon as the limit is crossed'
+}
+
+fn test_a_body_longer_than_it_announced_is_read_whole() {
+	app := body_app(1 << 20, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	mut chunk := ChunkReader{
+		data: '0123456789'.bytes()
+		size: 3
+	}
+	resp := app.serve(body_streaming_request(mut chunk, 4))
+	assert body_reply_text(resp) == '0123456789'
+}
+
+fn test_a_body_shorter_than_it_announced_is_read_whole() {
+	app := body_app(1 << 20, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	mut chunk := ChunkReader{
+		data: '0123'.bytes()
+		size: 3
+	}
+	resp := app.serve(body_streaming_request(mut chunk, 10))
+	assert body_reply_text(resp) == '0123'
+}
+
+fn test_a_huge_declared_length_does_not_reserve_the_buffer() {
+	app := body_app(16 << 20, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	mut chunk := ChunkReader{
+		data: 'hi'.bytes()
+		size: 2
+	}
+	if gc_heap_usage().total_bytes == 0 {
+		eprintln('skipping: the heap is not accounted in this build')
+		return
+	}
+	raw := body_streaming_request(mut chunk, 8 << 20)
+	before := gc_heap_usage().total_bytes
+	resp := app.serve(raw)
+	after := gc_heap_usage().total_bytes
+	assert body_reply_text(resp) == 'hi'
+	// The length is the client's number, so it may not be reserved: the body is
+	// two bytes and the buffer grows to that, not to eight megabytes.
+	assert after - before < u64(1 << 20), 'a declared length reserved the buffer: ${after - before} bytes'
+}
+
+fn test_a_refused_body_is_not_marked_as_read() {
+	app := body_app(4, fn (mut c Ctx) ! {})!
+	raw := &RawRequest{
+		source: Buffered{
+			data: '0123456789'.bytes()
+		}
+	}
+	mut c := Ctx{
+		req: Request{
+			raw:     raw
+			app_ptr: app
+		}
+	}
+	assert body_status_of(fn [mut c] () ! {
+		c.req.body_str()!
+	}) == 413
+	assert body_status_of(fn [mut c] () ! {
+		c.req.body_reader()!
+	}) == 413, 'a refused body is still readable, so the second answer is not a 500'
+}
+
+fn test_a_reused_streamed_body_is_read_again() {
+	app := body_app(1 << 20, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_str()!)
+	})!
+	mut chunk := ChunkReader{
+		data: 'hello'.bytes()
+		size: 2
+	}
+	raw := body_streaming_request(mut chunk, -1)
+	assert body_reply_text(app.serve(raw)) == 'hello'
+	chunk.pos = 0
+	assert body_reply_text(app.serve(raw)) == 'hello', 'the dispatcher re-arms a streamed body too'
+}
+
+// body_reply_text returns the text of a text body, or `''` for any other variant.
+fn body_reply_text(r Reply) string {
+	match r.body {
+		Text { return r.body.value }
+		else { return '' }
+	}
+}
+
+// body_read_all reads a body source to the end.
+fn body_read_all(mut reader io.Reader) string {
+	mut out := []u8{}
+	mut buf := []u8{len: 16}
+	for {
+		n := reader.read(mut buf) or {
+			if err is io.Eof {
+				break
+			}
+			panic(err)
+		}
+		if n == 0 {
+			break
+		}
+		out << buf[..n]
+	}
+	return out.bytestr()
+}

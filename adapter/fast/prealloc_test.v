@@ -34,7 +34,7 @@ fn build_prealloc() !&vix.App {
 			c.resp.text('ok')
 		})!
 		r.post('/body', fn (mut c vix.Ctx) ! {
-			c.resp.text(c.req.body_str())
+			c.resp.text(c.req.body_str()!)
 		})!
 		r.get('/events', fn (mut c vix.Ctx) ! {
 			c.resp.sse(fn (mut w vix.StreamWriter) ! {

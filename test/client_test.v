@@ -23,7 +23,7 @@ fn fixture() !&vix.App {
 			c.resp.text(c.req.query('page'))
 		})!
 		r.post('/echo', fn (mut c vix.Ctx) ! {
-			c.resp.text(c.req.body_str())
+			c.resp.text(c.req.body_str()!)
 		})!
 		r.post('/typed', fn (mut c vix.Ctx) ! {
 			c.resp.status(201)
@@ -32,7 +32,7 @@ fn fixture() !&vix.App {
 			})
 		})!
 		r.post('/raw', fn (mut c vix.Ctx) ! {
-			c.resp.text('${c.req.body_str().len}')
+			c.resp.text('${c.req.body_str()!.len}')
 		})!
 		r.get('/file', fn (mut c vix.Ctx) ! {
 			c.resp.file('/dev/null')
@@ -94,6 +94,15 @@ fn test_a_raw_body_reaches_the_handler() {
 	assert c.json(User{
 		name: 'ada'
 	}).body('ab'.bytes()).post('/raw').text() == '2'
+}
+
+fn test_a_streamed_body_reaches_the_handler_in_pieces() {
+	mut c := new(fixture()!)
+	// The same body, delivered two bytes at a time: the handler reads the same
+	// string a buffered adapter would hand it.
+	assert c.body('abcdef'.bytes()).stream_body(2).post('/echo').text() == 'abcdef'
+	// The option belongs to one request.
+	assert c.body('xy'.bytes()).post('/echo').text() == 'xy'
 }
 
 fn test_a_file_body_is_visible_in_the_raw_response() {
@@ -179,6 +188,10 @@ fn test_ten_thousand_requests_do_not_grow_the_heap() {
 	for _ in 0 .. 1_000 {
 		c.get('/query?page=2')
 	}
+	// Collect what the warmup and the tests before this one left behind, so the
+	// baseline is the steady state of the collector and not the garbage of the
+	// whole file.
+	gc_collect()
 	// Two equal batches after the warmup. A per-request leak grows the second
 	// batch as much as the first; the collector settling shows up as a large
 	// first batch and a flat or negative second one — measured 667 KB then

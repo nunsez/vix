@@ -250,7 +250,11 @@ fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest) ! {
 		length := dechunk(mut body)!
 		body = body[..length]
 	}
-	raw.body = body
+	// The transport buffers the whole body before the handler runs, so the body is
+	// a `Buffered` source and nothing is allocated to describe it.
+	raw.source = vix.Buffered{
+		data: body
+	}
 	// fasthttp exposes the header block but not its line count, so the adapter
 	// leaves `header_count` at zero and the dispatcher counts the block itself.
 	// Duplicating the scan here would not make it cheaper, only harder to keep in

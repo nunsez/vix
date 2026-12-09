@@ -77,10 +77,10 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 			})
 		})!
 		r.post('/body', fn (mut c vix.Ctx) ! {
-			c.resp.text(c.req.body_str())
+			c.resp.text(c.req.body_str()!)
 		})!
 		r.post('/raw-body', fn (mut c vix.Ctx) ! {
-			c.resp.text(c.req.raw_body().bytestr())
+			c.resp.text(c.req.body_str()!)
 		})!
 		r.get('/range', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.header(.range))
@@ -716,14 +716,29 @@ fn test_map_request_borrows_the_body() {
 	req := fasthttp.decode_http_request('POST /upload HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello'.bytes())!
 	mut raw := vix.RawRequest{}
 	map_request(mut raw, req)!
-	assert raw.body == 'hello'.bytes(), 'expected the body, got ${raw.body.bytestr()}'
+	assert raw.body_length() == 5, 'expected the body, got ${raw.body_length()} bytes'
+	match raw.source {
+		vix.Buffered {
+			assert raw.source.data == 'hello'.bytes()
+		}
+		else {
+			assert false, 'expected a buffered body'
+		}
+	}
 }
 
 fn test_map_request_decodes_a_chunked_body() {
 	req := fasthttp.decode_http_request('POST /upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n'.bytes())!
 	mut raw := vix.RawRequest{}
 	map_request(mut raw, req)!
-	assert raw.body == 'Wikipedia'.bytes(), 'expected the decoded body, got ${raw.body.bytestr()}'
+	match raw.source {
+		vix.Buffered {
+			assert raw.source.data == 'Wikipedia'.bytes(), 'expected the decoded body'
+		}
+		else {
+			assert false, 'expected a buffered body'
+		}
+	}
 }
 
 fn test_chunked_request_reads_the_header_name() {

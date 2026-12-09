@@ -51,7 +51,7 @@ fn test_map_request_bench() {
 		sw := time.new_stopwatch()
 		for _ in 0 .. map_bench_iters {
 			map_request(mut raw, req) or {}
-			sink += raw.path.len + raw.query.len + raw.headers.len + raw.body.len
+			sink += raw.path.len + raw.query.len + raw.headers.len + int(raw.body_length())
 		}
 		ns := sw.elapsed().nanoseconds() / map_bench_iters
 		println('pass ${pass}: map_request ${ns:3d} ns/op (checksum ${sink})')

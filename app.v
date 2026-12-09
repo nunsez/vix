@@ -495,6 +495,9 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.reset()
 	c.req.app_ptr = a
 	c.req.raw = raw
+	// The body source belongs to one request, so a reused RawRequest must not
+	// carry the "already read" mark into the next one.
+	c.req.raw.body_taken = false
 	defer {
 		a.finish(mut c)
 	}
@@ -537,7 +540,7 @@ fn (a &App) serve_terminal(mut c Ctx) ! {
 	if err := limits.headers_error(count, raw.headers.len) {
 		return err
 	}
-	if err := limits.body_error(i64(raw.body.len)) {
+	if err := limits.body_error(raw.body_length()) {
 		return err
 	}
 	a.dispatch_into(mut c) or {

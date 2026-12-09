@@ -42,7 +42,9 @@ fn limit_request(path string, headers string, body string) &RawRequest {
 		method:  'GET'.bytes()
 		path:    path.bytes()
 		headers: headers.bytes()
-		body:    body.bytes()
+		source:  BodySource(Buffered{
+			data: body.bytes()
+		})
 	}
 }
 

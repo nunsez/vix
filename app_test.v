@@ -428,7 +428,9 @@ fn test_a_global_middleware_sees_a_limit_rejection() {
 		}
 	)
 	mut raw := raw_request('POST', '/x')
-	raw.body = []u8{len: 8}
+	raw.source = Buffered{
+		data: []u8{len: 8}
+	}
 	resp := app.serve(raw)
 	assert resp.status == 413, 'expected 413, got ${resp.status}'
 	assert rec.paths == ['/x'], 'expected the 413 in the chain, got ${rec.paths}'

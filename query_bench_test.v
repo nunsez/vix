@@ -18,7 +18,9 @@ fn bench_fixture() Ctx {
 		path:    '/a/b/c'.bytes()
 		query:   bench_query.bytes()
 		headers: bench_headers.bytes()
-		body:    'hello world'.bytes()
+		source:  BodySource(Buffered{
+			data: 'hello world'.bytes()
+		})
 	}
 	return Ctx{
 		req: Request{
@@ -33,6 +35,48 @@ fn bench_iters() int {
 
 fn report(name string, total_ns i64, n int) {
 	println('${name}: ${f64(total_ns) / f64(n):.1f} ns/op')
+}
+
+// bench_body_read measures the first read of a body, which is the copy a handler
+// pays. The context is rebuilt per iteration so the copy stays inside the loop,
+// and the one-shot flag is re-armed the way the dispatcher does it for a reused
+// request.
+fn bench_body_read(name string, streamed bool) int {
+	payload := []u8{len: 1024, init: u8(65)}
+	mut slice := SliceReader{
+		data: payload
+	}
+	mut raw := &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/b'.bytes()
+	}
+	if streamed {
+		raw.source = Streaming{
+			reader: &slice
+			length: payload.len
+		}
+	} else {
+		raw.source = Buffered{
+			data: payload
+		}
+	}
+	n := 100_000
+	mut sink := 0
+	sw := time.new_stopwatch()
+	for _ in 0 .. n {
+		raw.body_taken = false
+		if streamed {
+			slice.pos = 0
+		}
+		mut c := Ctx{
+			req: Request{
+				raw: raw
+			}
+		}
+		sink += c.req.body_str() or { '' }.len
+	}
+	report(name, sw.elapsed().nanoseconds(), n)
+	return sink
 }
 
 // bench_run returns a checksum so that the measured loop is not optimized away.
@@ -97,7 +141,7 @@ fn test_query_bench() {
 		return c.req.path().len
 	})
 	checksum += bench_run('body_str cached', fn (mut c Ctx) int {
-		return c.req.body_str().len
+		return c.req.body_str()!.len
 	})
 	checksum += bench_run('REJECTED materialize []ParamKV', fn (mut c Ctx) int {
 		return bench_materialize(c.req.raw.query).len
@@ -106,5 +150,7 @@ fn test_query_bench() {
 		v := urllib.parse_query(c.req.raw.query.bytestr()) or { return 0 }
 		return v.len
 	})
+	checksum += bench_body_read('body_str buffered 1 KiB', false)
+	checksum += bench_body_read('body_str streamed 1 KiB', true)
 	println('checksum: ${checksum}')
 }

@@ -6,7 +6,7 @@ Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFIC
 
 ## Progress
 
-**54 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
+**58 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
 update it in the same commit that completes the work — a box ticked without a green gate is a
 lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or superseded (kept for
 history), `[ ]` is open.
@@ -20,7 +20,7 @@ describes the earlier shape, `SPECIFICATION.md` is normative.
 | M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, middleware — everything compiles and is unit-tested |
 | M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
 | M3 Serving | 4–5 | 17 | `App`, limits, test client, real HTTP over fasthttp |
-| M4 Product | 6–8 | 11 | middleware, examples, docs, benchmarks, release |
+| M4 Product | 6–8 | 15 | middleware, request body, examples, docs, benchmarks, release |
 
 ## How to read this file
 
@@ -58,6 +58,7 @@ Global rules:
 | 4 | M3 | App, options, Server, test client, limits | 9 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
 | 5 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
 | 6 | M4 | global chain, middleware (static, logger, cors, ...) | 5 | `v test .` | scope (R4) |
+| 6b | M4 | request body: stream-ready source, `io.Writer`, multipart | 4 | `v test .` + `body_str` cost recorded | body path on the hot path |
 | 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
 | 8 | M4 | release 0.1.0 | 3 | API review, tag | — |
 
@@ -1344,6 +1345,75 @@ v -prod run benchmarks/middleware.v
 
 ---
 
+### Phase 6b — Request body
+
+**Why now.** The adapter hands the dispatcher one `[]u8` and nothing else, so a transport
+that streams cannot exist: there is no seam to stream into, and `body_str` is the only
+accessor. Adding the seam after v0.1 means breaking the public API, and adding it after a
+streaming adapter exists means two request paths. The multipart parser has the same
+property: it can be written once, over a stream, or rewritten later.
+
+**Depends on:** phase 5 (the adapter contract) and phase 6 (the limits, D82).
+
+- [x] **6b.1 Body source and accessors** (D124)
+  `RawRequest.source BodySource` replaces `RawRequest.body`; `Buffered`/`Streaming`,
+  `body_length()`, `body_taken`; `Request.body_reader() !io.Reader` and
+  `body_str() !string`; `raw_body()` removed; the dispatcher checks `body_length()`; the
+  test client gains `stream_body(chunk)` so the streaming path is testable without a socket.
+
+  **Done when:** `v test .` is green, a streamed body split across chunk boundaries reads
+  the same bytes as a buffered one, a streamed body over `max_body_size` is a `413`, a
+  second read is a `500`, and the sizes and the cost are recorded as `E*`.
+
+  **Public API:** `BodySource`, `Buffered`, `Streaming`, `RawRequest.source`,
+  `RawRequest.body_length`, `Request.body_reader`, `Request.body_str` (now `!string`),
+  `vix.test.Client.stream_body`.
+
+- [ ] **6b.2 `io.Writer` for stream producers** (D125)
+  `StreamWriter` is removed and `StreamProducer = fn (mut w io.Writer) !`; the adapter's
+  writer reports the count and writes everything or errors.
+
+  **Done when:** the socket stream tests pass unchanged and `v doc` builds.
+
+  **Public API:** `StreamProducer` (signature changed), `StreamWriter` (removed).
+
+- [ ] **6b.3 `multipart/form-data`**
+  An incremental parser over `io.Reader` that yields parts in wire order, all or nothing:
+  a malformed body is a `400`, never a truncated list. `c.req.multipart(opts) !Multipart`
+  with `MultipartOpts{max_parts, max_part_size, max_filename}` (zero = default, D82's
+  convention), `Part{name, file_name, content_type, size}` with a reader per part, and
+  `Part.save(dir) !string` that sanitises the file name. `vlib/mime/multipart` is not used:
+  it takes the whole body as a `string`, returns a list without an error, has no limits and
+  copies every part.
+
+  **Done when:** a chunked body split at every boundary offset parses identically, a
+  malformed body is a `400`, each limit is a `413`/`400` with its own code, `save` refuses a
+  name that escapes `dir`, and the parser is benchmarked as an `E*` fact.
+
+  **Public API:** `Multipart`, `Part`, `MultipartOpts`, `Request.multipart`.
+
+- [ ] **6b.4 Body docs and example**
+  A README section on reading a body (`body_str` vs `body_reader`) and
+  `examples/upload`: a form field and a file saved to a temp directory.
+
+  **Done when:** `v check-md .` is green, the example builds under `-prod`, and the
+  limitation (the `fasthttp` adapter buffers the whole body; there is no streaming adapter
+  yet) is stated in `README.md`.
+
+  **Public API:** unchanged.
+
+**Gate**
+
+```
+v test .
+v -prod run benchmarks/dispatch.v
+env VIX_BENCH=1 v -prod test query_bench_test.v
+```
+
+**Size:** 6b.1 ~200 lines, 6b.2 ~40 lines, 6b.3 ~500 lines + tests, 6b.4 ~80 lines.
+
+---
+
 ### Phase 7 — Examples, docs, benchmarks, CI
 
 **Why now.** D21 defines "done" as code + tests + README + examples + `v doc` + benchmarks +
@@ -1553,6 +1623,7 @@ gap; a phase with no decision is scope creep.
 | D115 global middleware wraps the dispatcher | 6.4b |
 | D122 CORS middleware, preflight answered before the match | 6.4c |
 | D123 timeout middleware narrows the request deadline, `Request.shorten_deadline` | 6.4d |
+| D124 the request body is a `BodySource`, read once | 6b.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

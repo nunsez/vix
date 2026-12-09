@@ -1,0 +1,232 @@
+module vix
+
+import io
+
+// Buffered is a request body the adapter already holds in memory: the whole body
+// is in `data`, borrowed from the transport buffer and valid only for the
+// request. It is the zero variant of `BodySource`, so a `RawRequest` that sets no
+// body carries an empty one.
+pub struct Buffered {
+pub mut:
+	data []u8
+}
+
+// Streaming is a request body the adapter delivers in chunks. `reader` is the
+// body as the transport hands it over, and `length` is the declared
+// `Content-Length`, or `-1` when the transport does not know it (a chunked
+// request). The length is a hint for the early size check and for sizing the
+// buffer `body_str` fills; the reader is what decides how much actually arrives.
+//
+// The reader must signal the end of the body with `io.Eof`; a read of zero bytes
+// with no error ends the body too, which is the same rule `io.read_all` follows,
+// so a transport that stops early cannot make the body look longer than it is.
+pub struct Streaming {
+pub mut:
+	reader io.Reader
+	length i64
+}
+
+// BodySource is where the request body comes from: the adapter's buffer when the
+// whole body is already in memory, or a stream when the transport delivers it in
+// chunks. Exactly one variant is set, so a body has one representation and no
+// reader ever competes with a buffer.
+//
+// A handler never touches it. `body_str` and `body_reader` are the only readers,
+// and both work the same on either variant: a buffered body is served from memory
+// and a streamed one is read through the transport.
+pub type BodySource = Buffered | Streaming
+
+// body_length returns how many bytes the body holds or announces: the buffer
+// length for a buffered body, the declared length for a stream, or `-1` when the
+// stream's length is unknown. An adapter calls it before it reads anything, so a
+// declared body over the limit is refused without being buffered.
+pub fn (r &RawRequest) body_length() i64 {
+	match r.source {
+		Buffered {
+			return i64(r.source.data.len)
+		}
+		Streaming {
+			return r.source.length
+		}
+	}
+}
+
+// body_reader returns the request body as a stream. It is the only way to read a
+// body that must not be held in memory: a buffered body is served from the
+// adapter's slice, a streamed one straight from the transport.
+//
+// The body is read once. A second call, or a `body_str` call after the body was
+// handed out, is an error instead of a silent empty read. The reader enforces the
+// application's `max_body_size` while it reads, so a streamed body that announces
+// no length cannot exceed the limit either.
+//
+// A handler that reads the body through this reader must not retain it past the
+// request: the transport owns the bytes.
+pub fn (mut c Request) body_reader() !io.Reader {
+	c.check_alive('body_reader')
+	if isnil(c.raw) {
+		return io.Reader(&SliceReader{})
+	}
+	if c.raw.body_taken {
+		return body_consumed_error()
+	}
+	match c.raw.source {
+		Buffered {
+			// A buffered body has a length, so one check decides it and the reader
+			// needs no limiter of its own. The mark is set after the check, so a
+			// refused body is still readable: a handler that catches the `413` gets
+			// the same `413` again, not a `500 body_consumed`.
+			if err := c.body_limit_error(i64(c.raw.source.data.len)) {
+				return err
+			}
+			c.raw.body_taken = true
+			return io.Reader(&SliceReader{
+				data: c.raw.source.data
+			})
+		}
+		Streaming {
+			c.raw.body_taken = true
+			return io.Reader(&LimitReader{
+				stream: c.raw.source.reader
+				limits: c.resolved_limits()
+			})
+		}
+	}
+}
+
+// body_str returns the request body as text, read once per request and cached.
+// It is the accessor for a body a handler needs whole — a JSON payload, a form —
+// and it is bounded by the application's `max_body_size`: a buffered body is
+// checked before it is copied, a streamed one is read under the same limit and a
+// body over it is the same `413` the dispatcher would have answered.
+//
+// It shares the one body source with `body_reader`, so a handler uses one or the
+// other, never both.
+pub fn (mut c Request) body_str() !string {
+	c.check_alive('body_str')
+	if c.body_ready {
+		return c.cached_body
+	}
+	if isnil(c.raw) {
+		return ''
+	}
+	if c.raw.body_taken {
+		return body_consumed_error()
+	}
+	match c.raw.source {
+		Buffered {
+			if err := c.body_limit_error(i64(c.raw.source.data.len)) {
+				return err
+			}
+			c.raw.body_taken = true
+			c.cached_body = c.raw.source.data.bytestr()
+		}
+		Streaming {
+			mut reader := c.body_reader()!
+			c.cached_body = read_body_str(mut reader, c.raw.source.length)!
+		}
+	}
+	c.body_ready = true
+	return c.cached_body
+}
+
+// body_consumed_error is the failure of a second read of a body that was already
+// handed out. It is a handler bug, not a client error: the body is one stream and
+// the framework does not buffer it twice behind the handler's back.
+fn body_consumed_error() IError {
+	return fail(
+		status:  500
+		code:    'body_consumed'
+		message: 'the request body was already read; body_reader() and body_str() may be called once'
+	)
+}
+
+// resolved_limits is the application's resolved limits, or the defaults when the
+// request has no application behind it, as in a unit test that builds a `Ctx` by
+// hand.
+fn (c &Request) resolved_limits() Limits {
+	if isnil(c.app_ptr) {
+		return Limits{}.resolved()
+	}
+	return c.app_ptr.limits
+}
+
+// body_limit_error is the `413` a body of `length` bytes violates, or none.
+fn (c &Request) body_limit_error(length i64) ?HttpError {
+	if isnil(c.app_ptr) {
+		return Limits{}.check_body_size(length)
+	}
+	return c.app_ptr.limits.body_error(length)
+}
+
+// read_body_str reads a body source into a string. `hint` is the declared length:
+// the output buffer is reserved for it up to `body_reserve`, so a body that
+// arrives as announced is read without a single reallocation. A body longer than
+// announced, or one with no length at all, still reads to its end, which the limit
+// check caps.
+//
+// The reservation is bounded on purpose. `hint` is a number the client chose, so
+// trusting it would let a request with a large `Content-Length` and an empty body
+// allocate that much before a byte arrives.
+fn read_body_str(mut reader io.Reader, hint i64) !string {
+	mut out := []u8{len: 0, cap: if hint > 0 && hint <= body_reserve { int(hint) } else { 0 }}
+	mut chunk := []u8{len: body_chunk}
+	for {
+		n := reader.read(mut chunk) or {
+			if err is io.Eof {
+				break
+			}
+			return err
+		}
+		if n == 0 {
+			break
+		}
+		unsafe { out.push_many(chunk.data, n) }
+	}
+	return out.bytestr()
+}
+
+// body_chunk is how much a streamed body is read at a time: small enough to stay
+// in cache, large enough that a big body costs few reads.
+const body_chunk = 8 * 1024
+
+// body_reserve is the most a declared length may pre-allocate. A larger body is
+// still read whole; it just grows the buffer instead of reserving it up front.
+const body_reserve = 64 * 1024
+
+// SliceReader is an `io.Reader` over a body the adapter already buffered. It
+// copies, so the caller never holds a slice the transport may reuse.
+struct SliceReader {
+mut:
+	data []u8
+	pos  int
+}
+
+fn (mut r SliceReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+// LimitReader caps a streamed body at the application limit. It is the one place
+// the limit is enforced while reading, because the dispatcher's check runs before
+// a byte arrives and a stream may announce no length at all.
+struct LimitReader {
+mut:
+	stream io.Reader
+	read   i64
+	limits Limits // resolved, so the check reads no defaults
+}
+
+fn (mut l LimitReader) read(mut buf []u8) !int {
+	mut stream := l.stream
+	n := stream.read(mut buf) or { return err }
+	l.read += n
+	if err := l.limits.body_error(l.read) {
+		return err
+	}
+	return n
+}

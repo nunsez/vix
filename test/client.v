@@ -1,5 +1,6 @@
 module test
 
+import io
 import json2
 import strings
 import vix
@@ -28,6 +29,10 @@ mut:
 	headers []vix.HeaderKV
 	cookies []string
 	payload []u8
+	// stream_chunk is the size of the pieces the body is delivered in when it is
+	// sent as a stream. Zero sends the body buffered, which is what an adapter
+	// that buffers the whole request does.
+	stream_chunk int
 }
 
 // new returns a client bound to `app`. The application must have its routes
@@ -104,6 +109,16 @@ pub fn (mut c Client) body(data []u8) &Client {
 	return c
 }
 
+// stream_body delivers the body in pieces of `chunk` bytes instead of one buffer,
+// so a handler is checked against a transport that streams: the same body, the
+// same dispatch, a different `BodySource`. A non-positive size restores the
+// buffered default. It is the only way to exercise the streaming path without a
+// socket.
+pub fn (mut c Client) stream_body(chunk int) &Client {
+	c.stream_chunk = if chunk > 0 { chunk } else { 0 }
+	return c
+}
+
 // json encodes `body` as the request body and sets the content type. The value
 // must be encodable by `json2`.
 pub fn (mut c Client) json[T](body T) &Client {
@@ -135,12 +150,26 @@ pub fn (mut c Client) form(fields map[string]string) &Client {
 // next request starts clean.
 fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 	path, query := split_target(target)
+	payload := c.payload.clone()
+	source := if c.stream_chunk > 0 {
+		vix.BodySource(vix.Streaming{
+			reader: &ChunkReader{
+				data: payload
+				size: c.stream_chunk
+			}
+			length: payload.len
+		})
+	} else {
+		vix.BodySource(vix.Buffered{
+			data: payload
+		})
+	}
 	raw := &vix.RawRequest{
 		method:       method.str().bytes()
 		path:         path.bytes()
 		query:        query.bytes()
 		headers:      c.raw_headers()
-		body:         c.payload.clone()
+		source:       source
 		header_count: c.header_count()
 	}
 	c.app.serve_into(mut c.ctx, raw)
@@ -149,6 +178,7 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 	c.headers.clear()
 	c.cookies.clear()
 	c.payload = []u8{}
+	c.stream_chunk = 0
 	return &TestResponse{
 		response: response
 		headers:  headers
@@ -183,6 +213,26 @@ fn (c &Client) raw_headers() []u8 {
 		sb.write_string('\r\n')
 	}
 	return sb.str().bytes()
+}
+
+// ChunkReader is the `io.Reader` of a streamed test body: it hands the payload
+// over in pieces of `size` bytes, so a handler that reads a stream is checked
+// against a chunk boundary it did not choose.
+struct ChunkReader {
+mut:
+	data []u8
+	pos  int
+	size int
+}
+
+fn (mut r ChunkReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	end := if r.pos + r.size < r.data.len { r.pos + r.size } else { r.data.len }
+	n := copy(mut buf, r.data[r.pos..end])
+	r.pos += n
+	return n
 }
 
 const hex_digits = '0123456789ABCDEF'

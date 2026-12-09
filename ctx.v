@@ -7,6 +7,11 @@ import time
 // RawRequest is the adapter-owned request data borrowed for one request. The
 // adapter keeps it on the heap and reuses it across requests, so a handler must
 // not retain its slices.
+//
+// The body is a `BodySource`: the adapter sets `Buffered` when it already holds
+// the whole body and `Streaming` when the transport delivers it in chunks, so a
+// transport that streams and one that buffers drive the same handler code. The
+// dispatcher re-arms `body_taken` for every request, so a reused struct is safe.
 @[heap]
 pub struct RawRequest {
 pub mut:
@@ -14,11 +19,15 @@ pub mut:
 	path    []u8
 	query   []u8
 	headers []u8 // raw header block, "Name: value\r\n" lines
-	body    []u8
+	source  BodySource
 	// header_count is the number of lines in `headers`, which the adapter knows
 	// from its own parse. Zero means "not supplied" and the dispatcher counts the
 	// lines itself, so a hand-built request is still checked.
 	header_count int
+	// body_taken records that the body has been handed to the handler. The body
+	// is read once, and the flag is what turns a second read into an error instead
+	// of an empty one.
+	body_taken bool
 }
 
 // Request is the input half of a `Ctx`: the borrowed adapter data, the path and
@@ -287,37 +296,13 @@ pub fn (mut c Request) path() string {
 	return c.cached_path
 }
 
-// body_str returns the request body as text, copied once per request and
-// cached. A context with no request behind it returns `''`.
-pub fn (mut c Request) body_str() string {
-	if !c.body_ready {
-		if isnil(c.raw) {
-			return ''
-		}
-		c.cached_body = c.raw.body.bytestr()
-		c.body_ready = true
-	}
-	return c.cached_body
-}
-
-// raw_body returns the request body borrowed from the adapter, without the
-// copy body_str() makes. It is valid only inside the handler: the adapter
-// overwrites the buffer on the next request, and a retained `[]u8` is not
-// caught by the expiry guard, so it silently changes. Prefer body_str().
-pub fn (c &Request) raw_body() []u8 {
-	c.check_alive('raw_body')
-	if isnil(c.raw) {
-		return []u8{}
-	}
-	return c.raw.body
-}
-
 // raw_header returns the value of a request header borrowed from the adapter,
 // without the copy header_custom() makes. It takes a string for every name,
 // including the ones `HeaderName` covers, because it exists for the headers
 // that have no enum value. Matching is ASCII case-insensitive and a repeated
-// header yields the first value. The lifetime rule of raw_body() applies: read
-// it inside the handler and do not retain the slice.
+// header yields the first value. The slice is valid only inside the handler: the
+// adapter overwrites its buffer on the next request, so read it and do not retain
+// it.
 pub fn (c &Request) raw_header(name string) []u8 {
 	c.check_alive('raw_header')
 	if isnil(c.raw) {

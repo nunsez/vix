@@ -10,8 +10,21 @@ The first release is `0.1.0`.
 
 ## [Unreleased]
 
+### Added
+
+- **A request body can be a stream.** `RawRequest.source` is a `BodySource` — `Buffered` or
+  `Streaming` — so a transport that delivers the body in chunks drives the same handler as
+  one that buffers it. `Request.body_reader()` returns the body as an `io.Reader`, and
+  `vix.test` gained `stream_body(chunk)` to exercise that path without a socket. The body
+  limit is enforced while a stream is read, so a chunked body that announces no length is
+  capped too.
+
 ### Changed
 
+- **`Request.body_str()` returns `!string`, and `Request.raw_body()` is removed.** The body
+  is read once: a second read is a `500 body_consumed` instead of an empty body. A body over
+  `max_body_size` is the usual `413`, whether it was buffered or streamed. A handler that
+  wants the bytes without a copy uses `body_reader()` with `io.read_all`.
 - **`StaticOpts.gzip` is `StaticOpts.encoders`.** A mount takes a list of `Encoder{name,
   encode}` instead of one bool, answers with the coding the request rates highest, and falls
   back to the next one in the list. The middleware imports no codec: gzip, zstd and brotli are
