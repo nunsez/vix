@@ -1204,13 +1204,26 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   block; the logger and `request_id` tests assert that a 404 is seen. The in-process request is
   200 ns against 192 ns (E145).
 
-- [ ] **6.4c `cors/`** — blocked by 6.4b.
+- [x] **6.4c `cors/`**
   A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
   `pub fn new(opts CorsOpts) vix.Middleware`, called as `cors.new(...)`. A preflight reaches the
   chain only once global middleware wraps the dispatcher, so this lands after 6.4b and the test
   needs no `OPTIONS` route.
 
   **Done when:** it has a test that covers a preflight `OPTIONS`.
+
+  Delivered as `CorsOpts{origins, methods, headers, expose_headers, credentials, max_age}` and
+  `cors.new` (D122). A granted request gets `Access-Control-Allow-Origin` on every answer, an
+  error included; a granted preflight is answered `204` by the middleware before the match, so
+  no `OPTIONS` route is needed, while a preflight for an unlisted method or header falls through
+  to the router without a grant. The test covers a preflight, an unlisted origin, a configured
+  header list, a refused method, credentials, `expose_headers`, `max_age: 0`, a grant on a 404
+  and a 500, the startup checks, a preflight that precedes an explicit `OPTIONS` route, and the
+  missing `Allow-Headers` when nothing is requested. `cors_bench_test.v` prices a grant and a
+  preflight (E146). `HeaderName` gains the eight `access_control_*` names, so the middleware
+  spells no header name as a string.
+
+  **Public API:** `new`, `CorsOpts`; `HeaderName` gains the `access_control_*` members.
 
 - [ ] **6.4d `timeout/`**
   A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
@@ -1524,6 +1537,7 @@ gap; a phase with no decision is scope creep.
 | D113 panic recovery stays in the dispatcher, no `recover` middleware | 4.9, 6.3 (removed) |
 | D114 request id middleware, durable response headers, `vix.uuidv7` | 6.4a |
 | D115 global middleware wraps the dispatcher | 6.4b |
+| D122 CORS middleware, preflight answered before the match | 6.4c |
 
 ## Deferred design note — OpenAPI (v0.2)
 
