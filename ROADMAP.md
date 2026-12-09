@@ -1386,7 +1386,7 @@ property: it can be written once, over a stream, or rewritten later.
 
   **Public API:** `StreamProducer` (signature changed), `StreamWriter` (removed).
 
-- [ ] **6b.3 `multipart/form-data`**
+- [x] **6b.3 `multipart/form-data`**
   An incremental parser over `io.Reader` that yields parts in wire order, all or nothing:
   a malformed body is a `400`, never a truncated list. `c.req.multipart() !Multipart`,
   `Part{name, file_name, content_type, data []u8}` and `Part.save(dir) !string` that
@@ -1396,13 +1396,26 @@ property: it can be written once, over a stream, or rewritten later.
   `MultipartOpts` (D127). `vlib/mime/multipart` is not used: it takes the whole body as a
   `string`, returns a list without an error, has no limits and copies every part.
 
-  **Open:** whether a streamed part is materialised in memory like a buffered one, or
-  written to disk as it arrives, so an upload is bounded by the disk and not by
-  `max_body_size`.
+  A streamed part is materialised in memory under `max_body_size`, like a buffered one:
+  v0.1 has no disk-backed upload, so the limit is the only bound and there is no second
+  storage path. A disk-bounded upload stays out of scope.
 
   **Done when:** a chunked body split at every boundary offset parses identically, a
   malformed body is a `400`, an over-limit body is the `413` the dispatcher already owns,
   `save` refuses a name that escapes `dir`, and the parser is benchmarked as an `E*` fact.
+
+  Delivered as `multipart.v` with `Multipart`, `Part` and `Request.multipart`, a scanner
+  that walks the body bytes once and views each part in place, and `Part.save`, which refuses a
+  name with a separator, a NUL byte, a colon or a dot segment. `Content-Type` and
+  `Content-Disposition` are scanned as byte ranges and only the strings a part exposes are
+  copied, so a two-part form allocates its parts slice and those strings and nothing per part
+  body; `multipart_find` searches with the stdlib
+  byte scanner, because a V array slice is a copy and the first per-byte version cost 54 µs
+  for a 64 KiB part (E150). The tests cover a buffered body, the same form split at every
+  offset, preamble and epilogue, empty and binary parts, an escaped file name, six malformed
+  bodies, a missing or bad `Content-Type`, the 413 on both sources, the 500 on a second
+  read, and `save`; `multipart_bench_test.v` prices the parser, the buffered accessor and
+  the streamed accessor.
 
   **Public API:** `Multipart`, `Part`, `Request.multipart`.
 
