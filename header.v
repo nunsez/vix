@@ -11,6 +11,14 @@ pub enum HeaderName {
 	accept
 	accept_encoding
 	accept_ranges
+	access_control_allow_credentials
+	access_control_allow_headers
+	access_control_allow_methods
+	access_control_allow_origin
+	access_control_expose_headers
+	access_control_max_age
+	access_control_request_headers
+	access_control_request_method
 	allow
 	authorization
 	cache_control
@@ -44,6 +52,14 @@ pub fn (h HeaderName) str() string {
 		.accept { 'Accept' }
 		.accept_encoding { 'Accept-Encoding' }
 		.accept_ranges { 'Accept-Ranges' }
+		.access_control_allow_credentials { 'Access-Control-Allow-Credentials' }
+		.access_control_allow_headers { 'Access-Control-Allow-Headers' }
+		.access_control_allow_methods { 'Access-Control-Allow-Methods' }
+		.access_control_allow_origin { 'Access-Control-Allow-Origin' }
+		.access_control_expose_headers { 'Access-Control-Expose-Headers' }
+		.access_control_max_age { 'Access-Control-Max-Age' }
+		.access_control_request_headers { 'Access-Control-Request-Headers' }
+		.access_control_request_method { 'Access-Control-Request-Method' }
 		.allow { 'Allow' }
 		.authorization { 'Authorization' }
 		.cache_control { 'Cache-Control' }
