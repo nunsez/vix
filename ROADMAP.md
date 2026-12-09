@@ -1415,9 +1415,11 @@ property: it can be written once, over a stream, or rewritten later.
   offset, preamble and epilogue, empty and binary parts, an escaped file name, six malformed
   bodies, a missing or bad `Content-Type`, the 413 on both sources, the 500 on a second
   read, and `save`; `multipart_bench_test.v` prices the parser, the buffered accessor and
-  the streamed accessor.
+  the streamed accessor. `Multipart.field` and `Multipart.file` are the named lookups over
+  the slice, so the common one-field/one-file handler does not write the loop (D129).
 
-  **Public API:** `Multipart`, `Part`, `Request.multipart`.
+  **Public API:** `Multipart`, `Part`, `Multipart.field`, `Multipart.file`,
+  `Request.multipart`.
 
 - [ ] **6b.4 Body docs and example**
   A README section on reading a body (`body_str` vs `body_reader`) and

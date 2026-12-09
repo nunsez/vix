@@ -80,6 +80,38 @@ pub fn (mut c Request) multipart() !Multipart {
 	}
 }
 
+// field returns the value of the first plain part named `name`, as a string. A
+// part with a file name is not a field, so `field('avatar')` is `none` for an
+// upload; use `file` for that. An absent field and an empty one are different
+// answers, which is why the result is an Option: an empty value is `some('')`.
+//
+// The value is copied into the string; a handler that wants the bytes without
+// the copy reads `Part.data` from `parts`.
+pub fn (m &Multipart) field(name string) ?string {
+	for i in 0 .. m.parts.len {
+		part := m.parts[i]
+		if part.file_name == '' && part.name == name {
+			return part.data.bytestr()
+		}
+	}
+	return none
+}
+
+// file returns the first part named `name` that carries a file name, which is
+// the upload half of a form. A plain field is not a file, so `file('title')` is
+// `none`; `field` is the accessor for that. The part is returned by value: its
+// `data` is still the view into the body, and the caller does not hold a pointer
+// into the form.
+pub fn (m &Multipart) file(name string) ?Part {
+	for i in 0 .. m.parts.len {
+		part := m.parts[i]
+		if part.file_name != '' && part.name == name {
+			return part
+		}
+	}
+	return none
+}
+
 // save writes the part to `dir` under its file name and returns the path. It is
 // the upload half of a form: a part with no file name is an error, and a name
 // that could leave `dir` — a path separator, a drive or a `.`/`..` segment — is

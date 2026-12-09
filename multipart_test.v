@@ -131,6 +131,45 @@ fn test_multipart_parses_a_buffered_body() {
 	assert form.parts[1].data == 'file bytes'.bytes()
 }
 
+fn test_multipart_looks_up_a_field_and_a_file_by_name() {
+	mut c := multipart_ctx(Buffered{
+		data: multipart_body()
+	})
+	form := c.req.multipart()!
+	assert form.field('title') or { 'absent' } == 'hello'
+	if _ := form.field('file') {
+		assert false, 'a file part is not a field'
+	}
+	if _ := form.file('title') {
+		assert false, 'a plain field is not a file'
+	}
+	part := form.file('file') or { panic('the file part is missing') }
+	assert part.file_name == 'a.txt'
+	assert part.data == 'file bytes'.bytes()
+	if _ := form.field('missing') {
+		assert false, 'an absent field returned a value'
+	}
+	if _ := form.file('missing') {
+		assert false, 'an absent file returned a value'
+	}
+}
+
+fn test_multipart_field_returns_the_first_part_and_an_empty_value() {
+	body := ('--${mp_boundary}\r\n' +
+		'Content-Disposition: form-data; name="dup"\r\n\r\nfirst\r\n' +
+		'--${mp_boundary}\r\n' +
+		'Content-Disposition: form-data; name="empty"\r\n\r\n\r\n' +
+		'--${mp_boundary}\r\n' +
+		'Content-Disposition: form-data; name="dup"\r\n\r\nsecond\r\n' +
+		'--${mp_boundary}--\r\n').bytes()
+	mut c := multipart_ctx(Buffered{
+		data: body
+	})
+	form := c.req.multipart()!
+	assert form.field('dup') or { '' } == 'first'
+	assert form.field('empty') or { 'absent' } == ''
+}
+
 fn test_multipart_views_a_buffered_body_in_place() {
 	mut body := multipart_body()
 	mut c := multipart_ctx(Buffered{
