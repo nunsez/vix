@@ -21,17 +21,17 @@ pub struct Path {
 // arguments of a `@[params]` struct are checked by the compiler:
 //
 //	r.get('/health', h)
-//	r.get('/users', h, name: 'users', plugs: [auth])
+//	r.get('/users', h, name: 'users', middleware: [auth])
 @[params]
 pub struct RouteOpts {
 pub:
-	name  string
-	plugs []Plug
+	name       string
+	middleware []Middleware
 }
 
 // RouteEntry is one registered route: the pattern, the composed handler and the
 // name it can be looked up by (empty for an anonymous route). The handler already
-// includes the route plugs, which are composed at registration. The pattern is
+// includes the route middleware, which are composed at registration. The pattern is
 // kept parsed as well, so the dispatcher extracts the path values of a hit
 // without the matcher carrying a parameter slice through its recursion;
 // `has_params` lets a static route skip that step entirely.
@@ -51,8 +51,8 @@ mut:
 	trie      Trie
 	routes    []RouteEntry
 	names     map[string]int
-	global    []Plug
-	pipelines map[string][]Plug
+	global    []Middleware
+	pipelines map[string][]Middleware
 }
 
 // new_router returns an empty router.
@@ -60,15 +60,15 @@ pub fn new_router() Router {
 	return Router{
 		trie:      new_trie()
 		names:     map[string]int{}
-		pipelines: map[string][]Plug{}
+		pipelines: map[string][]Middleware{}
 	}
 }
 
-// use adds `plug` to every route registered after the call, outermost in the
-// chain. The chain is composed at registration, so a plug added after a route was
-// registered does not reach that route: add global plugs before routes.
-pub fn (mut r Router) use(plug Plug) {
-	r.global << plug
+// use adds `mw` to every route registered after the call, outermost in the chain.
+// The chain is composed at registration, so a middleware added after a route was
+// registered does not reach that route: add middleware before routes.
+pub fn (mut r Router) use(mw Middleware) {
+	r.global << mw
 }
 
 // handle registers `h` for `method` and a target, which is either a path or a
@@ -125,8 +125,8 @@ pub fn (mut r Router) options[T](target T, h Handler, opts RouteOpts) !void {
 // register is the single registration path behind every verb. It resolves the
 // target, rejects a duplicate name before touching the trie — so a failed
 // registration leaves the router unchanged — and stores the handler with the
-// whole chain already composed around it: global plugs, the pipelines the group
-// named, the group plugs from the outermost inward, then the route plugs.
+// whole chain already composed around it: global middleware, the pipelines the group
+// named, the group middleware from the outermost inward, then the route middleware.
 fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts, chain RouteChain) !void {
 	resolved := resolve_target[T](target)!
 	if resolved.path.len == 0 || resolved.path[0] != `/` {
@@ -147,7 +147,7 @@ fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts
 		}
 	}
 	segments := parse_pattern(path)!
-	composed := r.compose_route(chain, opts.plugs, h)!
+	composed := r.compose_route(chain, opts.middleware, h)!
 	r.trie.insert(method, path, r.routes.len)!
 	r.routes << RouteEntry{
 		path:       path

@@ -3,13 +3,13 @@ module main
 import time
 import vix
 
-// Benchmark of the `worker_state` slot on the request path. It measures the same
+// Benchmark of the `scratch` slot on the request path. It measures the same
 // request twice — once with no key registered and once with one key touched by
 // the handler — so the difference is exactly what the lease, the keyed accessor
 // and the per-request `reset()` cost. `benchmarks/dispatch.v` measures the
 // no-key request on its own.
 //
-//	v -prod run benchmarks/worker.v
+//	v -prod run benchmarks/scratch.v
 
 const iters = 200_000
 const passes = 5
@@ -45,10 +45,10 @@ fn plain_app(state &State) !&vix.App {
 
 fn keyed_app(state &State) !&vix.App {
 	app := vix.new(state)
-	key := app.worker_state[Scratch]()
+	key := app.scratch[Scratch]()
 	app.routes(fn [key] (mut r vix.Router) ! {
 		r.get('/users/{id}', fn [key] (mut c vix.Ctx) ! {
-			mut scratch := c.worker_state[Scratch](key)
+			mut scratch := c.scratch[Scratch](key)
 			scratch.touched++
 			c.app[State]().hits++
 			c.resp.text(c.req.param('id'))
@@ -100,6 +100,6 @@ fn main() {
 	}
 	println('serve_into, no key      ${plain_best:4d} ns/op')
 	println('serve_into, one key     ${keyed_best:4d} ns/op')
-	println('worker_state cost       ${keyed_best - plain_best:4d} ns/op')
+	println('scratch cost       ${keyed_best - plain_best:4d} ns/op')
 	println('hits                    ${state.hits}')
 }

@@ -6,7 +6,7 @@ import vix
 import vix.test
 
 // StaticState is the application struct the static tests hand to `vix.new`. The
-// plug needs an application to run in and nothing else, so it is empty.
+// middleware needs an application to run in and nothing else, so it is empty.
 struct StaticState {}
 
 // fixture_root is the directory every test serves from. It is rebuilt on each
@@ -36,7 +36,7 @@ fn fixture() string {
 }
 
 // not_found is the catch-all handler a static mount sits in front of. A request
-// the plug did not answer reaches it and becomes a 404.
+// the middleware did not answer reaches it and becomes a 404.
 fn not_found(mut _ vix.Ctx) ! {
 	return vix.fail(status: 404, code: 'not_found', message: 'no such file')
 }
@@ -53,12 +53,12 @@ fn body_path(r &test.TestResponse) string {
 }
 
 // static_app builds an application whose only route is the catch-all, with the
-// static plug installed globally in front of it.
+// static middleware installed globally in front of it.
 fn static_app(opts StaticOpts) !&vix.App {
-	plug := serve_static(opts)!
+	mw := serve_static(opts)!
 	app := vix.new(&StaticState{})
-	app.routes(fn [plug] (mut r vix.Router) ! {
-		r.use(plug)
+	app.routes(fn [mw] (mut r vix.Router) ! {
+		r.use(mw)
 		r.get('/{*path}', not_found)!
 		r.head('/{*path}', not_found)!
 	})!
@@ -143,10 +143,10 @@ fn test_a_range_is_left_to_the_adapter() {
 	app := static_app(root: dir)!
 	mut client := test.new(app)
 	r := client.header(.range, 'bytes=1-3').get('/hello.txt')
-	// The plug answers with the file itself and no status of its own; the adapter
+	// The middleware answers with the file itself and no status of its own; the adapter
 	// owns the framing and turns this into a 206, so the wire half lives in
 	// adapter/fast/fast_test.v where `write_file` is tested.
-	assert r.status() == 200, 'the plug must not answer the range itself, got ${r.status()}'
+	assert r.status() == 200, 'the middleware must not answer the range itself, got ${r.status()}'
 	assert body_path(r).ends_with('hello.txt'), 'the body must stay a File, got "${body_path(r)}"'
 }
 

@@ -1,9 +1,9 @@
 module vix
 
 // Counter is shared by a closure through a pointer, so a test can observe how
-// often a plug factory or a handler actually ran. The pointer is captured by
+// often a middleware factory or a handler actually ran. The pointer is captured by
 // value: a `mut` capture would hold the address of the variable, which dies with
-// the function that created the plug.
+// the function that created the middleware.
 struct Counter {
 mut:
 	n int
@@ -38,17 +38,17 @@ fn failing_handler(mut _ Ctx) ! {
 	return fail(status: 500, code: 'boom', message: 'handler failed')
 }
 
-// counting_plug counts how many times its factory ran, not how many requests
+// counting_middleware counts how many times its factory ran, not how many requests
 // went through the layer: a chain composed once increments it once.
-fn counting_plug(counter &Counter) Plug {
+fn counting_middleware(counter &Counter) Middleware {
 	return fn [counter] (next Handler) Handler {
 		counter.inc()
 		return next
 	}
 }
 
-// tracing_plug records entry and exit around the inner handler.
-fn tracing_plug(log &Log, name string) Plug {
+// tracing_middleware records entry and exit around the inner handler.
+fn tracing_middleware(log &Log, name string) Middleware {
 	return fn [log, name] (next Handler) Handler {
 		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
@@ -61,8 +61,8 @@ fn tracing_plug(log &Log, name string) Plug {
 	}
 }
 
-// rejecting_plug stops the chain without calling next.
-fn rejecting_plug(log &Log) Plug {
+// rejecting_middleware stops the chain without calling next.
+fn rejecting_middleware(log &Log) Middleware {
 	return fn [log] (_ Handler) Handler {
 		return fn [log] (mut c Ctx) ! {
 			log.add('rejected')
@@ -71,8 +71,8 @@ fn rejecting_plug(log &Log) Plug {
 	}
 }
 
-// rewriting_plug observes the inner error and replaces it.
-fn rewriting_plug(log &Log) Plug {
+// rewriting_middleware observes the inner error and replaces it.
+fn rewriting_middleware(log &Log) Middleware {
 	return fn [log] (next Handler) Handler {
 		return fn [log, next] (mut c Ctx) ! {
 			next(mut c) or {
@@ -90,7 +90,7 @@ fn note_hook(log &Log) fn (mut c Ctx) ! {
 	}
 }
 
-// auth_hook returns a `before` hook that rejects the request, the way a plug
+// auth_hook returns a `before` hook that rejects the request, the way a middleware
 // reading a token does.
 fn auth_hook(log &Log) fn (mut c Ctx) ! {
 	return fn [log] (mut _ Ctx) ! {
@@ -99,10 +99,10 @@ fn auth_hook(log &Log) fn (mut c Ctx) ! {
 	}
 }
 
-// observing_plug records the status of an inner error and passes the error
-// through unchanged: an around plug is the only layer that sees a handler
+// observing_middleware records the status of an inner error and passes the error
+// through unchanged: an around middleware is the only layer that sees a handler
 // failure.
-fn observing_plug(log &Log) Plug {
+fn observing_middleware(log &Log) Middleware {
 	return fn [log] (next Handler) Handler {
 		return fn [log, next] (mut c Ctx) ! {
 			next(mut c) or {
@@ -115,10 +115,10 @@ fn observing_plug(log &Log) Plug {
 	}
 }
 
-// stream_status_plug rewrites the status of a stream response. The rewrite has
+// stream_status_middleware rewrites the status of a stream response. The rewrite has
 // to happen before the adapter writes the headers, which is after the chain
 // returns and before the producer starts.
-fn stream_status_plug(log &Log, code int) Plug {
+fn stream_status_middleware(log &Log, code int) Middleware {
 	return fn [log, code] (next Handler) Handler {
 		return fn [log, code, next] (mut c Ctx) ! {
 			next(mut c)!
@@ -138,7 +138,8 @@ fn stream_handler(mut c Ctx) ! {
 
 fn test_compose_builds_each_layer_once() {
 	mut factories := &Counter{}
-	chain := [counting_plug(factories), counting_plug(factories), counting_plug(factories)]
+	chain := [counting_middleware(factories), counting_middleware(factories),
+		counting_middleware(factories)]
 	h := compose(chain, ok_handler)
 	assert factories.n == 3, 'compose must call every factory once, got ${factories.n}'
 	for _ in 0 .. 1_000 {
@@ -149,27 +150,27 @@ fn test_compose_builds_each_layer_once() {
 
 fn test_compose_empty_chain() {
 	mut calls := &Counter{}
-	h := compose([]Plug{}, counting_handler(calls))
+	h := compose([]Middleware{}, counting_handler(calls))
 	h(mut Ctx{})!
 	assert calls.n == 1
 }
 
 fn test_compose_order() {
 	mut log := &Log{}
-	chain := [tracing_plug(log, 'outer'), tracing_plug(log, 'inner')]
+	chain := [tracing_middleware(log, 'outer'), tracing_middleware(log, 'inner')]
 	h := compose(chain, ok_handler)
 	h(mut Ctx{})!
 	assert log.entries == ['outer-in', 'inner-in', 'inner-out', 'outer-out'], log.entries.str()
 }
 
-fn test_plug_short_circuits() {
+fn test_middleware_short_circuits() {
 	mut log := &Log{}
 	mut calls := &Counter{}
-	chain := [rejecting_plug(log), tracing_plug(log, 'after')]
+	chain := [rejecting_middleware(log), tracing_middleware(log, 'after')]
 	h := compose(chain, counting_handler(calls))
 	mut c := Ctx{}
 	h(mut c) or {
-		assert false, 'the rejecting plug returns a response, not an error'
+		assert false, 'the rejecting middleware returns a response, not an error'
 		return
 	}
 	assert c.resp.status == 401
@@ -177,9 +178,9 @@ fn test_plug_short_circuits() {
 	assert log.entries == ['rejected'], log.entries.str()
 }
 
-fn test_plug_sees_handler_error() {
+fn test_middleware_sees_handler_error() {
 	mut log := &Log{}
-	h := compose([rewriting_plug(log)], failing_handler)
+	h := compose([rewriting_middleware(log)], failing_handler)
 	h(mut Ctx{}) or {
 		assert err is HttpError, 'the rewritten failure must stay an HttpError'
 		assert (err as HttpError).status == 503
@@ -214,32 +215,32 @@ fn test_before_stops_the_chain_on_error() {
 	assert false, 'a failing before hook must fail the request'
 }
 
-fn test_before_is_one_layer_inside_a_plug() {
+fn test_before_is_one_layer_inside_a_middleware() {
 	mut log := &Log{}
-	chain := [tracing_plug(log, 'outer'), before(note_hook(log))]
+	chain := [tracing_middleware(log, 'outer'), before(note_hook(log))]
 	h := compose(chain, ok_handler)
 	h(mut Ctx{})!
 	assert log.entries == ['outer-in', 'hook', 'outer-out'], log.entries.str()
 }
 
-// build_chain composes a chain around a log that the caller owns, so the plug
-// outlives this function. It is the shape a routes file has: the plug is created
+// build_chain composes a chain around a log that the caller owns, so the middleware
+// outlives this function. It is the shape a routes file has: the middleware is created
 // at startup and the request arrives much later.
 fn build_chain(log &Log) Handler {
-	return compose([tracing_plug(log, 'late')], ok_handler)
+	return compose([tracing_middleware(log, 'late')], ok_handler)
 }
 
-fn test_a_plug_outlives_the_function_that_created_it() {
+fn test_a_middleware_outlives_the_function_that_created_it() {
 	log := &Log{}
 	h := build_chain(log)
 	h(mut Ctx{})!
-	assert log.entries == ['late-in', 'late-out'], 'the plug read a stale capture, got ${log.entries}'
+	assert log.entries == ['late-in', 'late-out'], 'the middleware read a stale capture, got ${log.entries}'
 }
 
 fn test_before_returning_401_stops_the_handler() {
 	mut log := &Log{}
 	mut calls := &Counter{}
-	h := compose([tracing_plug(log, 'outer'), before(auth_hook(log))], counting_handler(calls))
+	h := compose([tracing_middleware(log, 'outer'), before(auth_hook(log))], counting_handler(calls))
 	h(mut Ctx{}) or {
 		assert err is HttpError, 'a rejected before hook must stay an HttpError'
 		e := err as HttpError
@@ -251,9 +252,9 @@ fn test_before_returning_401_stops_the_handler() {
 	assert false, 'a before hook returning 401 must fail the request'
 }
 
-fn test_an_around_plug_observes_the_500_from_the_handler() {
+fn test_an_around_middleware_observes_the_500_from_the_handler() {
 	mut log := &Log{}
-	h := compose([observing_plug(log)], failing_handler)
+	h := compose([observing_middleware(log)], failing_handler)
 	h(mut Ctx{}) or {
 		assert err is HttpError, 'the handler failure must stay an HttpError'
 		assert (err as HttpError).status == 500, 'expected 500, got ${(err as HttpError).status}'
@@ -263,9 +264,9 @@ fn test_an_around_plug_observes_the_500_from_the_handler() {
 	assert false, 'the handler error must not become a response'
 }
 
-fn test_a_plug_rewrites_the_status_of_a_stream_before_it_starts() {
+fn test_a_middleware_rewrites_the_status_of_a_stream_before_it_starts() {
 	mut log := &Log{}
-	h := compose([stream_status_plug(log, 206)], stream_handler)
+	h := compose([stream_status_middleware(log, 206)], stream_handler)
 	mut c := Ctx{}
 	h(mut c)!
 	assert c.resp.status == 206, 'expected 206, got ${c.resp.status}'

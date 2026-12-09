@@ -4,7 +4,7 @@ import strings
 
 // The response header block is a byte buffer of "Name: value\r\n" lines owned by
 // the adapter and reused across requests. A handler writes it through `c.resp`, and
-// the adapter serializes it after the chain returns, so a plug may add a header
+// the adapter serializes it after the chain returns, so a middleware may add a header
 // before or after `next`. Writing bytes instead of a list of pairs is what keeps
 // a response allocation-free: a header costs one append, not a slice growth.
 
@@ -75,7 +75,7 @@ pub fn (c &Response) content_type_or(fallback string) string {
 }
 
 // header returns the first value of a response header the chain wrote, or
-// `''`. It is the read side of `append_header`: a plug can inspect what an inner
+// `''`. It is the read side of `append_header`: a middleware can inspect what an inner
 // layer set, and a test needs no parsed response.
 pub fn (c &Response) header(name HeaderName) string {
 	return header_value(c.headers, name.str())

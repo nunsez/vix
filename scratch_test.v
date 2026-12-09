@@ -4,33 +4,33 @@ import sync
 import sync.stdatomic
 import time
 
-// WorkerBuf is the scratch a handler asks for. It is a plain struct: the slot is
+// ScratchBuf is the scratch a handler asks for. It is a plain struct: the slot is
 // heap-allocated by the factory and leased, so no `@[heap]` annotation is needed
 // (E76).
-struct WorkerBuf {
+struct ScratchBuf {
 mut:
 	touched int
 }
 
 // reset clears the request-scoped field and keeps the object for the next request.
-fn (mut b WorkerBuf) reset() {
+fn (mut b ScratchBuf) reset() {
 	b.touched = 0
 }
 
-// WorkerCounter is a second scratch type, to prove two keys do not collide.
-struct WorkerCounter {
+// ScratchCounter is a second scratch type, to prove two keys do not collide.
+struct ScratchCounter {
 mut:
 	n int
 }
 
-fn (mut c WorkerCounter) reset() {
+fn (mut c ScratchCounter) reset() {
 	c.n = 0
 }
 
-// WorkerProbe records what the handlers saw. The slot list is filled from two
+// ScratchProbe records what the handlers saw. The slot list is filled from two
 // goroutines, so it is guarded; the counters are atomics for the same reason.
 @[heap]
-struct WorkerProbe {
+struct ScratchProbe {
 mut:
 	lock    sync.Mutex
 	slots   []voidptr
@@ -39,13 +39,13 @@ mut:
 	arrived u64
 }
 
-fn (mut p WorkerProbe) record(slot voidptr) {
+fn (mut p ScratchProbe) record(slot voidptr) {
 	p.lock.lock()
 	p.slots << slot
 	p.lock.unlock()
 }
 
-fn (mut p WorkerProbe) note(n int) {
+fn (mut p ScratchProbe) note(n int) {
 	p.lock.lock()
 	p.seen << n
 	p.lock.unlock()
@@ -91,18 +91,18 @@ fn worker_request() &RawRequest {
 	}
 }
 
-fn test_worker_state_leases_a_slot_per_request() {
-	probe := &WorkerProbe{}
+fn test_scratch_leases_a_slot_per_request() {
+	probe := &ScratchProbe{}
 	app := new(probe)
-	key := app.worker_state[WorkerBuf](
+	key := app.scratch[ScratchBuf](
 		factory: fn [probe] () Resettable {
 			stdatomic.add_u64(&probe.created, 1)
-			return &WorkerBuf{}
+			return &ScratchBuf{}
 		}
 	)
 	app.routes(fn [probe, key] (mut r Router) ! {
 		r.get('/slot', fn [probe, key] (mut c Ctx) ! {
-			probe.record(voidptr(c.worker_state[WorkerBuf](key)))
+			probe.record(voidptr(c.scratch[ScratchBuf](key)))
 			// Neither request may return before both hold a slot, so a shared slot
 			// cannot hide behind a scheduling accident.
 			stdatomic.add_u64(&probe.arrived, 1)
@@ -122,21 +122,21 @@ fn test_worker_state_leases_a_slot_per_request() {
 	assert probe.slots.len == 2, 'expected 2 recorded slots, got ${probe.slots.len}'
 	assert probe.slots[0] != probe.slots[1], 'two concurrent requests must not share a slot'
 	assert probe.created == 2, 'expected 2 slots for 2 concurrent requests, got ${probe.created}'
-	assert app.workers.idle.len == 2, 'both slots must be back in the pool'
+	assert app.pool.idle.len == 2, 'both slots must be back in the pool'
 }
 
-fn test_worker_state_resets_scratch_on_each_request() {
-	probe := &WorkerProbe{}
+fn test_scratch_resets_scratch_on_each_request() {
+	probe := &ScratchProbe{}
 	app := new(probe)
-	key := app.worker_state[WorkerBuf](
+	key := app.scratch[ScratchBuf](
 		factory: fn [probe] () Resettable {
 			stdatomic.add_u64(&probe.created, 1)
-			return &WorkerBuf{}
+			return &ScratchBuf{}
 		}
 	)
 	app.routes(fn [probe, key] (mut r Router) ! {
 		r.get('/slot', fn [probe, key] (mut c Ctx) ! {
-			mut buf := c.worker_state[WorkerBuf](key)
+			mut buf := c.scratch[ScratchBuf](key)
 			probe.note(buf.touched)
 			buf.touched = 42
 			c.resp.text('ok')
@@ -145,30 +145,30 @@ fn test_worker_state_resets_scratch_on_each_request() {
 	for i in 0 .. 3 {
 		resp := app.serve(worker_request())
 		assert resp.status == 200, 'request ${i}: expected 200, got ${resp.status}'
-		assert app.workers.idle.len == 1, 'request ${i}: the slot must be back in the pool'
+		assert app.pool.idle.len == 1, 'request ${i}: the slot must be back in the pool'
 	}
 	assert probe.created == 1, 'a returned slot must be leased again, not recreated'
 	assert probe.seen.len == 3, 'expected 3 observations, got ${probe.seen.len}'
 	assert probe.seen[0] == 0 && probe.seen[1] == 0 && probe.seen[2] == 0, 'every request must see clean scratch, got ${probe.seen}'
 }
 
-fn test_worker_state_keys_are_independent() {
-	probe := &WorkerProbe{}
+fn test_scratch_keys_are_independent() {
+	probe := &ScratchProbe{}
 	app := new(probe)
-	buf_key := app.worker_state[WorkerBuf](
+	buf_key := app.scratch[ScratchBuf](
 		factory: fn () Resettable {
-			return &WorkerBuf{}
+			return &ScratchBuf{}
 		}
 	)
-	cnt_key := app.worker_state[WorkerCounter](
+	cnt_key := app.scratch[ScratchCounter](
 		factory: fn () Resettable {
-			return &WorkerCounter{}
+			return &ScratchCounter{}
 		}
 	)
 	app.routes(fn [buf_key, cnt_key] (mut r Router) ! {
 		r.get('/slot', fn [buf_key, cnt_key] (mut c Ctx) ! {
-			mut buf := c.worker_state[WorkerBuf](buf_key)
-			mut cnt := c.worker_state[WorkerCounter](cnt_key)
+			mut buf := c.scratch[ScratchBuf](buf_key)
+			mut cnt := c.scratch[ScratchCounter](cnt_key)
 			if voidptr(buf) == voidptr(cnt) {
 				return fail(status: 500, message: 'two keys shared one object')
 			}
@@ -181,16 +181,16 @@ fn test_worker_state_keys_are_independent() {
 	assert resp.status == 200, 'expected 200, got ${resp.status}'
 }
 
-fn test_worker_state_defaults_to_a_zero_value() {
-	probe := &WorkerProbe{}
+fn test_scratch_defaults_to_a_zero_value() {
+	probe := &ScratchProbe{}
 	app := new(probe)
-	key := app.worker_state[WorkerBuf]()
-	assert app.workers.factories.len == 1, 'the default path must still register one factory'
-	created := app.workers.factories[0]()
-	assert created is WorkerBuf, 'the default factory must build the registered type'
+	key := app.scratch[ScratchBuf]()
+	assert app.pool.factories.len == 1, 'the default path must still register one factory'
+	created := app.pool.factories[0]()
+	assert created is ScratchBuf, 'the default factory must build the registered type'
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
-			buf := c.worker_state[WorkerBuf](key)
+			buf := c.scratch[ScratchBuf](key)
 			if buf.touched != 0 {
 				return fail(status: 500, message: 'the default scratch must be zero')
 			}
@@ -199,29 +199,29 @@ fn test_worker_state_defaults_to_a_zero_value() {
 	})!
 	resp := app.serve(worker_request())
 	assert resp.status == 200, 'expected 200, got ${resp.status}'
-	assert app.workers.idle.len == 1, 'the slot must be back in the pool'
+	assert app.pool.idle.len == 1, 'the slot must be back in the pool'
 }
 
-fn test_worker_state_without_a_leased_slot_panics() {
+fn test_scratch_without_a_leased_slot_panics() {
 	mut c := Ctx{}
 	mut panicked := false
 	worker_panics(&panicked, fn [mut c] () {
-		_ := c.worker_state[WorkerBuf](WorkerKey{ idx: 0 })
+		_ := c.scratch[ScratchBuf](ScratchKey{ idx: 0 })
 	})
 	assert panicked, 'a context without a leased slot must panic, not return nil'
 }
 
-fn test_worker_state_expires_with_the_request() {
-	probe := &WorkerProbe{}
+fn test_scratch_expires_with_the_request() {
+	probe := &ScratchProbe{}
 	app := new(probe)
-	key := app.worker_state[WorkerBuf](
+	key := app.scratch[ScratchBuf](
 		factory: fn [probe] () Resettable {
-			return &WorkerBuf{}
+			return &ScratchBuf{}
 		}
 	)
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
-			_ := c.worker_state[WorkerBuf](key)
+			_ := c.scratch[ScratchBuf](key)
 			c.resp.text('ok')
 		})!
 	})!
@@ -230,21 +230,21 @@ fn test_worker_state_expires_with_the_request() {
 	assert c.resp.status == 200, 'expected 200, got ${c.resp.status}'
 	mut panicked := false
 	worker_panics(&panicked, fn [mut c, key] () {
-		_ := c.worker_state[WorkerBuf](key)
+		_ := c.scratch[ScratchBuf](key)
 	})
 	assert panicked, 'a retained context must not hand out a slot another request owns'
 }
 
-fn test_worker_state_factory_panic_is_a_500() {
-	app := new(&WorkerProbe{})
-	key := app.worker_state[WorkerBuf](
+fn test_scratch_factory_panic_is_a_500() {
+	app := new(&ScratchProbe{})
+	key := app.scratch[ScratchBuf](
 		factory: fn () Resettable {
 			panic('factory exploded')
 		}
 	)
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
-			_ := c.worker_state[WorkerBuf](key)
+			_ := c.scratch[ScratchBuf](key)
 			c.resp.text('ok')
 		})!
 	})!
@@ -253,19 +253,19 @@ fn test_worker_state_factory_panic_is_a_500() {
 	assert app.inflight == 0, 'a panicking factory must not cost the request its concurrency slot'
 }
 
-fn test_worker_state_wrong_type_panics() {
-	probe := &WorkerProbe{}
+fn test_scratch_wrong_type_panics() {
+	probe := &ScratchProbe{}
 	app := new(probe)
-	key := app.worker_state[WorkerBuf](
+	key := app.scratch[ScratchBuf](
 		factory: fn () Resettable {
-			return &WorkerBuf{}
+			return &ScratchBuf{}
 		}
 	)
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
-			// The key was registered for WorkerBuf; reading it as WorkerCounter must
+			// The key was registered for ScratchBuf; reading it as ScratchCounter must
 			// fail the checked cast, which the dispatcher renders as a 500.
-			_ := c.worker_state[WorkerCounter](key)
+			_ := c.scratch[ScratchCounter](key)
 			c.resp.text('ok')
 		})!
 	})!

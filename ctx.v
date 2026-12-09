@@ -37,9 +37,9 @@ mut:
 	// `c.app[T]()`, which reads the user pointer out of the `App`. Storing the
 	// `App` instead of the user struct costs the same 8 bytes and gives the
 	// request a way back to the router and the base URL.
-	app_ptr    &App        = unsafe { nil }
-	worker_ptr &WorkerSlot = unsafe { nil } // the leased slot, see worker.v
-	method     Method
+	app_ptr     &App         = unsafe { nil }
+	scratch_ptr &ScratchSlot = unsafe { nil } // the leased slot, see scratch.v
+	method      Method
 	// The flags follow the method so they fill its padding: `Request` is pinned at
 	// 256 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves
 	// are sized so `Ctx` stays at 376 bytes (E128).
@@ -53,7 +53,7 @@ mut:
 	deadline      u64 // monotonic nanoseconds, 0 when no deadline was set
 }
 
-// Ctx carries one request through the plug chain. It has two named halves: `req`
+// Ctx carries one request through the middleware chain. It has two named halves: `req`
 // is what the handler reads and `resp` is what it writes. A handler receives
 // `mut c Ctx` and reaches the sides as `c.req.query(...)` and `c.resp.text(...)`,
 // so the direction of every access is visible at the call site.
@@ -65,7 +65,7 @@ pub mut:
 
 // reset prepares a reused Ctx for the next request. It resets both halves: the
 // request drops its parameters, state, materialized headers, method, route,
-// cached copies and leased worker slot, and the response drops its header block,
+// cached copies and leased scratch slot, and the response drops its header block,
 // body and status. The backing arrays are kept, so a reused Ctx stops allocating
 // once its slices have grown. `app_ptr` is per-process, not per-request, and
 // survives.
@@ -76,7 +76,7 @@ pub fn (mut c Ctx) reset() {
 
 // reset drops everything scoped to this half: the path parameters, the request
 // state, the materialized headers, the method, the matched route, the cached
-// copies and the leased worker slot, and it re-arms the expiry guard. `app_ptr`
+// copies and the leased scratch slot, and it re-arms the expiry guard. `app_ptr`
 // survives and the adapter owns `raw` and overwrites it per request.
 fn (mut c Request) reset() {
 	c.params.clear()
@@ -84,7 +84,7 @@ fn (mut c Request) reset() {
 	c.headers.clear()
 	c.method = .get
 	c.route = ''
-	c.worker_ptr = unsafe { nil }
+	c.scratch_ptr = unsafe { nil }
 	c.cached_path = ''
 	c.cached_body = ''
 	c.path_ready = false

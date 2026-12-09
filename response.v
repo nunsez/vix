@@ -5,7 +5,7 @@ import strings
 
 // Response is the output half of a `Ctx`: the status, the default content type,
 // the body and the raw response header block. A handler writes it through
-// `c.resp`, and the adapter serializes it after the chain returns, so a plug may
+// `c.resp`, and the adapter serializes it after the chain returns, so a middleware may
 // add a header before or after `next`.
 pub struct Response {
 pub mut:
@@ -66,7 +66,7 @@ pub:
 // Stream is a response body produced after the headers are written. The body
 // carries no content type: set a `Content-Type` header before the stream
 // starts, and the adapter writes `application/octet-stream` when none is set.
-// The status is written with the headers, so a plug can still change it while it
+// The status is written with the headers, so a middleware can still change it while it
 // holds the response and a change after the stream starts is lost. The adapter
 // supplies the writer and frames the body.
 pub struct Stream {

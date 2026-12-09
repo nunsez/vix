@@ -2,7 +2,7 @@ module url
 
 // URL primitives shared by the framework: the value of a hexadecimal digit, a
 // strict path decoder and a path-segment encoder. They are pure functions over
-// `string` and `[]u8` and know nothing about `Ctx`, HTTP or the adapter, so a plug
+// `string` and `[]u8` and know nothing about `Ctx`, HTTP or the adapter, so a middleware
 // or an application can use them without importing the framework's internals.
 
 // hex_val returns the value of the hexadecimal digit `c`, or `255` when `c` is

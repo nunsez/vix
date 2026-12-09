@@ -26,7 +26,7 @@ mut:
 	keepalive      fn () = unsafe { nil }
 	opts           Options
 	limits         Limits // resolved once, so a request reads no defaults
-	workers        WorkerPool
+	pool           ScratchPool
 	inflight       u64 // concurrency slots in use, changed with atomics
 	stopping       u64 // 1 once a shutdown started; new requests are refused
 	signaled       u64 // 1 once a termination signal arrived
@@ -156,7 +156,7 @@ pub fn (mut a App) listen(addr string) &App {
 // for a hook that wants the standard negotiated body and adds to it; a header on
 // every response, errors included, is `on_status`'s job.
 //
-// The context is mutable, so the hook reads the request the way a plug does —
+// The context is mutable, so the hook reads the request the way a middleware does —
 // `c.req.header(.accept)`, `c.req.param('id')` — and a header lookup materializes the
 // header slice only if the hook asks for it. A hook that wants the status an
 // `HttpError` carries recovers it with `err is vix.HttpError`.
@@ -183,31 +183,31 @@ pub fn (mut a App) on_status(f fn (mut c Ctx)) &App {
 	return a
 }
 
-// WorkerStateOpts configures App.worker_state. `factory` builds one scratch
+// ScratchOpts configures App.scratch. `factory` builds one scratch
 // value per slot; it runs once per slot, when that slot is first created. Without
 // it, a zero `&T{}` is created.
 @[params]
-pub struct WorkerStateOpts {
+pub struct ScratchOpts {
 pub:
 	factory ?fn () Resettable
 }
 
-// worker_state registers a per-plug scratch factory and returns the key the plug
-// captures to read its slot through `ctx.worker_state[T](key)`. `T` must
+// scratch registers a per-middleware scratch factory and returns the key the middleware
+// captures to read its slot through `ctx.scratch[T](key)`. `T` must
 // implement `Resettable`, checked at compile time, and the factory returns it, so
 // the concrete type travels with the value. The first access in each request
-// calls `reset()` before the handler sees the value, so a plug cannot forget to
+// calls `reset()` before the handler sees the value, so a middleware cannot forget to
 // clear its scratch. The factory runs once per slot, when that slot is first
-// created, so `reset()` is where a plug keeps what should survive (a buffer's
+// created, so `reset()` is where a middleware keeps what should survive (a buffer's
 // capacity, for example).
 //
 // One slot is leased per request and returned when it ends, so two concurrent
 // requests never share one and a handler needs no lock around it. Register every
 // key before `run`; an application that never calls this pays a nil check.
 //
-//	key := app.worker_state[Buf](factory: fn () Resettable { return &Buf{} })
+//	key := app.scratch[Buf](factory: fn () Resettable { return &Buf{} })
 //	// in a handler
-//	buf := c.worker_state[Buf](key)
+//	buf := c.scratch[Buf](key)
 //
 // The slot is request-scoped, not process-scoped: an application that needs a
 // cache shared by every request keeps it in the struct passed to `vix.new`.
@@ -215,16 +215,16 @@ pub:
 // The factory is optional: without it a zero `&T{}` is created. Pass `factory`
 // to supply constructor arguments or to initialize reference fields, which the
 // zero value leaves nil.
-pub fn (mut a App) worker_state[T](opts WorkerStateOpts) WorkerKey {
+pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 	$if T !is Resettable {
-		$compile_error('worker_state: T must implement Resettable')
+		$compile_error('scratch: T must implement Resettable')
 	}
 	factory := opts.factory or {
 		fn () Resettable {
 			return &T{}
 		}
 	}
-	return a.workers.register(factory)
+	return a.pool.register(factory)
 }
 
 // run serves the application with `server` and returns when the adapter stops.
@@ -372,8 +372,8 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 // deadline a 504. Every limit is checked here, before the match, and the error is
 // rendered by the same renderer as any other failure.
 //
-// A request that reaches the chain also leases one worker slot for the handler
-// and returns it before the response hooks run, so `ctx.worker_state` is valid
+// A request that reaches the chain also leases one scratch slot for the handler
+// and returns it before the response hooks run, so `ctx.scratch` is valid
 // exactly where the handler runs. The lease and the call are one guarded region,
 // so a panicking slot factory is a 500 like any other failure.
 //
@@ -411,11 +411,11 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 			a.dispatch_guarded(mut c, raw)
 			// The slot is returned in a straight line, next to the concurrency slot and
 			// for the same reason: the panic guard above never lets an unwind past it. A
-			// lease that panicked before assigning leaves `worker_ptr` nil, so the release
+			// lease that panicked before assigning leaves `scratch_ptr` nil, so the release
 			// is a no-op and the concurrency slot is still returned.
-			mut workers := &a.workers
-			workers.release(c.req.worker_ptr)
-			c.req.worker_ptr = unsafe { nil }
+			mut pool := &a.pool
+			pool.release(c.req.scratch_ptr)
+			c.req.scratch_ptr = unsafe { nil }
 			a.release()
 		}
 	}
@@ -428,7 +428,7 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.req.expired = true
 }
 
-// dispatch_guarded leases the worker slot, then runs the match and the chain,
+// dispatch_guarded leases the scratch slot, then runs the match and the chain,
 // under the one recover frame of a request. A panic that reaches here is logged
 // with the request identity and rendered as a 500 into the context: the adapter
 // sees a normal response, and the concurrency slot is still released by the
@@ -444,8 +444,8 @@ fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest) {
 			a.panic_response(mut c, msg)
 		}
 	}
-	mut workers := &a.workers
-	c.req.worker_ptr = workers.lease()
+	mut pool := &a.pool
+	c.req.scratch_ptr = pool.lease()
 	a.dispatch_into(mut c, raw)
 	if c.req.timed_out() {
 		a.fail_response(mut c, a.limits.timeout_error())

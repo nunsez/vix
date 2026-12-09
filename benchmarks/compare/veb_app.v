@@ -6,7 +6,7 @@ import veb
 
 // veb side of the cross-framework comparison. The routes and the middleware load
 // mirror `vix_app.v`: `/` with no middleware, `/plugs` with five route
-// middlewares that each add one response header.
+// middleware layers that each add one response header.
 //
 //	ADDR=127.0.0.1:18082 v -prod run benchmarks/compare/veb_app.v
 //	ADDR=127.0.0.1:18082 v -prod -gc none -prealloc run benchmarks/compare/veb_app.v
@@ -24,9 +24,9 @@ pub fn (app &App) index(mut ctx Context) veb.Result {
 	return ctx.text('Hello, World!')
 }
 
-// plugs answers `/plugs` with the fixed body the other servers send.
-pub fn (app &App) plugs(mut ctx Context) veb.Result {
-	return ctx.text('plugs')
+// middleware answers `/plugs` with the fixed body the other servers send.
+pub fn (app &App) middleware(mut ctx Context) veb.Result {
+	return ctx.text('middleware')
 }
 
 // stamp returns one middleware that adds a response header before the handler

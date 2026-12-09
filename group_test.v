@@ -21,10 +21,10 @@ fn group_ok_handler(mut c Ctx) ! {
 	c.resp.text('ok')
 }
 
-// group_tracing_plug records entry and exit around the inner handler. The log
+// group_tracing_middleware records entry and exit around the inner handler. The log
 // pointer is captured by value: a `[mut log]` capture would hold the address of a
 // stack local that is gone by the time the handler runs.
-fn group_tracing_plug(log &GroupLog, name string) Plug {
+fn group_tracing_middleware(log &GroupLog, name string) Middleware {
 	return fn [log, name] (next Handler) Handler {
 		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
@@ -34,9 +34,9 @@ fn group_tracing_plug(log &GroupLog, name string) Plug {
 	}
 }
 
-// group_counting_plug counts how many times its factory ran. A chain composed
+// group_counting_middleware counts how many times its factory ran. A chain composed
 // once increments it once, whatever the number of requests.
-fn group_counting_plug(log &GroupLog) Plug {
+fn group_counting_middleware(log &GroupLog) Middleware {
 	return fn [log] (next Handler) Handler {
 		log.add('composed')
 		return next
@@ -98,17 +98,17 @@ fn test_path_for_returns_the_mounted_path() {
 	assert url == '/api/v1/users/42', url
 }
 
-fn test_plug_order_is_global_pipeline_group_route_handler() {
+fn test_middleware_order_is_global_pipeline_group_route_handler() {
 	log := &GroupLog{}
 	mut r := new_router()
-	r.use(group_tracing_plug(log, 'global'))
-	r.pipeline('api', [group_tracing_plug(log, 'pipe')])!
+	r.use(group_tracing_middleware(log, 'global'))
+	r.pipeline('api', [group_tracing_middleware(log, 'pipe')])!
 	r.group('/v1', fn [log] (mut outer Group) ! {
-		outer.use(group_tracing_plug(log, 'outer'))
+		outer.use(group_tracing_middleware(log, 'outer'))
 		outer.pipe('api')!
 		outer.group('/users', fn [log] (mut inner Group) ! {
-			inner.use(group_tracing_plug(log, 'inner'))
-			inner.get('/x', group_ok_handler, plugs: [group_tracing_plug(log, 'route')])!
+			inner.use(group_tracing_middleware(log, 'inner'))
+			inner.get('/x', group_ok_handler, middleware: [group_tracing_middleware(log, 'route')])!
 		})!
 	})!
 
@@ -135,12 +135,12 @@ fn test_plug_order_is_global_pipeline_group_route_handler() {
 fn test_the_chain_is_composed_once_for_many_requests() {
 	log := &GroupLog{}
 	mut r := new_router()
-	r.use(group_counting_plug(log))
-	r.pipeline('api', [group_counting_plug(log)])!
+	r.use(group_counting_middleware(log))
+	r.pipeline('api', [group_counting_middleware(log)])!
 	r.group('/v1', fn [log] (mut g Group) ! {
-		g.use(group_counting_plug(log))
+		g.use(group_counting_middleware(log))
 		g.pipe('api')!
-		g.get('/x', group_ok_handler, plugs: [group_counting_plug(log)])!
+		g.get('/x', group_ok_handler, middleware: [group_counting_middleware(log)])!
 	})!
 	assert log.entries.len == 4, 'expected 4 factories, got ${log.entries.len}'
 	h := r.routes[0].handler
@@ -168,7 +168,7 @@ fn test_a_nested_group_does_not_leak_into_its_parent_or_a_sibling() {
 	r.group('/root', fn [log] (mut g Group) ! {
 		g.get('/plain', group_ok_handler)!
 		g.group('/left', fn [log] (mut left Group) ! {
-			left.use(group_tracing_plug(log, 'left'))
+			left.use(group_tracing_middleware(log, 'left'))
 			left.get('/x', group_ok_handler)!
 		})!
 		g.group('/right', fn (mut right Group) ! {
@@ -181,10 +181,10 @@ fn test_a_nested_group_does_not_leak_into_its_parent_or_a_sibling() {
 	assert r.routes[2].path == '/root/right/x'
 
 	r.routes[1].handler(mut Ctx{})!
-	assert log.entries == ['left-in', 'left-out'], 'only the left group has a plug, got ${log.entries}'
+	assert log.entries == ['left-in', 'left-out'], 'only the left group has a middleware, got ${log.entries}'
 	log.entries.clear()
 	r.routes[2].handler(mut Ctx{})!
-	assert log.entries.len == 0, 'the right group must not inherit the left plug, got ${log.entries}'
+	assert log.entries.len == 0, 'the right group must not inherit the left middleware, got ${log.entries}'
 }
 
 fn test_a_duplicate_pipeline_name_is_an_error() {
@@ -206,13 +206,13 @@ fn test_an_empty_pipeline_name_is_an_error() {
 	assert false, 'an empty pipeline name must be an error'
 }
 
-fn test_a_global_plug_reaches_routes_registered_after_it() {
+fn test_a_global_middleware_reaches_routes_registered_after_it() {
 	log := &GroupLog{}
 	mut r := new_router()
-	r.use(group_tracing_plug(log, 'global'))
+	r.use(group_tracing_middleware(log, 'global'))
 	r.get('/x', group_ok_handler)!
 	r.routes[0].handler(mut Ctx{})!
-	assert log.entries.len == 2, 'a global plug must wrap a later route, got ${log.entries}'
+	assert log.entries.len == 2, 'a global middleware must wrap a later route, got ${log.entries}'
 }
 
 fn test_a_group_route_path_must_start_with_a_slash() {

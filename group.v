@@ -1,8 +1,8 @@
 module vix
 
-// Group registers routes under a shared prefix with shared plugs and pipelines.
+// Group registers routes under a shared prefix with shared middleware and pipelines.
 // It is created by `Router.group` or by another group and is only valid inside the
-// closure it was passed to; a nested group is a copy, so a plug added there never
+// closure it was passed to; a nested group is a copy, so a middleware added there never
 // reaches its parent or a sibling.
 //
 // The closure must list what it captures, or the compiler rejects it:
@@ -14,28 +14,28 @@ module vix
 //
 // A captured pointer is listed without `mut` (`fn [log]`, not `fn [mut log]`).
 // A `mut` capture of a pointer variable holds the address of the variable, which
-// dies with the closure that created it, while the plug it produced outlives that
+// dies with the closure that created it, while the middleware it produced outlives that
 // frame. `mut` is for value state only (`fn [mut limiter]`), which the closure
 // owns.
 pub struct Group {
 mut:
-	router &Router = unsafe { nil }
-	prefix string
-	plugs  []Plug
-	pipes  []string
+	router     &Router = unsafe { nil }
+	prefix     string
+	middleware []Middleware
+	pipes      []string
 }
 
 // RouteChain is what a group adds to one registration: the mount prefix, the
-// plugs of every enclosing group from the outermost inward and the names of the
+// middleware of every enclosing group from the outermost inward and the names of the
 // pipelines the group asked for. The zero value is a top-level route.
 struct RouteChain {
-	prefix string
-	plugs  []Plug
-	pipes  []string
+	prefix     string
+	middleware []Middleware
+	pipes      []string
 }
 
 // group mounts routes under `prefix` and passes a group to `f`. Every route
-// registered on the group carries its prefix, plugs and pipelines.
+// registered on the group carries its prefix, middleware and pipelines.
 //
 // The closure returns an error, so a bad registration inside it — a duplicate
 // route, a path without a leading slash, an unknown pipeline — is reported by the
@@ -51,7 +51,7 @@ pub fn (mut r Router) group(prefix string, f fn (mut g Group) !) !void {
 	})!
 }
 
-// group registers routes under `prefix` with the plugs and pipelines of `g`.
+// group registers routes under `prefix` with the middleware and pipelines of `g`.
 // Groups nest to any depth and the prefixes concatenate: a group mounted at
 // `/a` that mounts `/b` produces `/a/b/...`. Like `Router.group`, the closure
 // returns an error so a bad registration is reported by the caller.
@@ -59,11 +59,11 @@ pub fn (mut g Group) group(prefix string, f fn (mut g Group) !) !void {
 	f(mut g.child(prefix))!
 }
 
-// use adds `plug` to every route registered in this group and in the groups
-// nested inside it. The chain is composed at registration, so a plug added after
-// a route was registered does not reach that route: add plugs before routes.
-pub fn (mut g Group) use(plug Plug) {
-	g.plugs << plug
+// use adds `mw` to every route registered in this group and in the groups nested
+// inside it. The chain is composed at registration, so a middleware added after a
+// route was registered does not reach that route: add middleware before routes.
+pub fn (mut g Group) use(mw Middleware) {
+	g.middleware << mw
 }
 
 // pipe attaches the named pipeline to every route registered in this group and in
@@ -126,23 +126,23 @@ pub fn (mut g Group) options[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.options, target, h, opts, g.chain())
 }
 
-// child returns the group for a nested mount. The plugs and pipelines are copied,
-// so a plug added to a nested group never reaches its parent or a sibling.
+// child returns the group for a nested mount. The middleware and pipelines are copied,
+// so a middleware added to a nested group never reaches its parent or a sibling.
 fn (g &Group) child(prefix string) Group {
 	return Group{
-		router: g.router
-		prefix: join_prefix(g.prefix, prefix)
-		plugs:  g.plugs.clone()
-		pipes:  g.pipes.clone()
+		router:     g.router
+		prefix:     join_prefix(g.prefix, prefix)
+		middleware: g.middleware.clone()
+		pipes:      g.pipes.clone()
 	}
 }
 
 // chain is the registration context of this group.
 fn (g &Group) chain() RouteChain {
 	return RouteChain{
-		prefix: g.prefix
-		plugs:  g.plugs
-		pipes:  g.pipes
+		prefix:     g.prefix
+		middleware: g.middleware
+		pipes:      g.pipes
 	}
 }
 

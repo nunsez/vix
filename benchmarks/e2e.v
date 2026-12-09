@@ -44,7 +44,7 @@ const routes = [
 		target: '/json'
 	},
 	RouteRow{
-		label:  '5 plugs'
+		label:  '5 middleware'
 		target: '/plugs'
 	},
 	RouteRow{
@@ -76,14 +76,14 @@ fn show_user(mut c vix.Ctx) ! {
 	c.resp.text(c.req.param('id'))
 }
 
-fn plugs_handler(mut c vix.Ctx) ! {
-	c.resp.text('plugs')
+fn middleware_handler(mut c vix.Ctx) ! {
+	c.resp.text('middleware')
 }
 
 // stamp is one middleware layer of the `/plugs` route: it adds a response header
 // through the context and calls the next handler. The header name is captured
-// once, when the plug is created.
-fn stamp(name string) vix.Plug {
+// once, when the middleware is created.
+fn stamp(name string) vix.Middleware {
 	return fn [name] (next vix.Handler) vix.Handler {
 		return fn [name, next] (mut c vix.Ctx) ! {
 			c.resp.append_header_custom(name, '1')!
@@ -98,8 +98,8 @@ fn build() !&vix.App {
 		r.get('/', hello)!
 		r.get('/json', json_route)!
 		r.get('/users/{id}', show_user)!
-		r.get('/plugs', plugs_handler,
-			plugs: [
+		r.get('/plugs', middleware_handler,
+			middleware: [
 				stamp('X-Plug-1'),
 				stamp('X-Plug-2'),
 				stamp('X-Plug-3'),

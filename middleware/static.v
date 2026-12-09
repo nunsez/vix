@@ -8,24 +8,24 @@ import vix
 import vix.url
 
 // gzip_min_size is the smallest file worth compressing. Below it the gzip header
-// and the deflate framing make the body larger than the file, so the plug serves
+// and the deflate framing make the body larger than the file, so the middleware serves
 // the file as it is.
 const gzip_min_size = 256
 
-// gzip_max_size is the largest file the plug compresses. Above it a request would
-// read the whole file into memory and deflate it on every hit, so the plug serves
+// gzip_max_size is the largest file the middleware compresses. Above it a request would
+// read the whole file into memory and deflate it on every hit, so the middleware serves
 // the file as it is; a directory of large assets ships pre-compressed files.
 const gzip_max_size = 8_388_608
 
-// StaticOpts configures the static-file plug. `root` is required; every other
+// StaticOpts configures the static-file middleware. `root` is required; every other
 // field has a default, and a caller names only the fields it changes.
 @[params]
 pub struct StaticOpts {
 pub:
-	// root is the directory the plug serves from. It is resolved once, when the
-	// plug is built, and a root that is not an existing directory is an error.
+	// root is the directory the middleware serves from. It is resolved once, when the
+	// middleware is built, and a root that is not an existing directory is an error.
 	root string
-	// prefix is the URL prefix the plug answers under, such as `/assets`. It is
+	// prefix is the URL prefix the middleware answers under, such as `/assets`. It is
 	// stripped from the request path before the file is looked up, so a request
 	// for `/assets/app.css` reads `<root>/app.css`. An empty prefix serves the
 	// root at the application root.
@@ -54,13 +54,13 @@ struct StaticConfig {
 	gzip       bool
 }
 
-// serve_static returns a plug that answers a `GET` or `HEAD` request with a file
+// serve_static returns a middleware that answers a `GET` or `HEAD` request with a file
 // under `opts.root`. It serves a file only: a path that resolves outside the
 // root, a missing file, a directory without an `index` and a request for any
-// other method fall through to the next handler, so the plug never hides a route
+// other method fall through to the next handler, so the middleware never hides a route
 // behind a 404 of its own.
 //
-// The plug answers a conditional request with a `304`, and leaves a byte range to
+// The middleware answers a conditional request with a `304`, and leaves a byte range to
 // the adapter: a `File` body is what the adapter ranges, so a `206` costs no read
 // here and a `HEAD` costs no read at all. A multi-range or malformed `Range`
 // header is ignored by the adapter, and a range request is never compressed. A
@@ -69,14 +69,14 @@ struct StaticConfig {
 // A whole file is served as a `vix.File`, so the adapter sends it with sendfile; a
 // compressed body is read into memory.
 //
-// A plug runs only for a matched route, so a static mount needs a catch-all route
-// behind it, registered for both methods the plug answers — the router does not
+// A middleware runs only for a matched route, so a static mount needs a catch-all route
+// behind it, registered for both methods the middleware answers — the router does not
 // route a `HEAD` to the `GET` route of the same path:
 //
 //	r.use(middleware.serve_static(root: 'public')!)
 //	r.get('/{*path}', not_found)!
 //	r.head('/{*path}', not_found)!
-pub fn serve_static(opts StaticOpts) !vix.Plug {
+pub fn serve_static(opts StaticOpts) !vix.Middleware {
 	if opts.root == '' {
 		return error('vix.middleware: a static root is required')
 	}
@@ -112,7 +112,7 @@ pub fn serve_static(opts StaticOpts) !vix.Plug {
 
 // static_serve answers the request from a file under the configured root and
 // reports whether it did. A `false` leaves the context untouched, so the next
-// handler answers the request as if the plug were not there.
+// handler answers the request as if the middleware were not there.
 fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	method := c.req.method()
 	if method != .get && method != .head {
@@ -149,7 +149,7 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	c.resp.set_header(.content_type, mime)!
 	// A range belongs to the adapter: it owns the framing of a `File` body, answers
 	// a satisfiable range with a `206` and an unsatisfiable one with a `416`, and
-	// writes a `HEAD` head without reading the slice. The plug only decides that the
+	// writes a `HEAD` head without reading the slice. The middleware only decides that the
 	// answer is the file itself, so a range request is never compressed.
 	if c.req.header(.range) != '' {
 		c.resp.file(file.path)
@@ -180,7 +180,7 @@ struct ServedFile {
 }
 
 // static_relative strips the mount prefix from the raw request path. A request
-// outside the prefix is not this plug's, and neither is the bare prefix without a
+// outside the prefix is not this middleware's, and neither is the bare prefix without a
 // trailing slash.
 fn static_relative(raw string, prefix string) ?string {
 	if prefix == '' {

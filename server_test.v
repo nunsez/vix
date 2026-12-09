@@ -219,11 +219,11 @@ fn slow_app(state &ServerState, started chan bool, released chan bool) !&App {
 	return app
 }
 
-// panicking_plug is the plug that proves the panic guard covers the chain and not
+// panicking_middleware is the middleware that proves the panic guard covers the chain and not
 // only the handler.
-fn panicking_plug(_ Handler) Handler {
+fn panicking_middleware(_ Handler) Handler {
 	return fn (mut c Ctx) ! {
-		panic('plug boom')
+		panic('middleware boom')
 	}
 }
 
@@ -356,16 +356,16 @@ fn test_an_error_response_drops_the_headers_the_handler_set() {
 	assert header_value(headers, 'X-Leak') == '', 'the error must not carry the handler header'
 }
 
-fn test_panic_in_a_plug_becomes_500() {
+fn test_panic_in_a_middleware_becomes_500() {
 	app := new(&ServerState{})
 	app.routes(fn (mut r Router) ! {
 		r.get('/boom', fn (mut c Ctx) ! {
 			c.resp.text('unreachable')
-		}, plugs: [panicking_plug])!
+		}, middleware: [panicking_middleware])!
 	})!
 	resp := app.serve(server_request('GET', '/boom'))
 	assert resp.status == 500, 'expected 500, got ${resp.status}'
-	assert server_body_text(resp).contains('plug boom'), server_body_text(resp)
+	assert server_body_text(resp).contains('middleware boom'), server_body_text(resp)
 }
 
 fn test_error_handler_renders_every_failure() {

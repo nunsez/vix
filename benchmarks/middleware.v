@@ -3,10 +3,10 @@ module main
 import time
 import vix
 
-// Micro-benchmarks for the plug chain: one function pointer when the chain is
-// composed at registration, one closure per plug per request when it is not.
+// Micro-benchmarks for the middleware chain: one function pointer when the chain is
+// composed at registration, one closure per middleware per request when it is not.
 //
-//	v -prod run benchmarks/plugs.v
+//	v -prod run benchmarks/middleware.v
 
 const iters = 1_000_000
 
@@ -16,8 +16,8 @@ fn handler(mut c vix.Ctx) ! {
 	return vix.Reply{}
 }
 
-// gate is one plug layer with a captured value, like real middleware.
-fn gate(enabled bool) vix.Plug {
+// gate is one middleware layer with a captured value, like real middleware.
+fn gate(enabled bool) vix.Middleware {
 	return fn [enabled] (next vix.Handler) vix.Handler {
 		return fn [enabled, next] (mut c vix.Ctx) ! {
 			if enabled {
@@ -28,8 +28,8 @@ fn gate(enabled bool) vix.Plug {
 	}
 }
 
-// PlugRow is one measured shape of the chain.
-struct PlugRow {
+// MiddlewareRow is one measured shape of the chain.
+struct MiddlewareRow {
 	label string
 	ns    i64
 }
@@ -46,7 +46,7 @@ fn bench_direct(mut c vix.Ctx) (i64, i64) {
 }
 
 // bench_once calls a chain that was composed before the loop.
-fn bench_once(mut c vix.Ctx, chain []vix.Plug) (i64, i64) {
+fn bench_once(mut c vix.Ctx, chain []vix.Middleware) (i64, i64) {
 	h := vix.compose(chain, handler)
 	mut sink := 0
 	sw := time.new_stopwatch()
@@ -58,7 +58,7 @@ fn bench_once(mut c vix.Ctx, chain []vix.Plug) (i64, i64) {
 }
 
 // bench_per_request is the rejected shape: the chain is rebuilt on every call.
-fn bench_per_request(mut c vix.Ctx, chain []vix.Plug) (i64, i64) {
+fn bench_per_request(mut c vix.Ctx, chain []vix.Middleware) (i64, i64) {
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
@@ -68,23 +68,23 @@ fn bench_per_request(mut c vix.Ctx, chain []vix.Plug) (i64, i64) {
 	return i64(sink), sw.elapsed().nanoseconds() / iters
 }
 
-fn measure() (i64, []PlugRow) {
+fn measure() (i64, []MiddlewareRow) {
 	mut c := vix.Ctx{}
 	chain := [gate(true), gate(true), gate(true)]
 	direct, direct_ns := bench_direct(mut c)
 	once, once_ns := bench_once(mut c, chain)
 	per_request, per_request_ns := bench_per_request(mut c, chain)
 	return direct + once + per_request, [
-		PlugRow{
-			label: 'no plugs'
+		MiddlewareRow{
+			label: 'no middleware'
 			ns:    direct_ns
 		},
-		PlugRow{
-			label: '3 plugs, composed once'
+		MiddlewareRow{
+			label: '3 middleware, composed once'
 			ns:    once_ns
 		},
-		PlugRow{
-			label: '3 plugs, composed per request'
+		MiddlewareRow{
+			label: '3 middleware, composed per request'
 			ns:    per_request_ns
 		},
 	]
@@ -94,7 +94,7 @@ fn main() {
 	println('iters = ${iters}')
 	// The first pass pays for the CPU frequency ramp, so the whole table is
 	// measured twice and the second pass is reported.
-	mut rows := []PlugRow{}
+	mut rows := []MiddlewareRow{}
 	mut checksum := i64(0)
 	for _ in 0 .. 2 {
 		checksum, rows = measure()

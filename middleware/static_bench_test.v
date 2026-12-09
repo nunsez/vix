@@ -6,9 +6,9 @@ import time
 import vix
 import vix.test
 
-// Micro-benchmark for the static plug's decision chain: the per-call cost of the
+// Micro-benchmark for the static middleware's decision chain: the per-call cost of the
 // two predicates that guard compression, the two operations the `gzip` path adds,
-// and the cost of a whole request through the plug. It is self-contained so that it
+// and the cost of a whole request through the middleware. It is self-contained so that it
 // runs both as a single file and as part of the directory, and it is gated behind
 // VIX_BENCH so that `v test .` stays fast:
 //
@@ -38,7 +38,7 @@ const bench_mount = '/assets'
 // bench_encodings covers the value a browser sends, the short one and a refusal.
 const bench_encodings = ['gzip, deflate, br, zstd', 'gzip', 'identity']
 
-// BenchState is the application struct the bench hands to `vix.new`; the plug
+// BenchState is the application struct the bench hands to `vix.new`; the middleware
 // needs an application to run in and nothing else.
 struct BenchState {}
 
@@ -54,13 +54,13 @@ fn bench_root() string {
 	return dir
 }
 
-// bench_app builds an application whose only route is the catch-all the plug
+// bench_app builds an application whose only route is the catch-all the middleware
 // falls through to.
 fn bench_app(root string, compress bool) !&vix.App {
-	plug := serve_static(root: root, gzip: compress)!
+	mw := serve_static(root: root, gzip: compress)!
 	app := vix.new(&BenchState{})
-	app.routes(fn [plug] (mut r vix.Router) ! {
-		r.use(plug)
+	app.routes(fn [mw] (mut r vix.Router) ! {
+		r.use(mw)
 		r.get('/{*path}', bench_asset)!
 		r.head('/{*path}', bench_asset)!
 	})!
@@ -98,7 +98,7 @@ fn bench_accepts(encoding string, iters int) (int, i64) {
 }
 
 // bench_relative is `bench_compressible` for the prefix test. A miss is the common
-// case: the plug runs for every request, and most of them are not under the mount.
+// case: the middleware runs for every request, and most of them are not under the mount.
 fn bench_relative(raw string, iters int) (int, i64) {
 	probe := [raw, raw, raw, raw]
 	mut sink := 0
@@ -196,10 +196,10 @@ fn test_bench_static_conditions() {
 		req_sink, ns := bench_request(mut client, '/asset.css', 'gzip, deflate, br, zstd',
 			bench_req_iters)
 		sink += req_sink
-		println('plug request, gzip=${compress:-5}        ${ns:4} ns/op')
+		println('middleware request, gzip=${compress:-5}        ${ns:4} ns/op')
 	}
-	// Baseline: the same app and client without the plug, so the rows above show
-	// what the plug itself costs.
+	// Baseline: the same app and client without the middleware, so the rows above show
+	// what the middleware itself costs.
 	app := vix.new(&BenchState{})
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/{*path}', bench_asset)!
@@ -210,6 +210,6 @@ fn test_bench_static_conditions() {
 	sink += first_bare
 	bare_sink, bare_ns := bench_request(mut bare, '/asset.css', '', bench_req_iters)
 	sink += bare_sink
-	println('request, no plug              ${bare_ns:4} ns/op')
+	println('request, no middleware              ${bare_ns:4} ns/op')
 	println('sink ${sink}')
 }

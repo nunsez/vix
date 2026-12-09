@@ -6,7 +6,7 @@ enum Route {
 	no_path
 }
 
-// RouterLog records the order in which the layers of a route plug chain ran.
+// RouterLog records the order in which the layers of a route middleware chain ran.
 struct RouterLog {
 mut:
 	entries []string
@@ -20,9 +20,9 @@ fn router_ok_handler(mut c Ctx) ! {
 	c.resp.text('ok')
 }
 
-// router_tracing_plug records entry and exit around the inner handler. The log
-// pointer is captured by value, so the plug survives the function that made it.
-fn router_tracing_plug(log &RouterLog, name string) Plug {
+// router_tracing_middleware records entry and exit around the inner handler. The log
+// pointer is captured by value, so the middleware survives the function that made it.
+fn router_tracing_middleware(log &RouterLog, name string) Middleware {
 	return fn [log, name] (next Handler) Handler {
 		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
@@ -106,14 +106,14 @@ fn test_string_target_keeps_the_given_name() {
 	assert r.names['users'] == 0
 }
 
-fn test_route_plugs_are_composed_once_in_order() {
+fn test_route_middleware_are_composed_once_in_order() {
 	log := &RouterLog{}
 	mut r := new_router()
 	r.get('/x', router_ok_handler,
-		plugs: [router_tracing_plug(log, 'outer'), router_tracing_plug(log, 'inner')]
+		middleware: [router_tracing_middleware(log, 'outer'), router_tracing_middleware(log, 'inner')]
 	)!
 	h := r.routes[0].handler
-	assert log.entries.len == 0, 'a plug factory must not run before the chain is composed'
+	assert log.entries.len == 0, 'a middleware factory must not run before the chain is composed'
 	for _ in 0 .. 10 {
 		h(mut Ctx{})!
 	}
