@@ -106,8 +106,10 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 	content_type := c.resp.content_type_or(c.resp.content_type)
 	resolved_type := resolve_content_type(c.resp.headers, content_type, mime_for(path))
 	// Range applies to a plain 200 only: a status the handler chose, and a 204 or
-	// 304, keep their own framing.
-	if c.resp.status == 200 && !bodyless(c.resp.status) {
+	// 304, keep their own framing. `If-Range` makes it conditional on the validator
+	// the client already holds, so a resumed download never appends the bytes of a
+	// newer file to the prefix of an older one.
+	if c.resp.status == 200 && !bodyless(c.resp.status) && if_range_holds(c, raw) {
 		rng := parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
 		match rng.kind {
 			.partial {
@@ -139,6 +141,29 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 	if !bodyless(c.resp.status) && !is_head(raw.method) && size > 0 {
 		ctl.file_path = path
 	}
+}
+
+// if_range_holds reports whether a request's `Range` may be honoured. An `If-Range`
+// header makes the range conditional on the validator the client holds: when it
+// does not name the current representation, the whole file is sent instead. A date
+// is compared with the `Last-Modified` the handler wrote and an entity tag with its
+// `ETag`, both as the handler spelled them, which is the comparison a client made
+// when it stored the validator. An entity tag is compared strongly, so a weak tag —
+// including the one the static middleware writes — never holds, and the client gets
+// the whole representation rather than a slice of a file it cannot prove it already
+// has.
+fn if_range_holds(c &vix.Ctx, raw &vix.RawRequest) bool {
+	guard := vix.request_header(raw.headers, vix.HeaderName.if_range.str())
+	if guard == '' {
+		return true
+	}
+	text := guard.trim_space()
+	if text.starts_with('"') || text.starts_with('W/') {
+		etag := vix.header_value(c.resp.headers, vix.HeaderName.etag.str())
+		return etag != '' && !etag.starts_with('W/') && etag == text
+	}
+	modified := vix.header_value(c.resp.headers, vix.HeaderName.last_modified.str())
+	return text == modified
 }
 
 // write_range answers a satisfiable byte range. A GET reads the slice before the

@@ -975,6 +975,89 @@ fn test_write_file_ignores_a_multi_range() {
 	assert ctl.file_path == path, 'expected sendfile for a multi-range, got "${ctl.file_path}"'
 }
 
+// validated_file builds a response for `path` that carries the validators a static
+// middleware would write, so an `If-Range` test compares against real values.
+fn validated_file(path string, etag string, modified string) vix.Ctx {
+	mut c := vix.Ctx{}
+	c.resp.file(path)
+	if etag != '' {
+		c.resp.append_header(.etag, etag) or { panic(err) }
+	}
+	if modified != '' {
+		c.resp.append_header(.last_modified, modified) or { panic(err) }
+	}
+	return c
+}
+
+fn test_if_range_with_the_modification_date_serves_the_range() {
+	path := temp_file('if-range.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	modified := 'Wed, 09 Dec 2026 01:00:00 GMT'
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	mut c := validated_file(path, 'W/"10-1"', modified)
+	write_file(mut out, &c, &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=2-5\r\nIf-Range: ${modified}\r\n'.bytes()
+	}, mut ctl, path)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 206 Partial Content\r\n'), 'expected a 206, got ${text}'
+	assert text.contains('Content-Range: bytes 2-5/10\r\n'), 'expected the range, got ${text}'
+}
+
+fn test_if_range_with_a_stale_date_sends_the_whole_file() {
+	path := temp_file('if-range-stale.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	mut c := validated_file(path, 'W/"10-1"', 'Wed, 09 Dec 2026 01:00:00 GMT')
+	write_file(mut out, &c, &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=2-5\r\nIf-Range: Thu, 01 Jan 1970 00:00:00 GMT\r\n'.bytes()
+	}, mut ctl, path)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'a stale validator restarts the download, got ${text}'
+	assert text.contains('Content-Length: 10\r\n'), 'expected the whole file, got ${text}'
+	assert ctl.file_path == path, 'expected sendfile for the whole file, got "${ctl.file_path}"'
+}
+
+fn test_if_range_with_a_weak_tag_sends_the_whole_file() {
+	path := temp_file('if-range-weak.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	mut c := validated_file(path, 'W/"10-1"', '')
+	write_file(mut out, &c, &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=2-5\r\nIf-Range: W/"10-1"\r\n'.bytes()
+	}, mut ctl, path)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'a weak tag cannot vouch for a range, got ${text}'
+	assert ctl.file_path == path, 'expected sendfile for the whole file, got "${ctl.file_path}"'
+}
+
+fn test_if_range_without_a_validator_sends_the_whole_file() {
+	path := temp_file('if-range-bare.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=2-5\r\nIf-Range: "10-1"\r\n'.bytes()
+	}, mut ctl, path)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'a bare File has no validator, got ${text}'
+	assert ctl.file_path == path, 'expected sendfile for the whole file, got "${ctl.file_path}"'
+}
+
 fn test_write_file_keeps_the_range_head_for_head() {
 	path := temp_file('head-range.txt', '0123456789')!
 	defer {
