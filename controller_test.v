@@ -67,7 +67,7 @@ fn test_a_controller_without_heap_is_registered_through_a_closure() {
 	posts := &Posts{ db: db }
 	mut r := new_router()
 	r.get('/posts', fn [posts] (mut c Ctx) ! {
-		posts.show(mut c)
+		posts.show(mut c)!
 	})!
 	h := r.routes[0].handler
 	assert controller_body_text(controller_run(h)) == 'hits 1'
