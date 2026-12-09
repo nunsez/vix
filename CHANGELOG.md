@@ -60,6 +60,10 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.url` holds the pure URL primitives.** `hex_val`, `percent_decode_path` and
+  `append_url_encoded` are shared by the core, the adapter and the middleware, so a hexadecimal digit
+  and a path decoder have one implementation; the scanners that read borrowed adapter bytes stay
+  private in `vix`.
 - **`vix.middleware.serve_static` serves a directory as files.** `serve_static(root: ..., prefix: ...,
   index: ..., max_age: ..., gzip: ...)` answers `GET` and `HEAD` with the media type, `ETag`,
   `Last-Modified`, `Cache-Control`, a conditional `304` and an opt-in gzip body, refuses a path that
