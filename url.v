@@ -1,17 +1,11 @@
 module vix
 
-// This file holds the URL-level primitives used by the request accessors:
-// percent-decoding and the allocation-free query scan. They are pure functions
-// over `[]u8` and know nothing about `Ctx` or HTTP.
+import vix.url
 
-fn hex_val(c u8) u8 {
-	return match c {
-		`0`...`9` { c - `0` }
-		`a`...`f` { c - `a` + 10 }
-		`A`...`F` { c - `A` + 10 }
-		else { u8(255) }
-	}
-}
+// This file holds the URL-level primitives used by the request accessors:
+// percent-decoding and the allocation-free query scan. They read borrowed adapter
+// bytes through a pointer, so they stay private; the pure helpers a caller can
+// share live in `vix.url`.
 
 // key_eq compares a raw, still percent-encoded key against a plain name,
 // decoding %XX on the fly. It allocates nothing. A malformed escape is compared
@@ -22,8 +16,8 @@ fn key_eq(raw []u8, name string, plus_is_space bool) bool {
 	for i < raw.len {
 		mut b := raw[i]
 		if b == `%` && i + 2 < raw.len {
-			h := hex_val(raw[i + 1])
-			l := hex_val(raw[i + 2])
+			h := url.hex_val(raw[i + 1])
+			l := url.hex_val(raw[i + 2])
 			if h != 255 && l != 255 {
 				b = h << 4 | l
 				i += 3
@@ -73,8 +67,8 @@ fn percent_decode(data &u8, len int, plus_is_space bool) string {
 	for i < len {
 		b := unsafe { data[i] }
 		if b == `%` && i + 2 < len {
-			h := hex_val(unsafe { data[i + 1] })
-			l := hex_val(unsafe { data[i + 2] })
+			h := url.hex_val(unsafe { data[i + 1] })
+			l := url.hex_val(unsafe { data[i + 2] })
 			if h != 255 && l != 255 {
 				unsafe {
 					buf[n] = h << 4 | l

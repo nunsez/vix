@@ -5,6 +5,7 @@ import os
 import strconv
 import time
 import vix
+import vix.url
 
 // gzip_min_size is the smallest file worth compressing. Below it the gzip header
 // and the deflate framing make the body larger than the file, so the plug serves
@@ -197,7 +198,7 @@ fn static_relative(raw string, prefix string) ?string {
 // backslash (a separator on Windows) and a symlink that leaves the root are all
 // refused. A path that does not name a regular file is refused too.
 fn static_lookup(cfg StaticConfig, rel string) ?ServedFile {
-	decoded := decode_path(rel) or { return none }
+	decoded := url.percent_decode_path(rel) or { return none }
 	if !static_safe_path(decoded) {
 		return none
 	}
@@ -251,44 +252,6 @@ fn static_safe_path(decoded string) bool {
 		start = i + 1
 	}
 	return true
-}
-
-// decode_path percent-decodes a URL path. A `+` stays a `+`, because it means a
-// space only in a query. A malformed escape is an error rather than a literal
-// `%`: the result names a file, and guessing what the client meant is how a
-// traversal guard gets bypassed.
-fn decode_path(raw string) ?string {
-	if !raw.contains('%') {
-		return raw
-	}
-	mut out := []u8{cap: raw.len}
-	mut i := 0
-	for i < raw.len {
-		b := raw[i]
-		if b != `%` {
-			out << b
-			i++
-			continue
-		}
-		if i + 2 >= raw.len {
-			return none
-		}
-		high := hex_digit(raw[i + 1]) or { return none }
-		low := hex_digit(raw[i + 2]) or { return none }
-		out << u8(high << 4 | low)
-		i += 3
-	}
-	return out.bytestr()
-}
-
-// hex_digit returns the value of one hexadecimal digit.
-fn hex_digit(c u8) ?u8 {
-	return match c {
-		`0`...`9` { c - `0` }
-		`a`...`f` { c - `a` + 10 }
-		`A`...`F` { c - `A` + 10 }
-		else { none }
-	}
 }
 
 // static_etag builds the entity tag of a file from its size and modification

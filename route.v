@@ -1,5 +1,7 @@
 module vix
 
+import vix.url
+
 // path_for returns the absolute path of the route registered under `name`, with
 // every `{param}` and `{*rest}` placeholder filled from `params`. `name` is
 // either a member of a route-name enum or a string name given at registration.
@@ -35,7 +37,7 @@ pub fn (r &Router) path_for[T](name T, params map[string]string) !string {
 			buf << s.text.bytes()
 			continue
 		}
-		append_url_encoded(mut buf, url_param(key, params, s)!, s.kind == .wildcard)
+		url.append_url_encoded(mut buf, url_param(key, params, s)!, s.kind == .wildcard)
 	}
 	return buf.bytestr()
 }
@@ -119,32 +121,4 @@ fn route_key[T](name T) string {
 	} $else {
 		return '${typeof[T]().name}.${name.str()}'
 	}
-}
-
-// append_url_encoded appends `value` percent-encoded, leaving only the
-// characters RFC 3986 calls unreserved. `keep_slash` leaves `/` literal, which is
-// what a wildcard value needs to span several segments.
-fn append_url_encoded(mut buf []u8, value string, keep_slash bool) {
-	for i in 0 .. value.len {
-		b := value[i]
-		if is_url_unreserved(b) || (keep_slash && b == `/`) {
-			buf << b
-			continue
-		}
-		buf << `%`
-		buf << hex_digit(b >> 4)
-		buf << hex_digit(b & 0x0f)
-	}
-}
-
-// is_url_unreserved reports whether `b` may appear literally in a path segment.
-fn is_url_unreserved(b u8) bool {
-	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`)
-		|| b == `-` || b == `.` || b == `_` || b == `~`
-}
-
-// hex_digit returns the uppercase hex digit for the low nibble of `n`.
-// Uppercase is what RFC 3986 prefers for a percent escape.
-fn hex_digit(n u8) u8 {
-	return if n < 10 { `0` + n } else { `A` + n - 10 }
 }

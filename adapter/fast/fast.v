@@ -6,6 +6,7 @@ import strconv
 import sync
 import time
 import vix
+import vix.url
 
 const err_prefix = 'vix/fast: '
 
@@ -327,11 +328,11 @@ fn chunk_size(body []u8, at int) !(int, int) {
 	mut size := 0
 	mut pos := at
 	for pos < body.len {
-		digit := hex_value(body[pos])
-		if digit < 0 {
+		digit := url.hex_val(body[pos])
+		if digit == 255 {
 			break
 		}
-		size = size * 16 + digit
+		size = size * 16 + int(digit)
 		if size > body.len {
 			return error('chunk size exceeds the body')
 		}
@@ -347,22 +348,6 @@ fn chunk_size(body []u8, at int) !(int, int) {
 		return error('chunk size without a CRLF')
 	}
 	return size, pos + 2
-}
-
-// hex_value returns the value of one hexadecimal digit, or -1 when `c` is not
-// one.
-@[inline]
-fn hex_value(c u8) int {
-	if c >= `0` && c <= `9` {
-		return int(c - `0`)
-	}
-	if c >= `a` && c <= `f` {
-		return int(c - `a` + 10)
-	}
-	if c >= `A` && c <= `F` {
-		return int(c - `A` + 10)
-	}
-	return -1
 }
 
 // line_end returns the offset of the `\n` that ends the line starting at `from`,
