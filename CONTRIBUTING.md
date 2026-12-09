@@ -61,7 +61,9 @@ Subdirectories are submodules and must declare their own module name:
 | `ctx.v`, `router.v`, … | `module vix` | `import vix` |
 | `adapter/fast/` | `module fast` | `import vix.adapter.fast` |
 | `middleware/logger/` | `module logger` | `import vix.middleware.logger` |
+| `middleware/request_id/` | `module request_id` | `import vix.middleware.request_id` |
 | `middleware/staticfiles/` | `module staticfiles` | `import vix.middleware.staticfiles` |
+| `uuidv7/` | `module uuidv7` | `import vix.uuidv7` |
 | `test/` | `module test` | `import vix.test` |
 | `examples/hello/` | `module main` | — |
 

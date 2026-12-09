@@ -18,9 +18,12 @@ pub mut:
 	status       int = 200
 mut:
 	// content_type_set is true once a handler wrote a `Content-Type` header, so
-	// the adapter can tell an explicit header from the body's default. It follows
-	// `status`; the field order keeps `Response` at 120 bytes.
+	// the adapter can tell an explicit header from the body's default.
 	content_type_set bool
+	// committed is the length of `headers` that survives an error render: the
+	// renderer trims the block back to it, so a header written before the last
+	// `commit()` is kept while everything the failed handler wrote is dropped.
+	committed int
 }
 
 // reset drops the response of the previous request: the header block, the body,
@@ -32,6 +35,7 @@ fn (mut c Response) reset() {
 	c.content_type = ''
 	c.body = Text{}
 	c.content_type_set = false
+	c.committed = 0
 }
 
 // Reply is a snapshot of the response a chain produced: the status, the default

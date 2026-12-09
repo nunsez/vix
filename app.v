@@ -465,6 +465,7 @@ fn (a &App) status_guarded(mut c Ctx) {
 	body := c.resp.body
 	ct := c.resp.content_type
 	headers := c.resp.headers.clone()
+	committed := c.resp.committed
 	defer {
 		if msg := recover() {
 			eprintln('${err_prefix}on_status panicked: ${msg}')
@@ -472,6 +473,7 @@ fn (a &App) status_guarded(mut c Ctx) {
 			c.resp.body = body
 			c.resp.content_type = ct
 			c.resp.headers = headers
+			c.resp.committed = committed
 		}
 	}
 	a.status_fn(mut c)
@@ -480,7 +482,8 @@ fn (a &App) status_guarded(mut c Ctx) {
 // fail_response renders a failure into the context: the `error_handler` hook when
 // one is set and the built-in renderer otherwise. An error response replaces
 // whatever the chain wrote, so a header the handler set before it failed does not
-// leak into the error.
+// leak into the error; a header a middleware committed before `next` is not the
+// handler's and stays.
 fn (a &App) fail_response(mut c Ctx, err IError) {
 	if a.error_fn == unsafe { nil } {
 		c.render_error(err)
@@ -489,7 +492,7 @@ fn (a &App) fail_response(mut c Ctx, err IError) {
 	// The hook is the renderer, so it starts from a clean response and only the
 	// status is carried over: a hook that writes a body and nothing else still
 	// answers with the code the error asked for.
-	c.resp.headers.clear()
+	c.resp.headers.trim(c.resp.committed)
 	c.resp.content_type_set = false
 	c.resp.body = Text{}
 	c.resp.content_type = ''

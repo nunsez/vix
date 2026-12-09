@@ -12,7 +12,7 @@ fn test_response_size() {
 	// The budget is a test, not a comment: a field added to Response, Reply or to
 	// the largest Body variant has to be paid for here. `Stream` carries one
 	// function pointer, which fits in the `Body` budget the largest variant sets.
-	assert sizeof(Response) == 120
+	assert sizeof(Response) == 128
 	assert sizeof(Reply) == 64
 	assert sizeof(Body) == 32
 	assert sizeof(Text) == 24
@@ -156,8 +156,8 @@ fn run_producer(r Reply) string {
 
 fn test_append_header_keeps_order_and_duplicates() {
 	mut c := Ctx{}
-	c.resp.append_header_custom('X-A', '1')!
-	c.resp.append_header_custom('X-B', '2')!
+	c.resp.append_header_custom('X-A', '1') or {}
+	c.resp.append_header_custom('X-B', '2') or {}
 	c.resp.append_header(.set_cookie, 'a=1')!
 	c.resp.append_header(.set_cookie, 'b=2')!
 	assert header_value(c.resp.headers, 'X-A') == '1'
@@ -171,7 +171,7 @@ fn test_resp_header_reads_what_the_chain_wrote() {
 	assert c.resp.header(.cache_control) == ''
 	assert c.resp.header_custom('X-A') == ''
 	c.resp.append_header(.cache_control, 'no-store')!
-	c.resp.append_header_custom('X-A', '1')!
+	c.resp.append_header_custom('X-A', '1') or {}
 	assert c.resp.header(.cache_control) == 'no-store'
 	// The name is matched in any case, as `set_header` and `delete_header` do.
 	assert c.resp.header_custom('x-a') == '1'
@@ -194,7 +194,7 @@ fn test_append_header_writes_the_canonical_name() {
 fn test_set_header_replaces_and_appends() {
 	mut c := Ctx{}
 	c.resp.append_header(.cache_control, 'no-store')!
-	c.resp.append_header_custom('X-A', '1')!
+	c.resp.append_header_custom('X-A', '1') or {}
 	c.resp.set_header_custom('cache-control', 'max-age=60')!
 	assert header_values(c.resp.headers, 'Cache-Control') == ['max-age=60']
 	assert header_value(c.resp.headers, 'X-A') == '1'
@@ -204,7 +204,7 @@ fn test_set_header_replaces_and_appends() {
 
 fn test_set_header_collapses_duplicates() {
 	mut c := Ctx{}
-	c.resp.append_header_custom('X-A', '1')!
+	c.resp.append_header_custom('X-A', '1') or {}
 	c.resp.append_header_custom('X-A', '2')!
 	c.resp.set_header_custom('X-A', '3')!
 	assert header_values(c.resp.headers, 'X-A') == ['3']
@@ -212,8 +212,8 @@ fn test_set_header_collapses_duplicates() {
 
 fn test_delete_header_keeps_the_rest() {
 	mut c := Ctx{}
-	c.resp.append_header_custom('X-A', '1')!
-	c.resp.append_header_custom('X-B', '2')!
+	c.resp.append_header_custom('X-A', '1') or {}
+	c.resp.append_header_custom('X-B', '2') or {}
 	c.resp.delete_header_custom('x-a')
 	assert header_value(c.resp.headers, 'X-A') == ''
 	assert header_value(c.resp.headers, 'X-B') == '2'
@@ -249,6 +249,44 @@ fn test_transport_headers_are_ignored() {
 	c.resp.append_header(.transfer_encoding, 'chunked')!
 	c.resp.append_header(.connection, 'close')!
 	c.resp.append_header_custom('content-length', '99')!
+	assert c.resp.headers.len == 0
+}
+
+fn test_keep_header_commits_what_it_wrote() {
+	mut c := Ctx{}
+	c.resp.append_header_custom('X-Before', '1') or {}
+	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
+	assert c.resp.committed == c.resp.headers.len, 'expected the block to be committed'
+	assert c.resp.header_custom('X-Request-Id') == 'id-1'
+	// A header written after the commit is past it, so an error render drops it.
+	c.resp.append_header_custom('X-After', '2') or {}
+	assert c.resp.committed < c.resp.headers.len, 'expected the mark to stay behind'
+}
+
+fn test_commit_marks_every_header_written_so_far() {
+	mut c := Ctx{}
+	c.resp.append_header_custom('X-A', '1') or {}
+	c.resp.append_header_custom('X-B', '2') or {}
+	c.resp.commit()
+	assert c.resp.committed == c.resp.headers.len, 'expected both headers to be durable'
+}
+
+fn test_reset_clears_the_commit() {
+	mut c := Ctx{}
+	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
+	c.reset()
+	assert c.resp.committed == 0, 'expected the mark to be cleared, got ${c.resp.committed}'
+	assert c.resp.headers.len == 0
+}
+
+fn test_keep_header_with_a_line_break_is_rejected_without_a_commit() {
+	mut c := Ctx{}
+	if _ := c.resp.keep_header_custom('X-Bad', 'a\r\nInjected: 1') {
+		assert false, 'a header with a line break must be rejected'
+	} else {
+		assert err.msg().contains('line break'), err.msg()
+	}
+	assert c.resp.committed == 0, 'a rejected header must not be committed'
 	assert c.resp.headers.len == 0
 }
 

@@ -172,6 +172,54 @@ fn test_render_error_writes_the_context() {
 	assert response_text(c.resp.snapshot()) == '404 not_found: gone', response_text(c.resp.snapshot())
 }
 
+fn test_render_error_keeps_a_committed_header() {
+	mut c := Ctx{}
+	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
+	c.resp.append_header_custom('X-Stale', 'from the chain') or {}
+	c.render_error(fail(status: 500, code: 'internal', message: 'boom'))
+	assert c.resp.header_custom('X-Request-Id') == 'id-1', 'expected the committed id, got "${c.resp.header_custom('X-Request-Id')}"'
+	assert c.resp.header_custom('X-Stale') == '', 'expected the failed handler header to be dropped'
+}
+
+fn test_render_error_keeps_the_headers_written_before_a_commit() {
+	mut c := Ctx{}
+	c.resp.append_header_custom('X-A', '1') or {}
+	c.resp.commit()
+	c.resp.append_header_custom('X-B', '2') or {}
+	c.render_error(fail(status: 500, code: 'internal', message: 'boom'))
+	assert c.resp.header_custom('X-A') == '1', 'expected the header written before the commit'
+	assert c.resp.header_custom('X-B') == '', 'expected the header written after the commit to be dropped'
+}
+
+fn test_render_error_keeps_the_commit_through_a_header_rewrite() {
+	// `delete_header` and `set_header` rebuild the block, so the mark has to move
+	// with the lines that were inside it.
+	mut c := Ctx{}
+	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
+	c.resp.append_header_custom('X-Drop', 'gone') or {}
+	c.resp.delete_header_custom('X-Drop')
+	c.render_error(fail(status: 500, code: 'internal', message: 'boom'))
+	assert c.resp.header_custom('X-Request-Id') == 'id-1', 'expected the id to survive a delete'
+	assert c.resp.header_custom('X-Drop') == '', 'expected the deleted header to stay gone'
+
+	mut d := Ctx{}
+	d.resp.keep_header_custom('X-Request-Id', 'id-2') or {}
+	d.resp.set_header_custom('X-Mode', 'fast') or {}
+	d.render_error(fail(status: 500, code: 'internal', message: 'boom'))
+	assert d.resp.header_custom('X-Request-Id') == 'id-2', 'expected the id to survive a replace'
+	assert d.resp.header_custom('X-Mode') == '', 'expected the handler header to be dropped'
+}
+
+fn test_render_error_keeps_a_replaced_committed_header() {
+	// Replacing a committed header rewrites the block, so the mark has to move
+	// with the line it now covers.
+	mut c := Ctx{}
+	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
+	c.resp.set_header_custom('X-Request-Id', 'id-2') or {}
+	c.render_error(fail(status: 500, code: 'internal', message: 'boom'))
+	assert c.resp.header_custom('X-Request-Id') == 'id-2', 'expected the replacement to stay committed, got "${c.resp.header_custom('X-Request-Id')}"'
+}
+
 fn test_render_error_reads_the_request_accept_header() {
 	mut c := Ctx{
 		req: Request{

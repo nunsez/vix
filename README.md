@@ -27,7 +27,7 @@ fn hello(mut c vix.Ctx) ! {
 // A middleware is any function from a handler to a handler.
 fn traced(next vix.Handler) vix.Handler {
 	return fn [next] (mut c vix.Ctx) ! {
-		c.resp.append_header_custom('X-Request-Id', 'abc123')!
+		c.resp.append_header_custom('X-Trace-Id', 'abc123')!
 		next(mut c)!
 	}
 }
@@ -45,6 +45,24 @@ fn main() {
 	app.run(fast.new()) or { panic(err.msg()) }
 }
 ```
+
+## Request ids
+
+`vix.middleware.request_id` gives every request an id and advertises it in the response, so a
+client can quote the id of a request that failed and the logs can be searched for it:
+
+```v oksyntax
+import vix.middleware.request_id
+
+r.use(request_id.new())
+```
+
+An id that a proxy or an upstream service already set is reused, unless `force: true`; a value
+that is not 1 to 128 printable ASCII bytes is replaced. The middleware writes the header before
+`next`, so a handler reads it through `c.resp.header_custom('X-Request-Id')`, and it survives an
+error response. Install it before the routes it covers: a request that matches no route never
+enters the chain and gets no id. `header:` names another header, and `vix.uuidv7` is the
+generator the middleware uses if you need ids of your own.
 
 ## Panic recovery
 

@@ -27,6 +27,35 @@ pub fn (mut c Response) append_header_custom(name string, value string) ! {
 	c.append_header_raw(name, value, false)!
 }
 
+// commit makes every response header written so far survive an error render. A
+// middleware that adds a header before `next` writes it into a response the
+// renderer replaces when the handler fails, because a failed request answers from
+// a clean response; a commit marks the header as part of the answer and not of
+// the handler's attempt, so it reaches the client either way. The mark moves
+// forward only, and `Response.reset` clears it.
+//
+// A header written after the commit is the handler's, and an error render drops
+// it. Without any commit the renderer clears the whole block, which is the
+// default for a handler that sets no header.
+pub fn (mut c Response) commit() {
+	c.committed = c.headers.len
+}
+
+// keep_header appends a response header and commits it, so it survives an error
+// render. It is `append_header` followed by `commit`, for the case where the
+// header is the reason to commit. The enum form is the cheaper one, as in
+// `append_header`.
+pub fn (mut c Response) keep_header(name HeaderName, value string) ! {
+	c.write_named_header(name, value, false)!
+	c.commit()
+}
+
+// keep_header_custom is `keep_header` for a name `HeaderName` does not spell.
+pub fn (mut c Response) keep_header_custom(name string, value string) ! {
+	c.append_header_raw(name, value, false)!
+	c.commit()
+}
+
 // set_header replaces every value of `name` with `value`, or appends the header
 // when it is absent. It scans the block once, so it costs more than
 // `append_header` and is meant for the default-then-override case, not for the
@@ -50,14 +79,21 @@ pub fn (mut c Response) delete_header(name HeaderName) {
 pub fn (mut c Response) delete_header_custom(name string) {
 	mut out := []u8{cap: c.headers.len}
 	mut at := 0
+	mut committed := 0
 	for at < c.headers.len {
 		end := header_line_end(c.headers, at)
 		if !header_name_matches(c.headers, at, end, name) {
 			out << c.headers[at..end + 2]
+			// The mark is a byte offset, so a rewrite has to move it with the
+			// lines that were inside it.
+			if at < c.committed {
+				committed = out.len
+			}
 		}
 		at = end + 2
 	}
 	c.headers = out
+	c.committed = committed
 	if strings.equal_fold(name, HeaderName.content_type.str()) {
 		c.content_type_set = false
 	}
@@ -180,15 +216,24 @@ fn (mut c Response) replace_header(name string, value string) {
 	mut out := []u8{cap: c.headers.len + value.len + 4}
 	mut at := 0
 	mut replaced := false
+	mut committed := 0
 	for at < c.headers.len {
 		end := header_line_end(c.headers, at)
 		if header_name_matches(c.headers, at, end, name) {
 			if !replaced {
 				write_header_line(mut out, name, value)
 				replaced = true
+				if at < c.committed {
+					committed = out.len
+				}
 			}
 		} else {
 			out << c.headers[at..end + 2]
+			// The mark is a byte offset, so a rewrite has to move it with the
+			// lines that were inside it.
+			if at < c.committed {
+				committed = out.len
+			}
 		}
 		at = end + 2
 	}
@@ -196,6 +241,7 @@ fn (mut c Response) replace_header(name string, value string) {
 		write_header_line(mut out, name, value)
 	}
 	c.headers = out
+	c.committed = committed
 }
 
 // write_header_line appends one "Name: value\r\n" line to `out`.

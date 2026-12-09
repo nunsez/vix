@@ -1103,7 +1103,7 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   carries both the concrete `path` and the matched `route` pattern, so a metric buckets by route
   and a line still names the request. The request id is read from the response header first and
   the request header second, so an id a middleware or a handler advertised is the id in the log,
-  and the logger never generates one — that stays with `request_id` (6.4). A request that never
+  and the logger never generates one — that stays with `request_id` (6.4a). A request that never
   enters a chain (404, 405, a limit rejection, a shutdown 503) is not logged. A request whose
   handler panicked is logged by the logger's own `recover` frame as a 500 with the panic message,
   and the panic is re-thrown so the framework still renders and reports it (E138); a stack trace
@@ -1123,11 +1123,36 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   only the message (E107). A group that wants its own answer installs ten lines of user code,
   shown in `README.md`.
 
-- [ ] **6.4 `cors/`, `request_id/`, `timeout/`**
-  Each a factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
+- [x] **6.4a `request_id/`**
+  A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
+  `pub fn new(opts RequestIdOpts) vix.Middleware`, called as `request_id.new()`.
+
+  **Done when:** it has a test.
+
+  Delivered as `request_id.new(header: 'X-Request-Id', force: false)` (D114). An inbound id
+  of 1–128 printable ASCII bytes is reused and anything else is replaced; the id is written
+  to the response before `next`, so the handler and the logger read it, and
+  `Response.commit`/`keep_header` keep it through the error renderer, which still drops every
+  header the failed handler wrote. Ids come from the new `vix.uuidv7` package: an RFC 9562
+  UUIDv7 built from a `crypto.rand` seed and an atomic counter, with no lock and no entropy
+  read per request, and a timestamp that does not follow the clock backwards. The middleware
+  runs only inside the chain, so a 404 or a limit rejection has no id, as with the logger.
+  Cost: E144.
+
+  **Public API:** `new`, `RequestIdOpts`, `Response.commit`, `Response.keep_header`,
+  `Response.keep_header_custom`, and `vix.uuidv7` (`Generator`, `new`, `next`).
+
+- [ ] **6.4b `cors/`**
+  A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
   `pub fn new(opts CorsOpts) vix.Middleware`, called as `cors.new(...)`.
 
-  **Done when:** each has a test, and `cors` covers a preflight `OPTIONS`.
+  **Done when:** it has a test that covers a preflight `OPTIONS`.
+
+- [ ] **6.4c `timeout/`**
+  A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
+  `pub fn new(opts TimeoutOpts) vix.Middleware`, called as `timeout.new(...)`.
+
+  **Done when:** it has a test.
 
 - [x] **6.5 `staticfiles.serve_file`**
   A file a handler names, with the cache layer of a mount: `ETag`, `Last-Modified`, `max_age`
@@ -1399,7 +1424,7 @@ gap; a phase with no decision is scope creep.
 | D39 partial naming, route_id | 6.2 |
 | D40 per-module enums | 2.4 |
 | D41 relative enum paths | 2.4 |
-| D42 third-party middleware | 6.4, 7.1 |
+| D42 third-party middleware | 6.4a–c, 7.1 |
 | D43 chain composed once | 1.9, 3.2 |
 | D44 coupling to vix types | 1.9 |
 | D45 one core module | 1–3 |
@@ -1432,6 +1457,7 @@ gap; a phase with no decision is scope creep.
 | D90 a File response answers one byte range | 5.7 |
 | D91 header spellings come from HeaderName, request_header is public | 5.7 |
 | D113 panic recovery stays in the dispatcher, no `recover` middleware | 4.9, 6.3 (removed) |
+| D114 request id middleware, durable response headers, `vix.uuidv7` | 6.4a |
 
 ## Deferred design note — OpenAPI (v0.2)
 

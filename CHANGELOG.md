@@ -72,7 +72,8 @@ The first release is `0.1.0`.
   status is already the error's status, so nothing the failed handler wrote survives and a hook
   that writes only a body still answers with the right code. `Ctx.render_error(err)` is the
   built-in renderer, for a hook that keeps the standard negotiated body and adds to it; a header
-  on every response is still `on_status`'s job.
+  on every response is still `on_status`'s job, and a header that belongs to the answer rather
+  than to the handler is `Response.commit`'s.
 
 ### Removed
 
@@ -80,6 +81,22 @@ The first release is `0.1.0`.
   fresh context is a stack value, and the knob measured no difference.
 
 ### Added
+
+- **`vix.middleware.request_id`.** `request_id.new(header: 'X-Request-Id', force: false)` gives
+  every request an id, reuses the one a proxy sent when it is 1–128 printable ASCII bytes and
+  replaces anything else, and advertises the result in the response header. The id is written
+  before `next`, so a handler reads it through `c.resp.header_custom(header)` and the logger
+  reports it, and it survives the error renderer. A request that matches no route has no id,
+  because a middleware runs only inside the chain.
+
+- **`vix.uuidv7`.** `uuidv7.new()!` returns a `Generator` and `next()` returns an RFC 9562
+  UUIDv7 string: 48 bits of milliseconds, the version and variant bits, and 74 bits that start
+  at a `crypto.rand` seed and increment per id, so ids sort by time, never repeat, and never
+  follow a clock step backwards. A generator is safe to share between threads.
+
+- **`Response.commit` and `Response.keep_header`.** A header written through `keep_header`, or
+  anything written before `commit`, survives `Ctx.render_error` and `App.error_handler`; the
+  renderer still drops everything a failed handler wrote.
 
 - **`vix.middleware.staticfiles` serves pre-compressed files.** `serve(root: ...,
   precompressed: [Precompressed{'zstd', '.zst'}, Precompressed{'gzip', '.gz'}])` answers a

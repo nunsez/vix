@@ -128,8 +128,12 @@ fn render(err IError, opts RenderOpts) Reply {
 //		c.render_error(err)
 //		c.resp.append_header(.cache_control, 'no-store') or {}
 //	})
+//
+// A header written through `Response.keep_header` or marked by
+// `Response.commit` survives, because it belongs to the answer and not to the
+// failed handler.
 pub fn (mut c Ctx) render_error(err IError) {
-	c.resp.headers.clear()
+	c.resp.headers.trim(c.resp.committed)
 	c.resp.content_type_set = false
 	env := if isnil(c.req.app_ptr) { Env.dev } else { c.req.app_ptr.env }
 	out := render(err, accept: c.req.header(.accept), env: env)
