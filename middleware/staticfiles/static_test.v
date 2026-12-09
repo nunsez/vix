@@ -60,8 +60,8 @@ fn body_path(r &test.TestResponse) string {
 fn static_app(opts StaticOpts) !&vix.App {
 	mw := serve(opts)!
 	app := vix.new(&StaticState{})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/{*path}', not_found)!
 		r.head('/{*path}', not_found)!
 	})!

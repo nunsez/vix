@@ -40,12 +40,11 @@ const max_id_len = 128
 // The middleware writes the header before it calls `next` and commits it, so a
 // handler and every inner middleware read it through `c.resp.header_custom`, and
 // the header survives the error renderer, which drops the headers a failed
-// handler wrote but not a committed one. Installed with `Router.use`, it covers every
+// handler wrote but not a committed one. Installed with `App.use`, it covers every
 // request, a 404 included; installed on a group, only the group's matched routes.
 //
-//	app.routes(fn (mut r vix.Router) ! {
-//		r.use(request_id.new())
-//	})
+//	app := vix.new(&State{})
+//	app.use(request_id.new())
 pub fn new(opts RequestIdOpts) vix.Middleware {
 	check_header_name(opts.header)
 	header := opts.header

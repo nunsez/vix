@@ -67,14 +67,24 @@ pub fn new[A](app &A) &App {
 //	})!
 pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 	f(mut a.router)!
+}
+
+// use adds `mw` to the global chain, which wraps the whole dispatch: every request
+// enters it, including a 404, a 405, the automatic `OPTIONS`, a limit rejection and
+// a request refused during shutdown. The chain is composed once per call, so the
+// order of the calls is the nesting order: the first is the outermost.
+//
+// A `Router` alone has no dispatcher, so global middleware is registered on the
+// `App` and not on a `Router`.
+pub fn (mut a App) use(mw Middleware) {
+	a.router.global << mw
 	a.compose_chain()
 }
 
-// compose_chain builds the global chain once, after registration: the core recover
-// frame, the per-request setup, then every middleware `Router.use` added, around the
-// terminal that enforces the limits and dispatches. It runs once per registration
-// phase, never per request, and a second `routes` call rebuilds it so a later `use`
-// reaches the routes that were already registered.
+// compose_chain builds the global chain: the core recover frame, the per-request
+// setup, then every middleware `App.use` added, around the terminal that enforces
+// the limits and dispatches. It runs when the `App` is created and on every `use`,
+// never per request.
 fn (mut a App) compose_chain() {
 	mut chain := []Middleware{cap: a.router.global.len + 2}
 	chain << a.core_recover()
@@ -84,7 +94,7 @@ fn (mut a App) compose_chain() {
 }
 
 // core_recover is the default panic frame, at the head of the global chain so a user
-// recover middleware installed through `Router.use` catches first and this one remains
+// recover middleware installed through `App.use` catches first and this one remains
 // the last resort: `fasthttp` recovers nothing, so a request must never take the
 // process down when no middleware is installed.
 fn (a &App) core_recover() Middleware {
@@ -435,7 +445,7 @@ fn (a &App) core_setup() Middleware {
 // that the adapter has already reused.
 //
 // The global chain wraps the terminal that enforces the limits and dispatches, so a
-// middleware installed with `Router.use` sees every request: a 404, a 405, the
+// middleware installed with `App.use` sees every request: a 404, a 405, the
 // automatic `OPTIONS`, a limit rejection and a shutdown 503 included. The deadline,
 // the concurrency slot and the scratch lease are set up before the user middleware,
 // so a middleware can read `remaining()` and `scratch[T]()`. The route chain still

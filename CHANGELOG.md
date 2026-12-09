@@ -75,19 +75,35 @@ The first release is `0.1.0`.
   on every response is still `on_status`'s job, and a header that belongs to the answer rather
   than to the handler is `Response.commit`'s.
 
+- **Global middleware wraps the whole dispatch.** `app.use(mw)` composes one chain around the
+  dispatcher, so a middleware sees a 404, a 405, the automatic `OPTIONS`, a limit rejection and a
+  shutdown 503, not only a matched route. The deadline, the concurrency slot and the scratch
+  lease are set up before the user middleware, so `c.req.remaining()` and `c.scratch[T]()` work
+  there; the concurrency-busy 503 is the one response that does not enter the chain.
+
 ### Removed
+
+- **`Router.use`.** Global middleware is registered with `App.use`; a `Router` alone has no
+  dispatcher, so `use` on it was a no-op. `App.routes` no longer composes the chain, because the
+  chain does not depend on the routes.
 
 - `Options.reuse_ctx` and `VIX_REUSE_CTX`. The adapter no longer keeps one `Ctx` per worker: a
   fresh context is a stack value, and the knob measured no difference.
 
 ### Added
 
+- **`Method.unknown`.** A wire method the router cannot register maps to it instead of a 405
+  before the chain, so a global middleware sees the request; `register` rejects it.
+
+- **`HttpError.allow` and `FailOpts.allow`.** A 405 carries its `Allow` value on the error and
+  the renderer writes it after trimming the response, so the header survives without committing
+  the block.
+
 - **`vix.middleware.request_id`.** `request_id.new(header: 'X-Request-Id', force: false)` gives
   every request an id, reuses the one a proxy sent when it is 1–128 printable ASCII bytes and
   replaces anything else, and advertises the result in the response header. The id is written
   before `next`, so a handler reads it through `c.resp.header_custom(header)` and the logger
-  reports it, and it survives the error renderer. A request that matches no route has no id,
-  because a middleware runs only inside the chain.
+  reports it, and it survives the error renderer. Installed with `app.use`, it covers a 404 too.
 
 - **`vix.uuidv7`.** `uuidv7.new()!` returns a `Generator` and `next()` returns an RFC 9562
   UUIDv7 string: 48 bits of milliseconds, the version and variant bits, and 74 bits that start

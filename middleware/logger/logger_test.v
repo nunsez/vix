@@ -36,8 +36,8 @@ fn recording_sink(rec &LogRecorder) LogSink {
 fn logger_app(rec &LogRecorder, header string) !&vix.App {
 	mw := new(sink: recording_sink(rec), request_id_header: header)
 	app := vix.new(&LogState{})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/health', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
@@ -216,8 +216,8 @@ fn test_out_is_the_stream_the_sink_writes_to() {
 	mut out := LogBuffer{}
 	mw := new(sink: log_json, out: &out)
 	app := vix.new(&LogState{})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/health', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
@@ -240,8 +240,8 @@ fn test_a_custom_sink_can_split_formats_between_streams() {
 	}
 	mw := new(sink: split)
 	app := vix.new(&LogState{})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/health', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!

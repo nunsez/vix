@@ -140,13 +140,14 @@ mut:
 // A whole file is served as a `vix.File`, so the adapter sends it with sendfile; a
 // compressed body is read into memory.
 //
-// A middleware runs only for a matched route, so a static mount needs a catch-all route
-// behind it, registered for both methods the middleware answers — the router does not
-// route a `HEAD` to the `GET` route of the same path:
+// A mount installed with `App.use` runs before the dispatcher and sees every
+// request, so no route is needed behind it: a hit is answered by the middleware and
+// a miss falls through to the router's 404. Installed on a group or a route, a
+// middleware runs only for a matched route, so the mount needs a catch-all route
+// registered for both methods the middleware answers — the router does not route a
+// `HEAD` to the `GET` route of the same path:
 //
-//	r.use(staticfiles.serve(root: 'public')!)
-//	r.get('/{*path}', not_found)!
-//	r.head('/{*path}', not_found)!
+//	app.use(staticfiles.serve(root: 'public')!)
 pub fn serve(opts StaticOpts) !vix.Middleware {
 	if opts.root == '' {
 		return error('vix.middleware.staticfiles: a static root is required')

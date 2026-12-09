@@ -25,11 +25,11 @@ struct PreState {}
 
 fn build_prealloc() !&vix.App {
 	app := vix.new(&PreState{})
+	// The id middleware runs on every route of this file: its id string is
+	// allocated inside the request arena, which is the part of the memory
+	// contract the other tests do not reach.
+	app.use(request_id.new())
 	app.routes(fn (mut r vix.Router) ! {
-		// The id middleware runs on every route of this file: its id string is
-		// allocated inside the request arena, which is the part of the memory
-		// contract the other tests do not reach.
-		r.use(request_id.new())
 		r.get('/ok', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
@@ -328,8 +328,8 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 // with it (E117), while `json2.encode` on a string does not touch it.
 fn build_logged() !&vix.App {
 	app := vix.new(&PreState{})
+	app.use(logger.new(sink: logger.log_json))
 	app.routes(fn (mut r vix.Router) ! {
-		r.use(logger.new(sink: logger.log_json))
 		r.get('/ok', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!

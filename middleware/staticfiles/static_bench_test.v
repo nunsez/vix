@@ -66,8 +66,8 @@ fn bench_root() string {
 fn bench_app(root string, encoders []Encoder, precompressed []Precompressed, scan bool) !&vix.App {
 	mw := serve(root: root, encoders: encoders, precompressed: precompressed, scan: scan)!
 	app := vix.new(&BenchState{})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/{*path}', bench_asset)!
 		r.head('/{*path}', bench_asset)!
 	})!

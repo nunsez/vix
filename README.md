@@ -37,8 +37,8 @@ struct State {}
 
 fn main() {
 	app := vix.new(&State{})
+	app.use(traced)
 	app.routes(fn (mut r vix.Router) ! {
-		r.use(traced)
 		r.get('/', hello)!
 	})!
 	app.listen('127.0.0.1:8080')
@@ -54,13 +54,13 @@ client can quote the id of a request that failed and the logs can be searched fo
 ```v oksyntax
 import vix.middleware.request_id
 
-r.use(request_id.new())
+app.use(request_id.new())
 ```
 
 An id that a proxy or an upstream service already set is reused, unless `force: true`; a value
 that is not 1 to 128 printable ASCII bytes is replaced. The middleware writes the header before
 `next`, so a handler reads it through `c.resp.header_custom('X-Request-Id')`, and it survives an
-error response. Installed with `r.use`, it covers every request, a 404 included; installed on a
+error response. Installed with `app.use`, it covers every request, a 404 included; installed on a
 group, only the group's matched routes. `header:` names another header, and `vix.uuidv7` is the
 generator the middleware uses if you need ids of your own.
 

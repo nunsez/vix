@@ -102,10 +102,10 @@ struct BenchState {}
 // behind the logger, so the rows differ in nothing but the middleware.
 fn bench_end_to_end_app(mw vix.Middleware) !&vix.App {
 	app := vix.new(&BenchState{})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		if mw != vix.Middleware(unsafe { nil }) {
-			r.use(mw)
-		}
+	if mw != vix.Middleware(unsafe { nil }) {
+		app.use(mw)
+	}
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/users/{id}', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.param('id'))
 		})!

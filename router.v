@@ -45,7 +45,9 @@ struct RouteEntry {
 
 // Router holds the route trie, the registered routes and the name index. It must
 // be created with `new_router`; registration is a startup step and returns an
-// error for every malformed or duplicate route instead of panicking.
+// error for every malformed or duplicate route instead of panicking. Global
+// middleware is registered with `App.use`, because a `Router` alone has no
+// dispatcher to wrap.
 pub struct Router {
 mut:
 	trie      Trie
@@ -62,15 +64,6 @@ pub fn new_router() Router {
 		names:     map[string]int{}
 		pipelines: map[string][]Middleware{}
 	}
-}
-
-// use adds `mw` to the global chain, which runs around the whole dispatch: every
-// request enters it, including a 404, a 405, the automatic `OPTIONS` and a limit
-// rejection. The chain is composed once, when `App.routes` returns, so the order of
-// `use` calls inside one registration does not matter. A `Router` that no `App` serves
-// has no dispatcher to wrap, so `use` on it has no effect.
-pub fn (mut r Router) use(mw Middleware) {
-	r.global << mw
 }
 
 // handle registers `h` for `method` and a target, which is either a path or a

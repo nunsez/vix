@@ -380,8 +380,8 @@ fn app_with_recorder(rec &AppRecorder) !&App {
 	app := new(&TestApp{
 		db: &TestDB{}
 	})
-	app.routes(fn [rec] (mut r Router) ! {
-		r.use(app_recording_middleware(rec))
+	app.use(app_recording_middleware(rec))
+	app.routes(fn (mut r Router) ! {
 		r.get('/x', app_ok_handler)!
 	})!
 	return app
@@ -476,8 +476,8 @@ fn test_a_global_recover_middleware_sees_a_chain_panic() {
 	app := new(&TestApp{
 		db: &TestDB{}
 	})
-	app.routes(fn [log] (mut r Router) ! {
-		r.use(app_recover_middleware(log))
+	app.use(app_recover_middleware(log))
+	app.routes(fn (mut r Router) ! {
 		r.get('/panic', fn (mut _ Ctx) ! {
 			panic('boom from the route chain')
 		})!
@@ -505,10 +505,10 @@ fn test_use_after_a_route_reaches_that_route() {
 	app := new(&TestApp{
 		db: &TestDB{}
 	})
-	app.routes(fn [rec] (mut r Router) ! {
+	app.routes(fn (mut r Router) ! {
 		r.get('/x', app_ok_handler)!
-		r.use(app_recording_middleware(rec))
 	})!
+	app.use(app_recording_middleware(rec))
 	assert app.serve(raw_request('GET', '/x')).status == 200
 	assert rec.paths == ['/x'], 'expected a later use to wrap the route, got ${rec.paths}'
 }
@@ -536,8 +536,8 @@ fn test_the_global_chain_is_composed_once() {
 	app := new(&TestApp{
 		db: &TestDB{}
 	})
-	app.routes(fn [counter] (mut r Router) ! {
-		r.use(app_counting_middleware(counter))
+	app.use(app_counting_middleware(counter))
+	app.routes(fn (mut r Router) ! {
 		r.get('/x', app_ok_handler)!
 	})!
 	assert counter.count == 1, 'expected one composition, got ${counter.count}'
@@ -578,8 +578,8 @@ fn test_a_global_middleware_sees_the_deadline_and_the_scratch() {
 			return &AppSetupBuf{}
 		}
 	)
-	app.routes(fn [key] (mut r Router) ! {
-		r.use(app_setup_middleware(key))
+	app.use(app_setup_middleware(key))
+	app.routes(fn (mut r Router) ! {
 		r.get('/x', app_ok_handler)!
 	})!
 	resp := app.serve(raw_request('GET', '/x'))
@@ -603,8 +603,8 @@ fn test_a_short_circuit_releases_the_concurrency_slot() {
 			max_concurrent: 1
 		}
 	)
+	app.use(app_short_circuit_middleware())
 	app.routes(fn (mut r Router) ! {
-		r.use(app_short_circuit_middleware())
 		r.get('/x', app_ok_handler)!
 	})!
 	assert app.serve(raw_request('GET', '/x')).status == 200
@@ -616,13 +616,13 @@ fn test_a_405_carries_allow_without_committing_the_block() {
 	app := new(&TestApp{
 		db: &TestDB{}
 	})
+	app.use(fn (next Handler) Handler {
+		return fn [next] (mut c Ctx) ! {
+			c.resp.append_header_custom('X-Mw', '1') or {}
+			next(mut c)!
+		}
+	})
 	app.routes(fn (mut r Router) ! {
-		r.use(fn (next Handler) Handler {
-			return fn [next] (mut c Ctx) ! {
-				c.resp.append_header_custom('X-Mw', '1') or {}
-				next(mut c)!
-			}
-		})
 		r.get('/x', app_ok_handler)!
 	})!
 	mut c := Ctx{}

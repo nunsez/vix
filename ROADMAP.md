@@ -616,9 +616,9 @@ socket.
   **Done when:** the order test prints the expected sequence for 3 nested groups + 2 pipelines
   + 1 route middleware, and the composition counter stays at 1 after 1 000 requests.
 
-  The pipeline registry and the single assembly function live in `pipeline.v`; `Router.use`
-  stays in `router.v`. The order test attaches one pipeline, because the order is defined per
-  name and a second name would only repeat it.
+  The pipeline registry and the single assembly function live in `pipeline.v`; global
+  registration is `App.use` in `app.v`. The order test attaches one pipeline, because the order
+  is defined per name and a second name would only repeat it.
 
 - [x] **3.3 Controllers**
 
@@ -658,7 +658,7 @@ socket.
   middleware observing a 500 from the handler; a middleware that rewrites the status of a stream
   response before it starts.
 
-**Public API:** `Group`, `Router.pipeline`, `Router.group`, `Router.use`, `RouteOpts`.
+**Public API:** `Group`, `Router.pipeline`, `Router.group`, `App.use`, `RouteOpts`.
 
 **Gate**
 
@@ -1145,7 +1145,7 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   `Response.keep_header_custom`, and `vix.uuidv7` (`Generator`, `new`, `next`).
 
 - [x] **6.4b Global chain**
-  `Router.use` middleware run **around the dispatcher** instead of being baked into every route
+  `App.use` middleware run **around the dispatcher** instead of being baked into every route
   chain, so a request that matches no route still enters them: a 404, a 405, the automatic
   `OPTIONS`, a limit rejection and a shutdown 503. This is the change `cors` (6.4c) needs, because
   the dispatcher answers `OPTIONS` for a known path without entering a chain (D88).
@@ -1163,10 +1163,10 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
     user recover middleware installed globally catches first while the default frame stays the
     last resort — `fasthttp` recovers nothing. The scratch and concurrency slots are released in a
     `defer` in the terminal, because an inner recover can now swallow the unwind.
-  - `Router.use` after a route was registered now reaches that route too. The current rule ("add
+  - `App.use` after a route was registered now reaches that route too. The current rule ("add
     middleware before routes") is replaced and the doc comment says so.
 
-  Adds a decision that supersedes the `r.global` half of D43, the `OPTIONS` clause of D88, the
+  Adds D115–D119. D115 supersedes the `r.global` half of D43, the `OPTIONS` clause of D88, the
   frame placement of D113 and the "never enters a chain" clauses of D106 and D114.
 
   **Done when:** a 404, a 405, an automatic `OPTIONS` and a limit rejection each enter a global
@@ -1174,15 +1174,29 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   chain and the default frame still answers when none is installed; the in-process request
   benchmark shows no regression beyond the noise.
 
-  **Public API:** unchanged (the behaviour of `Router.use` changes).
+  **Public API:** `App.use` added; `Router.use` removed. `Method` gains `unknown`;
+  `HttpError` and `FailOpts` gain `allow`.
 
   Delivered as `App.chain` and `compose_chain` in `app.v`: `compose_route` lost `r.global`, the
   terminal returns the error and `serve_into` renders it once, and the core recover frame is the
-  head of the chain. `method_from` runs before the chain, the 405 commits `Allow`, and both slots
-  are released in a `defer` because an inner recover can swallow the unwind. `app_test.v` covers
-  a 404, a 405, the automatic `OPTIONS`, a 413, a 503, a user recover middleware, the default
-  frame and one composition; the logger and `request_id` tests now assert that a 404 is seen.
-  The in-process request is 184 ns against 192 ns (E145).
+  head of the chain. Four refinements over the scope above, each a decision:
+
+  - D116: `core_setup`, the second frame, sets the deadline, takes the concurrency slot and
+    leases the scratch slot before the user middleware; the terminal keeps the limits, the match
+    and the timeout check. A short-circuit now takes a slot and releases it; the busy 503 is the
+    one response that bypasses user middleware.
+  - D117: a malformed method enters the chain as `Method.unknown` and `dispatch_into` answers
+    405, so "rendered before the chain" no longer holds.
+  - D118: the 405 carries `Allow` on the error and the renderer writes it after trimming the
+    block, instead of committing the header block.
+  - D119: global middleware is registered with `App.use`; `Router` has no `use`, and `routes` no
+    longer recomposes a chain that does not depend on the routes.
+
+  `app_test.v` covers a 404, a 405, an unknown method, the automatic `OPTIONS`, a 413, a 503, a
+  user recover middleware, the default frame, one composition, the deadline and scratch in a
+  global middleware, a short-circuit releasing the slot, and the 405 `Allow` not committing the
+  block; the logger and `request_id` tests assert that a 404 is seen. The in-process request is
+  200 ns against 192 ns (E145).
 
 - [ ] **6.4c `cors/`** — blocked by 6.4b.
   A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):

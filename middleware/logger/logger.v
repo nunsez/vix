@@ -75,7 +75,7 @@ pub:
 // the id it advertised, while a request from a proxy that already set the header is
 // reported with the proxy's id. The logger never generates one.
 //
-// Installed with `Router.use`, the chain wraps the whole dispatch, so the logger also
+// Installed with `App.use`, the chain wraps the whole dispatch, so the logger also
 // reports a 404, a 405, the automatic `OPTIONS`, a limit rejection and a request
 // refused during shutdown. Installed on a group, it sees only the matched routes of
 // that group. `App.on_status` is the hook that sees every response in either case.

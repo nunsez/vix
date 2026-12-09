@@ -15,8 +15,8 @@ struct IdState {}
 fn id_app(opts RequestIdOpts) !&vix.App {
 	mw := new(opts)
 	app := vix.new(&IdState{})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/health', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
@@ -163,9 +163,9 @@ fn test_the_logger_reports_the_generated_id() {
 	log := logger.new(sink: recorder_sink(rec))
 	mw := new()
 	app := vix.new(&IdState{})
-	app.routes(fn [log, mw] (mut r vix.Router) ! {
-		r.use(log)
-		r.use(mw)
+	app.use(log)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/health', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
@@ -188,8 +188,8 @@ fn test_the_id_survives_a_custom_error_handler() {
 		c.render_error(err)
 		c.resp.append_header(.cache_control, 'no-store') or {}
 	})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/boom', fn (mut _ vix.Ctx) ! {
 			return vix.fail(status: 418, code: 'teapot', message: 'short and stout')
 		})!
@@ -207,8 +207,8 @@ fn test_on_status_sees_the_id_on_an_error() {
 	app.on_status(fn (mut c vix.Ctx) {
 		c.resp.append_header_custom('X-Seen', c.resp.header_custom('X-Request-Id')) or {}
 	})
-	app.routes(fn [mw] (mut r vix.Router) ! {
-		r.use(mw)
+	app.use(mw)
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/boom', fn (mut _ vix.Ctx) ! {
 			return vix.fail(status: 500, code: 'internal', message: 'boom')
 		})!
