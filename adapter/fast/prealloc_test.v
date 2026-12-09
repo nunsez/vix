@@ -6,6 +6,7 @@ import os
 import strconv
 import time
 import vix
+import vix.middleware
 
 // The `-prealloc` half of the adapter's memory contract: every request runs in
 // its own `prealloc_scope` arena, so request-scoped allocation is a bump pointer
@@ -279,4 +280,50 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 	// 4 MB over 5 000 requests catches a leak of 800 bytes per request while
 	// leaving room for the allocator to settle.
 	assert grown < 4 * 1024, 'RSS grew by ${grown} KB in the second 5 000 requests (first batch ${mid - start_rss} KB)'
+}
+
+// build_logged is `build_prealloc` with the structured logger installed. The sink
+// builds its line from string fields instead of encoding a struct: the struct
+// encoder's field-info cache would be allocated inside the request arena and freed
+// with it (E117), while `json2.encode` on a string does not touch it.
+fn build_logged() !&vix.App {
+	app := vix.new(&PreState{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.use(middleware.logger(sink: middleware.log_json))
+		r.get('/ok', fn (mut c vix.Ctx) ! {
+			c.resp.text('ok')
+		})!
+	})!
+	return app
+}
+
+// start_logged is `start` for the logged application.
+fn start_logged() !(&vix.App, string, chan string) {
+	for _ in 0 .. 5 {
+		app := build_logged()!
+		addr := free_addr()!
+		app.listen(addr)
+		mut done := chan string{}
+		spawn serve(app, done)
+		if wait_listening(addr, done)! {
+			return app, addr, done
+		}
+	}
+	return error('could not bind a free port after 5 attempts')
+}
+
+// test_the_log_json_survives_the_arena sends more requests than the third one,
+// which is where a lazily initialized encoder cache is first read after the arena
+// that created it was freed (E117). The sink runs inside the arena on every
+// request, so a global allocated there would crash here.
+fn test_the_log_json_survives_the_arena() {
+	app, addr, done := start_logged()!
+	mut conn := net.dial_tcp(addr)!
+	for _ in 0 .. 5 {
+		exchange_ok(mut conn, '/ok')!
+	}
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'the server stopped with "${message}"'
 }

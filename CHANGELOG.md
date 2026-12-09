@@ -69,6 +69,15 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.middleware.logger` reports every request through a sink.** `logger(out: ..., sink: ...,
+  request_id_header: ...)` returns a middleware that passes one `LogEntry` — method, path, matched route
+  pattern, status, duration and request id — and the `out` stream to a `LogSink` function after the chain
+  finishes. `out` defaults to stderr, the default sink writes one text line and `log_json` writes one JSON
+  object; the id is read from the response header first and the request header second, so an id a
+  middleware or a handler advertised is the id in the log, and an entry also carries the body length and
+  the error message the chain returned. A request that never matches a route is not logged; a request
+  whose handler panicked is logged as a 500 with the panic message and still renders the framework's
+  500. `App.on_status` sees every response.
 - **`vix.mime_for` maps a file extension to a media type.** The adapter and the static middleware
   share one table instead of two identical copies, so a file cannot be typed differently depending on
   whether a handler named it or a mount served it.

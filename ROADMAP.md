@@ -1088,10 +1088,28 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   `adapter/fast/fast_test.v`; the middleware test asserts the delegation (a `File` body and no
   status of the middleware's own) instead of re-parsing the wire.
 
-- [ ] **6.2 `logger.v`**
+- [x] **6.2 `logger.v`**
   Method, path, status, duration, request id; pluggable sink (a function, not an interface).
   Uses `route_id` = the route **pattern** (`/api/v1/users/{id}`), never the concrete path — no
   route name needed (D39).
+
+  Delivered as `logger(opts LogOpts) vix.Middleware` (D106). Both built-in sinks write to `out`,
+  stderr by default: the default one line and `log_json` one JSON object per request with the
+  timestamp, the method, the path, the pattern, the status, the duration in nanoseconds, the
+  request id, the body length and the error message, and a caller passes a closure for any other
+  format; the sink receives `out`, so a collector or a counting sink ignores it. The record
+  carries both the concrete `path` and the matched `route` pattern, so a metric buckets by route
+  and a line still names the request. The request id is read from the response header first and
+  the request header second, so an id a middleware or a handler advertised is the id in the log,
+  and the logger never generates one — that stays with `request_id` (6.4). A request that never
+  enters a chain (404, 405, a limit rejection, a shutdown 503) is not logged. A request whose
+  handler panicked is logged by the logger's own `recover` frame as a 500 with the panic message,
+  and the panic is re-thrown so the framework still renders and reports it (E138); a stack trace
+  stays with 6.3. `App.on_status` is the hook that sees every response, and the only one that
+  sees a status a custom `error_handler` rewrites. What a line costs is measured in
+  `middleware/logger_bench_test.v` (E137).
+
+  **Public API:** `logger`, `LogOpts`, `LogEntry`, `LogSink`, `log_text`, `log_json`.
 
 - [ ] **6.3 `recover.v`**
   Turns a panic into a 500 and logs the stack (G4). Distinct from the app-level handler: this
