@@ -581,7 +581,20 @@ fn (a &App) error_guarded(mut c Ctx, err IError) {
 // panic_response turns a recovered panic into a 500. V's `recover()` returns only
 // the message, so the log line carries the request identity instead of a stack
 // trace: the method and the route pattern say where the panic happened.
+//
+// The renderer runs under its own recover frame: a panic inside the error path must
+// not escape to an adapter that recovers nothing, so the fallback is a minimal 500
+// that touches no user code.
 fn (a &App) panic_response(mut c Ctx, msg string) {
+	defer {
+		if _ := recover() {
+			c.resp.headers.trim(c.resp.committed)
+			c.resp.status = 500
+			c.resp.body = Text{}
+			c.resp.content_type = content_type_text
+			c.resp.content_type_set = false
+		}
+	}
 	eprintln('${err_prefix}panic on ${c.req.method().str()} ${c.req.route()}: ${msg}')
 	a.fail_response(mut c, fail(
 		status:  500
