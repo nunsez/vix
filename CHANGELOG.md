@@ -60,6 +60,9 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.mime_for` maps a file extension to a media type.** The adapter and the static middleware
+  share one table instead of two identical copies, so a file cannot be typed differently depending on
+  whether a handler named it or a mount served it.
 - **`vix.url` holds the pure URL primitives.** `hex_val`, `percent_decode_path` and
   `append_url_encoded` are shared by the core, the adapter and the middleware, so a hexadecimal digit
   and a path decoder have one implementation; the scanners that read borrowed adapter bytes stay
