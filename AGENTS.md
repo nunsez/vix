@@ -58,9 +58,9 @@ do not restate the commands or their caveats here.
 | Change | Check |
 | --- | --- |
 | docs only (`.md`) | `v check-md .` |
-| `ctx.v`, `resp_head.v`, `response.v`, `plug.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
+| `ctx.v`, `resp_head.v`, `response.v`, `chain.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
 | `tree.v`, `router.v`, `route.v` | `v test .`, plus `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` |
-| `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/plugs.v` |
+| `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/middleware.v` |
 | `adapter/fast/` | `v test .`, socket tests, plus `benchmarks/e2e.v` and a short `benchmarks/soak.v` |
 | `middleware/` | `v test .` |
 | anything touching the hot path | a benchmark run, with the number recorded as `E*` |
@@ -98,7 +98,7 @@ The hot path is measured, not guessed.
 
 - No `map` fields in request-scoped structs; use slices of `KV` (a map field costs 33 ns per
   response, E44).
-- The plug chain is composed once, at registration. Composing per request costs 60x (E64).
+- The middleware chain is composed once, at registration. Composing per request costs 60x (E64).
 - Borrowed adapter data stays private; handlers see copying accessors. `raw_*` is an opt-in
   escape hatch with a doc comment that says so (D47, D51, D56).
 - Do not add an allocation to the request path without a measurement showing it is necessary.

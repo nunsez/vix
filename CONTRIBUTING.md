@@ -92,9 +92,9 @@ in the root module.
 ## Closures
 
 - **A captured pointer is listed without `mut`.** `fn [log]` on `log &Log`, not
-  `fn [mut log]`. A `mut` capture stores the address of the variable that holds the pointer, so
-  a plug created inside another closure — a group closure, for instance — keeps a reference to
-  a frame that is gone by the time the handler runs (E94).
+  `fn [mut log]`. A `mut` capture stores the address of the variable that holds the pointer, so a
+  middleware created inside another closure — a group closure, for instance — keeps a reference
+  to a frame that is gone by the time the handler runs (E94).
 - `mut` is for value state: `fn [mut limiter]` on `mut limiter Limiter` is owned by the closure
   context and survives the function that created it.
 - A captured pointer still mutates its target: a `mut` method on a `&T` is callable from a value
@@ -138,8 +138,8 @@ in the root module.
 - `Ctx` is per request and never shared. It may be reused across requests only through
   `Ctx.reset()`, which must clear every request-scoped field. Correctness must not depend on
   whether reuse is on.
-- Per-worker scratch exists only through the key `App.worker_state` registers and
-  `ctx.worker_state[T](key)` reads. A slot is lock-free once leased; the pool lock is only on
+- Per-request scratch exists only through the key `App.scratch` registers and
+  `ctx.scratch[T](key)` reads. A slot is lock-free once leased; the pool lock is only on
   the lease itself.
 
 ## Performance rules
@@ -148,7 +148,7 @@ The hot path is measured, not guessed. Before touching it:
 
 - No `map` fields in request-scoped structs; use slices of `KV` (a map field costs 33 ns per
   response, E44).
-- The plug chain is composed once, at registration (composing per request costs 60x, E64).
+- The middleware chain is composed once, at registration (composing per request costs 60x, E64).
 - Borrowed adapter data stays private; handlers see copying accessors (D47/D51).
 - Build strings without intermediate allocations: `write_string` takes a literal,
   `write_string2` a pair, `write_decimal`/`write_u_decimal` a number. `sb.write_string('${a} ${b}')`
@@ -162,7 +162,7 @@ The hot path is measured, not guessed. Before touching it:
 A benchmark lives in one of two places, and which one is decided by what it needs to reach:
 
 - **Private internals** — a `*_bench_test.v` in the module that owns the private symbol (the
-  root module for core internals, `adapter/fast/` for the adapter, `middleware/` for a plug),
+  root module for core internals, `adapter/fast/` for the adapter, `middleware/` for a middleware),
   gated by `VIX_BENCH`, so that `v test .` compiles it and returns without measuring:
   `env VIX_BENCH=1 v -prod -stats test router_bench_test.v`. A benchmark is never a reason to
   make a symbol `pub`.
@@ -195,8 +195,8 @@ vix has no mocking layer, and does not need one: a dependency lives in the user'
 - **Dependency** — declare the field as an interface and build the app with a fake:
   `vix.new(&State{repo: &FakeRepo{}})`. A fake that records calls needs `mut:` methods on the
   interface; a handler then calls them through `ctx.app[State]().repo` with no extra binding.
-- **Request-scoped value** — a test plug that calls `ctx.set` before `next`. `ctx.state` is for
-  values that belong to one request (a clock, a transaction), never for a dependency.
+- **Request-scoped value** — a test middleware that calls `ctx.set` before `next`. `ctx.state` is
+  for values that belong to one request (a clock, a transaction), never for a dependency.
 - **Handler** — build a small app with a stub route. An `App` is cheap, so a middleware or
   limit test does not need the real controller behind it.
 - **Transport** — implement `vix.Server` and pass it to `App.run`; `server_test.v` does this to
@@ -205,7 +205,7 @@ vix has no mocking layer, and does not need one: a dependency lives in the user'
 ## Testing an application
 
 A test exercises the **real routes**, never a copy. Split the bootstrap in two: `build` returns
-the whole application — routes, controllers, plugs, options — and `main` only adds the
+the whole application — routes, controllers, middleware, options — and `main` only adds the
 transport.
 
 ```v ignore

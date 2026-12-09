@@ -7,8 +7,8 @@ vix is designed around a few ideas:
 - **One context per request.** `Ctx` is the request to read (`c.param`, `c.header`,
   `c.body_str`) and the response to fill (`c.status`, `c.text`, `c.append_header`); a handler
   returns an error, not a response value.
-- **Composable core.** A handler is a function, a plug wraps a handler, and the plug chain is
-  composed once at registration, never per request.
+- **Composable core.** A handler is a function, a middleware wraps a handler, and the
+  middleware chain is composed once at registration, never per request.
 - **Data stays private.** `Ctx` borrows the adapter's request behind copying accessors; a
   borrowed slice never leaves the module.
 - **Typed routes.** A route enum gives compile-checked names and `url_for` without runtime
@@ -24,7 +24,7 @@ fn hello(mut c vix.Ctx) ! {
 	c.resp.text('hello')
 }
 
-// A plug is any function from a handler to a handler.
+// A middleware is any function from a handler to a handler.
 fn traced(next vix.Handler) vix.Handler {
 	return fn [next] (mut c vix.Ctx) ! {
 		c.resp.append_header_custom('X-Request-Id', 'abc123')!
@@ -48,7 +48,7 @@ fn main() {
 
 ## Status
 
-Pre-release. The core (routing, plugs, pipelines, `Ctx`, responses, limits, shutdown and the
+Pre-release. The core (routing, middleware, pipelines, `Ctx`, responses, limits, shutdown and
 in-process test client) and the `fasthttp` adapter (serializer, file and stream responses,
 context reuse, the request arena) are implemented. Middleware, examples and the release are
 still open. The plan to `v0.1.0` is in `ROADMAP.md`.

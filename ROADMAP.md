@@ -17,7 +17,7 @@ describes the earlier shape, `SPECIFICATION.md` is normative.
 
 | milestone | phases | tasks | what it unlocks |
 | --- | --- | --- | --- |
-| M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, plugs — everything compiles and is unit-tested |
+| M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, middleware — everything compiles and is unit-tested |
 | M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
 | M3 Serving | 4–5 | 17 | `App`, limits, test client, real HTTP over fasthttp |
 | M4 Product | 6–8 | 11 | middleware, examples, docs, benchmarks, release |
@@ -52,9 +52,9 @@ Global rules:
 | phase | milestone | goal | tasks | gate signal | main risk |
 | --- | --- | --- | --- | --- | --- |
 | 0 | M1 | scaffold, make the root a module | 4 | `v test .` + example builds | module layout |
-| 1 | M1 | core types (Ctx, Response, Body, Error, Plug) | 11 | `sizeof(Ctx) <= 384` | R2 reuse contract |
+| 1 | M1 | core types (Ctx, Response, Body, Error, Middleware) | 11 | `sizeof(Ctx) <= 384` | R2 reuse contract |
 | 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
-| 3 | M2 | groups, pipelines, controllers, plug order | 4 | 3 plugs ≈ 9 ns | chain composed twice |
+| 3 | M2 | groups, pipelines, controllers, middleware order | 4 | 3 middleware layers ≈ 9 ns | chain composed twice |
 | 4 | M3 | App, options, Server, test client, limits | 9 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
 | 5 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
 | 6 | M4 | middleware (static, logger, cors, ...) | 4 | `v test .` | scope (R4) |
@@ -137,13 +137,13 @@ v fmt -verify . && v vet -W . && v test . && v check-md . && v -o bin/hello buil
 **Why now.** Everything else is built on these types: the router returns handlers that take
 `Ctx`, middleware wraps `Handler`, the adapter fills `Ctx` and serializes `Response`. If the
 shape of `Ctx` is wrong, every later phase inherits the mistake. This phase is also where the
-performance budget is set: `Ctx` allocation, response construction and plug composition are
+performance budget is set: `Ctx` allocation, response construction and middleware composition are
 decided here and cannot be fixed later without breaking the API.
 
 **Depends on:** phase 0.
 
 **Files:** `kv.v`, `ctx.v`, `state.v`, `response.v`, `error.v`,
-`plug.v` plus `_test.v` for each.
+`chain.v` plus `_test.v` for each.
 
 - [x] **1.1 `kv.v` — the three value types**
   `HeaderKV{key, value}`, `ParamKV{key, value}`, `StateKV{key, typ string, value voidptr}`.
@@ -345,29 +345,29 @@ decided here and cannot be fixed later without breaking the API.
   **Done when:** tests cover `fail(404, ...)` rendering as JSON/HTML/text, an arbitrary error
   becoming 500, and prod mode hiding the message.
 
-- [x] **1.9 `plug.v` — `Handler`, `Plug`, `before`, `compose`**
+- [x] **1.9 `chain.v` — `Handler`, `Middleware`, `before`, `compose`**
 
   ```v
   pub type Handler = fn (mut c Ctx) !Response
-  pub type Plug = fn (Handler) Handler
+  pub type Middleware = fn (Handler) Handler
 
-  pub fn before(f fn (mut c Ctx) !) Plug
-  pub fn compose(chain []Plug, h Handler) Handler
+  pub fn before(f fn (mut c Ctx) !) Middleware
+  pub fn compose(chain []Middleware, h Handler) Handler
   ```
 
   - `compose` is the **only** place that builds a chain, and it is called at registration
     only. Composing per request costs 780 ns vs 12.9 ns for a pre-composed chain — 60x (E64).
   - `before` is one layer; `after` is deliberately absent (D57: it cannot see handler errors,
-    and a plug that swallows them breaks outer middleware such as transactions).
-  - Post-processing is an ordinary `Plug`; it sees the error via `or` and can rewrite it.
+    and a middleware that swallows them breaks outer middleware such as transactions).
+  - Post-processing is an ordinary `Middleware`; it sees the error via `or` and can rewrite it.
 
-  **Done when:** a test shows `compose` is called once for N requests (call counter), a plug
-  can short-circuit without calling `next`, and a plug sees the handler error while a `before`
+  **Done when:** a test shows `compose` is called once for N requests (call counter), a middleware
+  can short-circuit without calling `next`, and a middleware sees the handler error while a `before`
   hook does not.
 
 - [x] **1.10 Tests and benchmarks**
   `ctx_test.v`, `state_test.v`, `response_test.v`, `error_test.v`,
-  `plug_test.v`; `benchmarks/ctx.v` measuring allocation per request, `reset()` cost
+  `chain_test.v`; `benchmarks/ctx.v` measuring allocation per request, `reset()` cost
   and accessor cost.
 
 - [x] **1.11 `HeaderName` — named headers**
@@ -391,8 +391,8 @@ decided here and cannot be fixed later without breaking the API.
 
 **Public API:** `Ctx`, `Request`, `Response`, `Method`, `Reply`, `Body`, `Text`, `File`, `Stream`,
 `CookieOpts`,
-`SameSite`, `HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Plug`, `before`, `compose`,
-`json`, `text`, `html`, `redirect`, `no_content`, `file`, `fail`.
+`SameSite`, `HttpError`, `Env`, `FailOpts`, `HeaderName`, `Handler`, `Middleware`, `before`,
+`compose`, `json`, `text`, `html`, `redirect`, `no_content`, `file`, `fail`.
 
 **Gate**
 
@@ -446,7 +446,7 @@ route table is an API break.
     This is the one place where a naive trie gets it wrong; the test table must include a
     static route that shadows a param route and a path that only the param route can match.
   - 405 collects the allowed methods while matching, and the response carries `Allow` (D10).
-  - Trailing slash is strict: `/x` ≠ `/x/` (D10). A redirect plug is opt-in, not default.
+  - Trailing slash is strict: `/x` ≠ `/x/` (D10). A redirect middleware is opt-in, not default.
   - Case-sensitive. Wildcard `{*path}` matches the rest including slashes and may be empty.
 
   **Done when:** the table test covers priority, backtracking, 405 + `Allow`, `%2F` inside a
@@ -462,7 +462,7 @@ route table is an API break.
 
   - `get` is generic over the target so one function accepts both a path string and an enum
     member (D36, E51: `$if T is string { } $else { }` inside a generic method).
-  - `RouteOpts` is `@[params]` so call sites read `r.get('/x', h, name: 'x', plugs: [...])`;
+  - `RouteOpts` is `@[params]` so call sites read `r.get('/x', h, name: 'x', middleware: [...])`;
     `handle` is generic over the target like the verbs, so a table-driven registration takes an
     enum member too
     (E63: named arguments require `@[params]`).
@@ -568,14 +568,14 @@ env VIX_BENCH=1 v -prod -stats test router_bench_test.v
 
 ### Phase 3 — Groups, pipelines, controllers
 
-**Why now.** This is where the four plug levels (D26) and the controller style (D27) become
-real. It must come after the router because groups are prefix + plug accumulation over the
-same registration path, and before the adapter because plug order is testable without a
+**Why now.** This is where the four middleware levels (D26) and the controller style (D27) become
+real. It must come after the router because groups are prefix + middleware accumulation over the
+same registration path, and before the adapter because middleware order is testable without a
 socket.
 
 **Depends on:** phase 2.
 
-**Files:** `group.v`, `pipeline.v`, `group_test.v`, `benchmarks/plugs.v`.
+**Files:** `group.v`, `pipeline.v`, `group_test.v`, `benchmarks/middleware.v`.
 
 - [x] **3.1 `group.v`**
 
@@ -584,7 +584,7 @@ socket.
   mut:
   	router   &Router
   	prefix   string
-  	plugs    []Plug
+  	middleware    []Middleware
   	pipes    []string
   }
   ```
@@ -593,19 +593,19 @@ socket.
     returns an error, so a bad registration inside a group is reported by the caller. Closures must
     list captures explicitly (`fn [users]`, E56) — document this in the README, it is the most
     common first error.
-  - `g.use(plug)` adds a group plug; `g.pipe('api')` attaches a named pipeline.
+  - `g.use(middleware)` adds a group middleware; `g.pipe('api')` attaches a named pipeline.
   - `g.get/post/...` mirror the router and accept the same generic target.
 
-  **Done when:** three-level nesting produces `/a/b/c/x`, the plug order in 3.2 holds, and an
+  **Done when:** three-level nesting produces `/a/b/c/x`, the middleware order in 3.2 holds, and an
   enum route mounted under `/api/v1` produces `/api/v1/users`, not `/api/v1/api/v1/users`.
 
   A string target inside a group is relative to the mount point too, and it must still start
   with `/`: `/api` + `/users` is `/api/users`, while `users` is a registration error. A captured
   pointer is listed in the closure without `mut` — a `mut` capture holds the address of the
-  variable, which dies with the closure that created the plug (E94).
+  variable, which dies with the closure that created the middleware (E94).
 
 - [x] **3.2 Chain assembly**
-  Order is fixed: **global → pipelines → groups (outer→inner) → route plugs → handler**.
+  Order is fixed: **global → pipelines → groups (outer→inner) → route → handler**.
   The chain is composed **once**, at registration, and the resulting `Handler` is stored in
   `RouteEntry` (D43, E64).
 
@@ -614,7 +614,7 @@ socket.
     grow with request count.
 
   **Done when:** the order test prints the expected sequence for 3 nested groups + 2 pipelines
-  + 1 route plug, and the composition counter stays at 1 after 1 000 requests.
+  + 1 route middleware, and the composition counter stays at 1 after 1 000 requests.
 
   The pipeline registry and the single assembly function live in `pipeline.v`; `Router.use`
   stays in `router.v`. The order test attaches one pipeline, because the order is defined per
@@ -651,12 +651,12 @@ socket.
   change, and the no-`@[heap]` workaround is covered by a test too.
 
 - [x] **3.4 Short-circuit and unwinding**
-  A plug that does not call `next` short-circuits the rest of the chain. An around plug sees
-  the error returned by inner plugs and can rewrite it.
+  A middleware that does not call `next` short-circuits the rest of the chain. An around
+  middleware sees the error returned by inner middleware and can rewrite it.
 
-  **Done when:** tests cover: a `before` plug returning 401 stops the handler; an around plug
-  observing a 500 from the handler; a plug that rewrites the status of a stream response
-  before it starts.
+  **Done when:** tests cover: a `before` middleware returning 401 stops the handler; an around
+  middleware observing a 500 from the handler; a middleware that rewrites the status of a stream
+  response before it starts.
 
 **Public API:** `Group`, `Router.pipeline`, `Router.group`, `Router.use`, `RouteOpts`.
 
@@ -664,7 +664,7 @@ socket.
 
 ```
 v test . && v -prod test .
-v -prod run benchmarks/plugs.v    # 3 plugs ≈ 9 ns (E95)
+v -prod run benchmarks/middleware.v    # 3 middleware layers ≈ 9 ns (E95)
 ```
 
 **Size:** ~300 lines + ~400 lines of tests.
@@ -944,14 +944,14 @@ performance claims.
   request to the `GET` route of the same path is *not* part of this task — the router
   registers `HEAD` explicitly (`r.head`) and G5's auto-routing half is still open.
 
-- [x] **5.4 Worker state**
-  *(the API is revised by D100: one key per plug, `App.worker_state[T](factory: ...)` where the
+- [x] **5.4 Request scratch**
+  *(the API is revised by D100: one key per middleware, `App.scratch[T](factory: ...)` where the
   factory is optional and defaults to `&T{}`, an automatic `reset()` on the first access of each
-  request, and `ctx.worker_state[T](key)` replaces the single-factory form. New public symbols:
-  `WorkerKey`, `Resettable` and `WorkerStateOpts`)*
-  `App.worker_state(fn () voidptr)` records a factory, and a handler reads the slot through
-  `ctx.worker_state[T]()` — per-worker storage with no locks, documented as the only lock-free
-  place (D30, D86). This is what makes per-worker buffers and caches possible. The slot is
+  request, and `ctx.scratch[T](key)` replaces the single-factory form. New public symbols:
+  `ScratchKey`, `Resettable` and `ScratchOpts`)*
+  `App.scratch(fn () voidptr)` records a factory, and a handler reads the slot through
+  `ctx.scratch[T]()` — request-scoped scratch with no locks, documented as the only lock-free
+  place (D30, D86). This is what makes per-request buffers and caches possible. The slot is
   **leased for one request and returned afterwards**, not a thread-local pointer, so a future
   M:N scheduler cannot hand one task another's state (D65). The lease lives in the dispatcher,
   not in the adapter's `make_state`: that hook is per worker thread by construction, and every
@@ -959,7 +959,7 @@ performance claims.
 
   **Done when:** a test asserts two concurrent requests get different slots and that a slot is
   returned to the pool when its request ends, so no request ever sees another's state. — met:
-  `worker_test.v` holds two requests in their handlers until both have a slot, then checks the
+  `scratch_test.v` holds two requests in their handlers until both have a slot, then checks the
   slots differ, that the factory ran twice and that both slots are idle again; a third test
   proves a sequential request re-leases the returned slot instead of creating a new one.
 
@@ -1019,7 +1019,7 @@ performance claims.
   recording a latency histogram. Gate: `heap_size` flat after warmup, p99 stable,
   `bytes_since_gc` not growing. Run twice — default GC and `-prealloc` (D48, E73).
 
-  `benchmarks/e2e.v`: hello world, JSON, 5 plugs, 1 param. Record the numbers in
+  `benchmarks/e2e.v`: hello world, JSON, 5 middleware, 1 param. Record the numbers in
   `SPECIFICATION.md` as new `E*` entries.
 
   Delivered as two `module main` programs plus `benchmarks/wire/`, a keep-alive client that
@@ -1038,8 +1038,8 @@ performance claims.
   `strings.Builder`, and the defect is recorded as G10 instead of being hidden by the gate.
 
 **Public API:** `adapter.fast.new`, `adapter.fast.Fast`, `vix.stream`, `vix.sse`,
-`vix.StreamWriter`, `vix.StreamProducer`, `vix.WorkerStateOpts`, `App.worker_state`,
-`Ctx.worker_state`, `vix.request_header`.
+`vix.StreamWriter`, `vix.StreamProducer`, `vix.ScratchOpts`, `App.scratch`,
+`Ctx.scratch`, `vix.request_header`.
 
 **Gate**
 
@@ -1076,17 +1076,17 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   **Done when:** tests cover a normal file, 304, 206 with a byte range, a traversal attempt
   (`../../etc/passwd`), and an unknown extension.
 
-  Delivered as `serve_static(opts StaticOpts) !vix.Plug` (the name `static` is a V keyword),
+  Delivered as `serve_static(opts StaticOpts) !vix.Middleware` (the name `static` is a V keyword),
   which is `vix.middleware.serve_static` at the call site. zstd is not implemented: the only
   stdlib binding links a C library, which a dependency-free framework cannot require, so the
-  condition in this task is unmet by design. The plug answers only `GET`/`HEAD` and falls
+  condition in this task is unmet by design. The middleware answers only `GET`/`HEAD` and falls
   through for everything else, so a mount needs a catch-all route registered for both methods.
-  A whole file stays a `vix.File` body; the plug writes the validators, the cache header and the
-  `304`, and **leaves `Range` to the adapter** — the `206`, the `416`, `Accept-Ranges` and the
-  `HEAD` head stay in one place, `write_file` (D90, D101), which now also honours `If-Range`
+  A whole file stays a `vix.File` body; the middleware writes the validators, the cache header
+  and the `304`, and **leaves `Range` to the adapter** — the `206`, the `416`, `Accept-Ranges`
+  and the `HEAD` head stay in one place, `write_file` (D90, D101), which also honours `If-Range`
   (D102). The byte-range half of *Done when* is therefore covered where that code lives,
   `adapter/fast/fast_test.v`; the middleware test asserts the delegation (a `File` body and no
-  status of the plug's own) instead of re-parsing the wire.
+  status of the middleware's own) instead of re-parsing the wire.
 
 - [ ] **6.2 `logger.v`**
   Method, path, status, duration, request id; pluggable sink (a function, not an interface).
@@ -1098,8 +1098,8 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   one is opt-in per group.
 
 - [ ] **6.4 `cors.v`, `request_id.v`, `timeout.v`**
-  Each a factory returning `vix.Plug`, configured through an `@[params]` struct (E63):
-  `pub fn cors(opts CorsOpts) vix.Plug`.
+  Each a factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
+  `pub fn cors(opts CorsOpts) vix.Middleware`.
 
   **Done when:** each has a test, and `cors` covers a preflight `OPTIONS`.
 
@@ -1126,8 +1126,8 @@ CI. This phase produces the artifacts an outside user actually sees.
     `ctx.app[App]()`, error rendering. It splits `build` from `main` and ships a `_test.v` that
     drives the real routes through `vix.test`, so the split is demonstrated, not just described.
   - `examples/static` — static middleware + a file response.
-  - `examples/plugs` — a third-party-style middleware module (`acme/middleware/`) configured at
-    all four levels (D42).
+  - `examples/middleware` — a third-party-style middleware module (`acme/middleware/`) configured
+    at all four levels (D42).
 
   Each example is a separate `main.v` that builds with `-prod`.
 
@@ -1142,7 +1142,7 @@ CI. This phase produces the artifacts an outside user actually sees.
   Plus links to `SPECIFICATION.md` and `ROADMAP.md`.
 
 - [ ] **7.3 Benchmarks**
-  `benchmarks/` — ctx, dispatch, plugs, e2e, soak; the router bench stays a root-module
+  `benchmarks/` — ctx, dispatch, middleware, e2e, soak; the router bench stays a root-module
   `router_bench_test.v` because the matcher is private (2.7); a `make bench` script; numbers
   copied into `SPECIFICATION.md`. Which home a benchmark gets is decided by what it must
   reach, never by widening the API — see *Benchmarks* in `CONTRIBUTING.md`.
@@ -1187,7 +1187,7 @@ and covered by a test. Remove what
 - **Test client before the limits and the adapter** (4.4–4.6 before 4.7 and 5): the adapter is
   the riskiest and slowest part, so everything else must be verifiable without it; the client
   is what makes that true, and it forces `reset()` to be correct early (R2).
-- **Router before groups**: groups are prefix + plug accumulation over the same registration
+- **Router before groups**: groups are prefix + middleware accumulation over the same registration
   path.
 - **Middleware last**: the only layer writable against a stable core, and the easiest to cut
   (R4).
@@ -1205,10 +1205,10 @@ and covered by a test. Remove what
 | named routes: template helpers, `path_for` in HTML | D36 |
 | session, CSRF, auth helpers | deferred |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
-| per-worker state as a public feature | D30 |
+| request scratch as a public feature | D30 |
 | `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
 | per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
-| green threads (M:N): arena and `worker_state` become per-task, `worker_state` a leased slot | D65, R9 |
+| green threads (M:N): arena and `scratch` become per-task, `scratch` a leased slot | D65, R9 |
 | ranged `File` body — a slice a handler chooses, with `Content-Length` and sendfile (see below) | D90, E133 |
 | arena helpers in the core, so a second adapter does not re-implement the `-prealloc` lifecycle | D87, adapter #2 |
 
@@ -1218,12 +1218,12 @@ and covered by a test. Remove what
 | --- | --- |
 | 1 | `sizeof(Ctx) <= 384`, `reset()` allocation-free, state type mismatch errors |
 | 2 | 1000 routes within 20% of 10 routes (E93) |
-| 3 | chain composed once; 3 plugs ≈ 9 ns |
+| 3 | chain composed once; 3 middleware layers ≈ 9 ns |
 | 4 | `reset()` complete after 10k client requests |
 | 4 | each limit trips with its status and returns its concurrency slot |
 | 4 | a shutdown refuses new requests, waits for the running ones and is bounded by the timeout |
 | 5 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
-| 5 | `worker_state` is leased per request, never thread-local (D65) |
+| 5 | `scratch` is leased per request, never thread-local (D65) |
 | 7 | every example builds with `-prod` on linux and macos |
 
 ## Appendix — decision coverage
@@ -1240,7 +1240,7 @@ gap; a phase with no decision is scope creep.
 | D4 handler returns response | 1.9 |
 | D5 v0.1 = core only | 8.1 |
 | D6 audience | — (context) |
-| D7 plug model | 1.9 |
+| D7 middleware model | 1.9 |
 | D8 two tiers of state | 1.6 |
 | D9 module layout | 1, 5, 6 |
 | D10 router semantics | 2.2 |
@@ -1259,7 +1259,7 @@ gap; a phase with no decision is scope creep.
 | D23 Response/Body | 1.7 |
 | D24 fasthttp first | 5 |
 | D25 manual parsing | 1.3 |
-| D26 four plug levels | 3.1, 3.2 |
+| D26 four middleware levels | 3.1, 3.2 |
 | D27 controllers | 3.3 |
 | D28 before/after sugar (partly superseded) | 1.9 |
 | D29 dependencies via App | 1.6, 4.1 |
@@ -1313,7 +1313,7 @@ gap; a phase with no decision is scope creep.
 | D81 the fasthttp adapter maps without copying | 5.1 |
 | D82 one body limit per application | 4.7, 5.1 |
 | D83 the adapter owns the HTTP/1.1 serializer | 5.2 |
-| D86 the worker slot is leased by the dispatcher | 5.4 |
+| D86 the scratch slot is leased by the dispatcher | 5.4 |
 | D87 the request arena owns the request, reuse_ctx does not apply | 5.5 |
 | D90 a File response answers one byte range | 5.7 |
 | D91 header spellings come from HeaderName, request_header is public | 5.7 |
@@ -1323,9 +1323,9 @@ gap; a phase with no decision is scope creep.
 **Status: proposal.** D35 stands until the author supersedes it. This note records the shape
 that survived investigation so it is not rediscovered; it adds no task to v0.1.
 
-A plug cannot generate the document: `Plug = fn (Handler) Handler` sees neither the router nor
-the route table, and a `Handler` value carries no type or attribute (E39), so a schema cannot
-be derived from traffic. The document is a startup artefact served by an ordinary route.
+A middleware cannot generate the document: `Middleware = fn (Handler) Handler` sees neither the
+router nor the route table, and a `Handler` value carries no type or attribute (E39), so a schema
+cannot be derived from traffic. The document is a startup artefact served by an ordinary route.
 
 **Shape (variant B): a read-only route table in the core, everything else in `openapi/`.**
 

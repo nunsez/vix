@@ -116,7 +116,7 @@ microseconds.
 - **The transport floor is 0.23 µs/request.** On Linux the V `fasthttp` backend answers 4.4M
   requests/s, ahead of Go `fasthttp` at 3.2M. The transport is not the V-side bottleneck.
 - **`vix` adds 0.11 µs on `/` and 0.28 µs on `/plugs` over the bare transport.** The whole
-  framework cost — router match, plug chain, header block, serializer — is that difference.
+  framework cost — router match, the chain, the header block and the serializer — is that gap.
 - **Five layers cost `vix` less than Go `fasthttp`** (+0.17 against +0.18 µs). The layers are
   identical in both servers, so the difference is the chain and the header append, not the
   middleware body.

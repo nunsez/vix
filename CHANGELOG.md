@@ -12,6 +12,15 @@ The first release is `0.1.0`.
 
 ### Changed
 
+- **`Plug` is `Middleware`.** `pub type Middleware = fn (h Handler) Handler`; `Router.use`,
+  `Group.use`, `Router.pipeline`, `compose` and `before` take it, `RouteOpts.middleware` is the
+  per-route chain, and `plug.v` is `chain.v`. The package stays `vix.middleware`, so the category and
+  the element share one word.
+- **`worker_state` is `scratch`.** `App.scratch[T](opts ScratchOpts)` returns a `ScratchKey` the
+  middleware captures and `c.scratch[T](key)` reads; `WorkerKey`, `WorkerSlot` and `WorkerPool` are
+  `ScratchKey`, `ScratchSlot` and `ScratchPool`, and `worker.v` is `scratch.v`. `worker` now means only
+  the server thread (`Options.workers`, `adapter.fast.Worker`), which it did not before: the scratch is
+  leased per request, never per thread.
 - **The response lives in `Ctx`.** A handler is `fn (mut c Ctx) !` and fills the response
   through `c.resp.status`, `c.resp.text`/`c.resp.json`/`c.resp.html`, `c.resp.file`,
   `c.resp.stream` and the header methods; it returns an error instead of a value. `Reply` remains
@@ -20,7 +29,7 @@ The first release is `0.1.0`.
   the path/query parameters, the materialized headers, the request state and the deadline;
   `c.resp` carries the status, the content type, the body and the raw response header block.
   Every accessor moved to its half (`c.req.query`, `c.req.header`, `c.resp.text`,
-  `c.resp.append_header`), while `reset`, `app`, `worker_state`, `path_for` and `url_for` stay on
+  `c.resp.append_header`), while `reset`, `app`, `scratch`, `path_for` and `url_for` stay on
   `Ctx`. `sizeof(Ctx)` is 376 B: `Request` 256 B and `Response` 120 B, with no padding between
   the halves.
 - **The response snapshot is `Reply`, and `Response` is the live response.**
@@ -37,8 +46,8 @@ The first release is `0.1.0`.
 - **The test client mirrors the naming.** `Client.header(.content_type, value)` and
   `Client.header_custom(name, value)`; `TestResponse` gains `header_values`, `has_header` and
   `stream()`.
-- **`worker_state` is keyed per plug and resets itself.** `App.worker_state[T](factory: ...)` returns a
-  `WorkerKey` the plug captures, and `c.worker_state[T](key)` reads that plug's slot; the first
+- **`scratch` is keyed per middleware and resets itself.** `App.scratch[T](factory: ...)` returns a
+  `ScratchKey` the middleware captures, and `c.scratch[T](key)` reads that middleware's slot; the first
   access in each request calls `T.reset()`, so a handler cannot see another request's scratch and
   cannot forget to clear it. The factory returns `vix.Resettable`, so `T` must define
   `fn (mut t T) reset()`. The factory is optional: without it a zero `&T{}` is
