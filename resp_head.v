@@ -84,16 +84,11 @@ pub fn (mut c Response) delete_header_custom(name string) {
 		end := header_line_end(c.headers, at)
 		if !header_name_matches(c.headers, at, end, name) {
 			out << c.headers[at..end + 2]
-			// The mark is a byte offset, so a rewrite has to move it with the
-			// lines that were inside it.
-			if at < c.committed {
-				committed = out.len
-			}
+			committed = carry_mark(out.len, at, c.committed, committed)
 		}
 		at = end + 2
 	}
-	c.headers = out
-	c.committed = committed
+	c.rewrite_headers(out, committed)
 	if strings.equal_fold(name, HeaderName.content_type.str()) {
 		c.content_type_set = false
 	}
@@ -223,25 +218,39 @@ fn (mut c Response) replace_header(name string, value string) {
 			if !replaced {
 				write_header_line(mut out, name, value)
 				replaced = true
-				if at < c.committed {
-					committed = out.len
-				}
+				committed = carry_mark(out.len, at, c.committed, committed)
 			}
 		} else {
 			out << c.headers[at..end + 2]
-			// The mark is a byte offset, so a rewrite has to move it with the
-			// lines that were inside it.
-			if at < c.committed {
-				committed = out.len
-			}
+			committed = carry_mark(out.len, at, c.committed, committed)
 		}
 		at = end + 2
 	}
 	if !replaced {
 		write_header_line(mut out, name, value)
 	}
+	c.rewrite_headers(out, committed)
+}
+
+// rewrite_headers installs a rebuilt block together with its commit mark. The two
+// fields move as a pair: assigning `headers` alone would leave `committed`
+// pointing into the block that was just replaced.
+fn (mut c Response) rewrite_headers(out []u8, committed int) {
 	c.headers = out
 	c.committed = committed
+}
+
+// carry_mark returns the commit mark after `out_len` bytes of the rebuilt block,
+// for a line that started at `at` of the old one: a line that was inside the old
+// durable prefix stays inside it, and a line that was not leaves the mark where
+// it is. Every rewrite calls it after each line it writes, so the mark cannot
+// drift from the block.
+@[inline]
+fn carry_mark(out_len int, at int, old_mark int, mark int) int {
+	if at < old_mark {
+		return out_len
+	}
+	return mark
 }
 
 // write_header_line appends one "Name: value\r\n" line to `out`.

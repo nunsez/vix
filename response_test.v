@@ -271,6 +271,29 @@ fn test_commit_marks_every_header_written_so_far() {
 	assert c.resp.committed == c.resp.headers.len, 'expected both headers to be durable'
 }
 
+fn test_a_rewrite_moves_the_mark_with_the_lines_it_keeps() {
+	mut c := Ctx{}
+	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
+	c.resp.append_header_custom('X-Drop', 'gone') or {}
+	// Deleting a header after the mark leaves the mark on the same lines.
+	c.resp.delete_header_custom('X-Drop')
+	assert c.resp.committed == c.resp.headers.len, 'expected the id to stay committed'
+	// Deleting the committed header itself drops it from the prefix.
+	c.resp.delete_header_custom('X-Request-Id')
+	assert c.resp.committed == 0, 'expected the mark to follow the deleted line, got ${c.resp.committed}'
+	assert c.resp.headers.len == 0
+}
+
+fn test_a_rewrite_keeps_the_mark_behind_a_replaced_header() {
+	mut c := Ctx{}
+	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
+	c.resp.append_header_custom('X-After', '2') or {}
+	c.resp.set_header_custom('X-After', '3') or {}
+	assert c.resp.committed < c.resp.headers.len, 'expected the mark to stay behind the handler header'
+	assert c.resp.header_custom('X-After') == '3'
+	assert c.resp.header_custom('X-Request-Id') == 'id-1'
+}
+
 fn test_reset_clears_the_commit() {
 	mut c := Ctx{}
 	c.resp.keep_header_custom('X-Request-Id', 'id-1') or {}
