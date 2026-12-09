@@ -37,6 +37,10 @@ mut:
 	// reader the request handed out. The limit belongs to the body, so a handler
 	// that reads a part and an adapter that drains the rest spend one budget.
 	body_read i64
+	// temp_paths are the files a streamed form spilled to disk. The dispatcher
+	// removes them after the handler, so a temp file lives exactly as long as the
+	// request that created it.
+	temp_paths []string
 }
 
 // Request is the input half of a `Ctx`: the borrowed adapter data, the path and

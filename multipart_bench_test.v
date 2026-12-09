@@ -45,6 +45,10 @@ fn (mut r MpBenchReader) read(mut buf []u8) !int {
 	return n
 }
 
+// MpBenchApp is the heap state `new` needs; the multipart rows do not use it.
+@[heap]
+struct MpBenchApp {}
+
 fn mp_bench_report(name string, ns i64, n int, bytes u64) {
 	println('${name}: ${f64(ns) / f64(n):.1f} ns/op, ${f64(bytes) / f64(n):.1f} B/op')
 }
@@ -54,12 +58,15 @@ fn test_multipart_bench() {
 		return
 	}
 	payload := mp_bench_body()
+	// One request for the parser rows, so their allocation is the parser's and not
+	// the fixture's.
+	bench_raw := &RawRequest{}
 	n := 20_000
 	mut sink := 0
 	// One warm pass over the same bytes, so the first row does not pay the page
 	// faults of the payload and read as slower than the row that calls it.
 	for _ in 0 .. 100 {
-		parts := parse_multipart(payload, mp_bench_boundary) or { continue }
+		parts := parse_multipart_buffered(payload, mp_bench_boundary, bench_raw) or { continue }
 		sink += parts.len
 	}
 
@@ -92,7 +99,7 @@ fn test_multipart_bench() {
 	before_parse := gc_heap_usage().total_bytes
 	sw_parse := time.new_stopwatch()
 	for _ in 0 .. n {
-		parts := parse_multipart(payload, mp_bench_boundary) or { continue }
+		parts := parse_multipart_buffered(payload, mp_bench_boundary, bench_raw) or { continue }
 		sink += parts.len + parts[1].data.len
 	}
 	after_parse := gc_heap_usage().total_bytes
@@ -112,6 +119,8 @@ fn test_multipart_bench() {
 	sw_streamed := time.new_stopwatch()
 	for _ in 0 .. n {
 		raw.body_taken = false
+		raw.body_complete = false
+		raw.body_read = 0
 		reader.pos = 0
 		mut c := Ctx{
 			req: Request{
@@ -124,6 +133,51 @@ fn test_multipart_bench() {
 	after_streamed := gc_heap_usage().total_bytes
 	mp_bench_report('Request.multipart streamed 64 KiB, 4 KiB pieces',
 		sw_streamed.elapsed().nanoseconds(), n, u64(after_streamed - before_streamed))
+
+	// A file part over the threshold is written to disk, which is what keeps a
+	// large upload out of memory; the row prices the write, not the parse.
+	dir := os.join_path(os.temp_dir(), 'vix_multipart_bench_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	app := new(&MpBenchApp{})
+	app.configure(
+		multipart: MultipartOpts{
+			memory_threshold: 4 * 1024
+			temp_dir:         dir
+		}
+	)
+	mut spill_reader := MpBenchReader{
+		data: payload
+		size: 4 * 1024
+	}
+	raw.source = Streaming{
+		reader: &spill_reader
+		length: payload.len
+	}
+	spill_n := 2_000
+	gc_collect()
+	before_spill := gc_heap_usage().total_bytes
+	sw_spill := time.new_stopwatch()
+	for _ in 0 .. spill_n {
+		raw.body_taken = false
+		raw.body_complete = false
+		raw.body_read = 0
+		spill_reader.pos = 0
+		mut c := Ctx{
+			req: Request{
+				raw:     raw
+				app_ptr: app
+			}
+		}
+		form := c.req.multipart() or { continue }
+		sink += form.parts.len + form.parts[1].size
+		c.req.cleanup_temp()
+	}
+	after_spill := gc_heap_usage().total_bytes
+	mp_bench_report('Request.multipart streamed 64 KiB, spill past 4 KiB',
+		sw_spill.elapsed().nanoseconds(), spill_n, u64(after_spill - before_spill))
 
 	assert sink > 0
 }

@@ -34,7 +34,7 @@ fn upload(dir string) vix.Handler {
 		c.resp.json(Uploaded{
 			title: form.field('title') or { '' }
 			path:  path
-			size:  part.data.len
+			size:  part.size
 		})
 	}
 }

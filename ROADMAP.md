@@ -1392,13 +1392,13 @@ property: it can be written once, over a stream, or rewritten later.
   `Part{name, file_name, content_type, data []u8}` and `Part.save(dir) !string` that
   sanitises the file name. A buffered body is parsed in place, so a part is a view into the
   adapter's slice and nothing is copied; a streamed body is read under the same
-  `max_body_size` the dispatcher applies, so there is no second set of limits and no
-  `MultipartOpts` (D127). `vlib/mime/multipart` is not used: it takes the whole body as a
-  `string`, returns a list without an error, has no limits and copies every part.
+  `max_body_size` the dispatcher applies, so there is no second set of limits *(the storage
+  of a streamed part is superseded by 6b.7 and D131)*. `vlib/mime/multipart` is not used: it
+  takes the whole body as a `string`, returns a list without an error, has no limits and
+  copies every part.
 
-  A streamed part is materialised in memory under `max_body_size`, like a buffered one:
-  v0.1 has no disk-backed upload, so the limit is the only bound and there is no second
-  storage path. A disk-bounded upload stays out of scope.
+  A streamed part is materialised in memory under `max_body_size`, like a buffered one *(a
+  disk-backed upload is added by 6b.7, D131)*.
 
   **Done when:** a chunked body split at every boundary offset parses identically, a
   malformed body is a `400`, an over-limit body is the `413` the dispatcher already owns,
@@ -1475,6 +1475,30 @@ property: it can be written once, over a stream, or rewritten later.
 
   **Public API:** `RawRequest.body_drained`, `RawRequest.discard_body`.
 
+- [x] **6b.7 Streamed parts spill to disk** (D131)
+  A streaming adapter cannot hold a large upload in memory, and `max_body_size` bounds a body,
+  not the memory it costs. A streamed `multipart/form-data` body is parsed as it arrives: a
+  part stays in the parser's buffer, so a part under the threshold is a view, and a *file*
+  part over it is written to an exclusive temp file and dropped from the buffer. The buffered
+  path is unchanged — parsed in place, every part a view, no temp file.
+
+  `MultipartOpts{memory_threshold, temp_dir}` is deployment config through `Options.multipart`
+  and `App.multipart`, defaulting to 1 MiB and `os.temp_dir()`. `Part` gains `path` and `size`,
+  `data` holds bytes only when the part stayed in memory, and `Part.bytes()` and `Part.save`
+  work for either storage. The request removes a spilled file after the handler, so a handler
+  that wants it must save or move it before returning. A plain field never spills.
+
+  **Done when:** a streamed file part over the threshold is on disk and reads back, one under
+  it is in memory, a field is never spilled, `save` copies a spilled part, the temp file is
+  gone after the request, a malformed streamed body is still a `400`, and the streamed row
+  stays within 20% of E150 — met by `multipart_test.v` and `multipart_bench_test.v`, with the
+  numbers in E152. The parser keeps the part in its buffer and copies the smaller of the part
+  and the tail at a boundary, which is what keeps the row at 11.7–12.6 µs against 11.2 µs for
+  the path that read the whole body; `RawRequest` grows to 320 B.
+
+  **Public API:** `MultipartOpts`, `Options.multipart`, `Part.path`, `Part.size`,
+  `Part.bytes`.
+
 **Gate**
 
 ```
@@ -1484,7 +1508,7 @@ env VIX_BENCH=1 v -prod test query_bench_test.v
 ```
 
 **Size:** 6b.1 ~200 lines, 6b.2 ~40 lines, 6b.3 ~500 lines + tests, 6b.4 ~80 lines,
-6b.5 ~60 lines + tests, 6b.6 ~40 lines + tests.
+6b.5 ~60 lines + tests, 6b.6 ~40 lines + tests, 6b.7 ~250 lines + tests.
 
 ---
 
@@ -1583,7 +1607,6 @@ and covered by a test. Remove what
 | request scratch as a public feature | D30 |
 | `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
 | per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
-| disk-backed uploads: a streaming transport, parts spilled to temp files, the `Part` shape and file ownership | D127, D130 |
 | green threads (M:N): arena and `scratch` become per-task, `scratch` a leased slot | D65, R9 |
 | ranged `File` body — a slice a handler chooses, with `Content-Length` and sendfile (see below) | D90, E133 |
 | arena helpers in the core, so a second adapter does not re-implement the `-prealloc` lifecycle | D87, adapter #2 |
@@ -1704,6 +1727,7 @@ gap; a phase with no decision is scope creep.
 | D127 the body limit is the only multipart limit | 6b.3 |
 | D128 a handler decodes a JSON body through `Request.json` | 6b.5 |
 | D130 a streamed body reports whether it was drained; the adapter drains or closes | 6b.6 |
+| D131 a streamed file part spills to a temp file past a threshold, a buffered one stays a view | 6b.7 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

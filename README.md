@@ -79,9 +79,26 @@ never both. A `multipart/form-data` body has its own accessor, `c.req.multipart(
 parses the form and hands each part to the handler; [`examples/upload`](examples/upload/main.v)
 is a working form with a field and a file saved to the temp directory.
 
+A buffered body is parsed in place, so a part is a view into it and nothing is copied. A
+streamed one is parsed as it arrives: a part stays in memory up to
+`MultipartOpts.memory_threshold` (1 MiB by default), and a larger *file* part is written to a
+temp file under `temp_dir`, which the request removes after the handler. `Part.bytes()` and
+`Part.save(dir)` work for either storage; a handler that wants the upload must save or move it
+before returning.
+
+```v oksyntax
+app.configure(
+	multipart: vix.MultipartOpts{
+		memory_threshold: 8 << 20
+		temp_dir:         '/var/tmp'
+	}
+)
+```
+
 **Limitation.** The `fasthttp` adapter buffers the whole request body before the handler runs,
 so `body_reader` reads from that buffer and saves no memory yet. There is no streaming adapter;
-`body_str` is the accessor to use today.
+`body_str` is the accessor to use today. The spill path exists for one: with `fasthttp` a form
+is always buffered, so its parts are views and no temp file is created.
 
 ## Request ids
 

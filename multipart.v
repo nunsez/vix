@@ -1,7 +1,9 @@
 module vix
 
+import io
 import os
 import strings
+import time
 
 // Multipart is the parsed body of a `multipart/form-data` request, with the
 // parts in wire order. A handler reads it through `Request.multipart`:
@@ -13,27 +15,67 @@ import strings
 //		}
 //	}
 //
-// The part data is a view into the body, not a copy: a buffered body is the
-// adapter's slice and a streamed one is the buffer `body_str` filled. It is valid
-// only for the request, like every other borrowed value.
+// A buffered body is parsed in place, so a part is a view into the adapter's
+// slice. A streamed body is read as it arrives, so a part lives in the parser's
+// buffer, and a file part over `MultipartOpts.memory_threshold` is written to a
+// temp file instead. Either way the data is valid only for the request.
 pub struct Multipart {
 pub:
 	parts []Part
-mut:
-	// owned is the body a streamed request was read into. The parts point inside
-	// it, so it is kept alive as long as the parsed form is.
-	owned string
 }
 
 // Part is one `multipart/form-data` part: the form field name, the client's file
 // name when the part is an upload, the media type the client declared, and the
 // bytes. `file_name` is `''` for a plain field.
+//
+// `data` holds the bytes when the part stayed in memory, which is always the case
+// for a buffered body and for a streamed part under the threshold. A streamed
+// file part over the threshold is on disk instead: `path` holds the temp file and
+// `data` is empty. `bytes` and `save` work for either, so a handler that does not
+// care where the bytes are does not read `data` or `path`.
 pub struct Part {
 pub:
 	name         string
 	file_name    string
 	content_type string
 	data         []u8
+	// path is the temp file of a part that spilled. The framework removes it
+	// after the request, so a handler that wants to keep the file must move it
+	// out before returning.
+	path string
+	// size is the length of the part in bytes, whatever the storage.
+	size int
+}
+
+// MultipartOpts configures where a streamed form keeps its bytes. A file part is
+// held in memory up to `memory_threshold` bytes and written to a temp file under
+// `temp_dir` past it; a plain field never spills. A buffered body is already in
+// memory, so its parts are views and neither setting applies.
+//
+//	app.configure(multipart: MultipartOpts{memory_threshold: 4 << 20})
+@[params]
+pub struct MultipartOpts {
+pub:
+	memory_threshold i64
+	temp_dir         string
+}
+
+// default_multipart_threshold is how much of a streamed file part stays in memory
+// before it moves to a temp file.
+const default_multipart_threshold = i64(1 << 20)
+
+// resolved fills the unset fields of a `MultipartOpts` with their defaults.
+pub fn (o MultipartOpts) resolved() MultipartOpts {
+	threshold := if o.memory_threshold <= 0 {
+		default_multipart_threshold
+	} else {
+		o.memory_threshold
+	}
+	dir := if o.temp_dir == '' { os.temp_dir() } else { o.temp_dir }
+	return MultipartOpts{
+		memory_threshold: threshold
+		temp_dir:         dir
+	}
 }
 
 // multipart returns the parsed `multipart/form-data` body. The body is read once,
@@ -41,9 +83,10 @@ pub:
 // `boundary`; anything else is a `400 invalid_multipart`.
 //
 // A buffered body is parsed in place, so a part is a view into the adapter's
-// slice and nothing is copied. A streamed body is read under the application's
-// `max_body_size`, through the same `body_str` a handler would call, so the
-// dispatcher's limit is the only limit and an over-limit body is its `413`.
+// slice and nothing is copied. A streamed body is read through `body_reader`, so
+// the application's `max_body_size` is enforced while the parser reads and an
+// over-limit body is its `413`; a file part over the threshold spills to a temp
+// file that the request removes afterwards.
 //
 // The parser is all or nothing: a malformed body is a `400`, never a truncated
 // list of parts.
@@ -63,21 +106,27 @@ pub fn (mut c Request) multipart() !Multipart {
 			}
 			c.raw.body_taken = true
 			return Multipart{
-				parts: parse_multipart(c.raw.source.data, boundary)!
+				parts: parse_multipart_buffered(c.raw.source.data, boundary, c.raw)!
 			}
 		}
 		Streaming {
-			// body_str reads the stream once, under the limit, into the buffer the
-			// returned string points at. The form owns that string, so the part
-			// views stay valid as long as it does.
-			body := c.body_str()!
-			data := unsafe { body.str.vbytes(body.len) }
+			mut reader := c.body_reader()!
 			return Multipart{
-				parts: parse_multipart(data, boundary)!
-				owned: body
+				parts: parse_multipart_streamed(mut reader, boundary, c.raw.source.length,
+					c.multipart_opts(), c.raw)!
 			}
 		}
 	}
+}
+
+// multipart_opts is the application's multipart settings, or the defaults when
+// the request has no application behind it, as in a unit test that builds a
+// `Ctx` by hand.
+fn (c &Request) multipart_opts() MultipartOpts {
+	if isnil(c.app_ptr) {
+		return MultipartOpts{}.resolved()
+	}
+	return c.app_ptr.multipart
 }
 
 // field returns the value of the first plain part named `name`, as a string. A
@@ -116,6 +165,10 @@ pub fn (m &Multipart) file(name string) ?Part {
 // the upload half of a form: a part with no file name is an error, and a name
 // that could leave `dir` — a path separator, a drive or a `.`/`..` segment — is
 // refused instead of being rewritten, so a client cannot choose the directory.
+//
+// A part that stayed in memory is written from `data`; a part that spilled is
+// copied from its temp file, so the copy is streamed and the file is never held
+// whole. The temp file is still removed with the request.
 pub fn (p &Part) save(dir string) !string {
 	if p.file_name == '' {
 		return fail(
@@ -126,8 +179,22 @@ pub fn (p &Part) save(dir string) !string {
 	}
 	name := part_file_name(p.file_name)!
 	path := os.join_path_single(dir, name)
-	os.write_bytes(path, p.data)!
+	if p.path != '' {
+		os.cp(p.path, path, os.CopyParams{})!
+	} else {
+		os.write_bytes(path, p.data)!
+	}
 	return path
+}
+
+// bytes returns the part's bytes, wherever they are. A part that stayed in memory
+// returns `data` without a copy; a spilled one is read from its temp file, so a
+// handler that reads a large upload whole pays for holding it in memory.
+pub fn (p &Part) bytes() ![]u8 {
+	if p.path != '' {
+		return os.read_bytes(p.path)
+	}
+	return p.data
 }
 
 // part_file_name validates the file name of an upload. It accepts one path
@@ -248,51 +315,357 @@ fn is_ows(b u8) bool {
 	return b == ` ` || b == `\t`
 }
 
-// parse_multipart walks the body once and returns its parts in wire order. It
-// never accepts a prefix: a missing header terminator, a missing closing
-// delimiter or a malformed delimiter line is the same `400`.
-fn parse_multipart(data []u8, boundary string) ![]Part {
-	mut parts := []Part{}
+// MultipartParser walks a `multipart/form-data` body once and returns its parts
+// in wire order. The whole body may already be in `buf` (a buffered request), in
+// which case every part is a view into it; otherwise bytes arrive through
+// `reader` and a part is collected, a file part spilling to a temp file past the
+// threshold. It never accepts a prefix: a missing header terminator, a missing
+// closing delimiter or a malformed delimiter line is the same `400`.
+struct MultipartParser {
+mut:
+	reader    io.Reader // unused when `buffered` is set
+	buf       []u8
+	buffered  bool
+	eof       bool
+	delimiter []u8
+	expected  i64 // the declared body length, or -1 when the transport does not know
+	opts      MultipartOpts
+	parts     []Part
+	raw       &RawRequest // where the temp files are registered for cleanup
+}
+
+// parse_multipart_buffered parses a body the adapter already holds. The parts are
+// views into `data`, so nothing is copied and no temp file is created.
+fn parse_multipart_buffered(data []u8, boundary string, raw &RawRequest) ![]Part {
+	mut p := MultipartParser{
+		// A buffered body never reads, so the reader stays nil. An interface has
+		// no `isnil` spelling and V asks for the typed nil in the initializer.
+		reader:    io.Reader(unsafe { nil })
+		buf:       data
+		buffered:  true
+		eof:       true
+		delimiter: multipart_delimiter(boundary)
+		raw:       raw
+	}
+	return p.parse()
+}
+
+// parse_multipart_streamed parses a body as it arrives. The reader enforces the
+// application's body limit, so the parser never reads past it.
+fn parse_multipart_streamed(mut reader io.Reader, boundary string, expected i64, opts MultipartOpts, raw &RawRequest) ![]Part {
+	mut p := MultipartParser{
+		reader:    reader
+		// The declared length is the only hint the parser has, so it reserves the
+		// same buffer `body_str` would: one allocation for a body that announces
+		// its size.
+		buf:       []u8{cap: body_reserve_for(expected)}
+		expected:  expected
+		delimiter: multipart_delimiter(boundary)
+		opts:      opts.resolved()
+		raw:       raw
+	}
+	return p.parse()
+}
+
+// multipart_delimiter builds the `--boundary` bytes every part is separated by.
+fn multipart_delimiter(boundary string) []u8 {
 	mut delimiter := []u8{cap: boundary.len + 2}
 	delimiter << `-`
 	delimiter << `-`
 	delimiter << unsafe { boundary.str.vbytes(boundary.len) }
-	mut pos := multipart_find(data, 0, delimiter) or {
-		return multipart_error('the multipart body has no boundary')
-	}
+	return delimiter
+}
+
+fn (mut p MultipartParser) parse() ![]Part {
+	mut pos := p.find_delimiter()!
 	for {
-		mut cursor := pos + delimiter.len
-		if cursor + 1 < data.len && data[cursor] == `-` && data[cursor + 1] == `-` {
-			return parts
+		mut cursor := pos + p.delimiter.len
+		p.ensure(cursor + 2)!
+		if p.buf[cursor] == `-` && p.buf[cursor + 1] == `-` {
+			// The closing delimiter ends the form; the epilogue is read so the
+			// connection has nothing left of the body.
+			p.drain()!
+			return p.parts
 		}
 		// A delimiter line may carry transport padding before its CRLF.
-		for cursor < data.len && (data[cursor] == ` ` || data[cursor] == `\t`) {
+		for cursor < p.buf.len && (p.buf[cursor] == ` ` || p.buf[cursor] == `\t`) {
 			cursor++
 		}
-		if cursor + 1 >= data.len || data[cursor] != `\r` || data[cursor + 1] != `\n` {
+		p.ensure(cursor + 2)!
+		if p.buf[cursor] != `\r` || p.buf[cursor + 1] != `\n` {
 			return multipart_error('a multipart boundary line is malformed')
 		}
 		cursor += 2
-		header_end := multipart_find_headers_end(data, cursor) or {
+		header_end := p.find_headers_end(cursor)!
+		part := multipart_part_headers(unsafe { p.buf[cursor..header_end] })!
+		body_start := header_end + 4
+		mut from := body_start
+		// The delimiter search resumes where a split delimiter could still start,
+		// so a long part is scanned once instead of once per read.
+		mut scan := from
+		mut body := PartBody{
+			is_file:  part.file_name != ''
+			temp_dir: p.opts.temp_dir
+			raw:      p.raw
+		}
+		mut next := -1
+		for {
+			if i := multipart_find(p.buf, scan, p.delimiter) {
+				// The two bytes before the delimiter are the CRLF of its line, not
+				// part of the body.
+				if i < from + 2 {
+					return multipart_error('a multipart part has no closing boundary')
+				}
+				next = i
+				break
+			}
+			if p.eof {
+				return multipart_error('a multipart part has no closing boundary')
+			}
+			scan = if p.buf.len > p.delimiter.len + 2 {
+				p.buf.len - p.delimiter.len - 2
+			} else {
+				0
+			}
+			// A file part over the threshold moves its body to a temp file and
+			// keeps only the bytes that could still start a delimiter, so a large
+			// upload never grows `buf`.
+			keep := p.delimiter.len + 2
+			if body.is_file && p.buf.len > from + int(p.opts.memory_threshold) {
+				end := p.buf.len - keep
+				if end > from {
+					body.spill(p.buf, from, end)!
+					p.keep_tail(end)
+					from = 0
+					scan = 0
+				}
+			}
+			p.fill()!
+		}
+		// A streamed part is a view into `buf`, so the next part needs the buffer.
+		// One of the two has to move: copy the part when it is the smaller one and
+		// keep the allocation, otherwise copy the tail into a new buffer.
+		copy_data := !p.buffered && !body.spilled && next - 2 - from <= p.buf.len - next
+		finished := body.finish(part, p.buf, from, next - 2, copy_data)!
+		p.parts << finished
+		if p.buffered {
+			// The body is parsed in place and never read again, so the view of the
+			// same slice stays valid.
+			p.buf = unsafe { p.buf[next..] }
+		} else if copy_data || body.spilled {
+			p.keep_tail(next)
+		} else {
+			tail := p.buf[next..].clone()
+			// Reserve what the rest of the declared body could need, so the next
+			// part appends into the allocation instead of growing by doubling.
+			mut next_buf := []u8{cap: body_reserve_for(p.expected - p.raw.body_read)}
+			next_buf << tail
+			p.buf = next_buf
+		}
+		pos = 0
+	}
+	return p.parts
+}
+
+// keep_tail drops the consumed prefix of `buf` and keeps the rest at the front,
+// so the allocation survives and `fill` appends into it instead of reallocating.
+fn (mut p MultipartParser) keep_tail(from int) {
+	if from == 0 {
+		return
+	}
+	tail := p.buf.len - from
+	unsafe {
+		vmemcpy(p.buf.data, &u8(p.buf.data) + from, tail)
+		p.buf.len = tail
+	}
+}
+
+// find_delimiter returns the index of the first delimiter, after an optional
+// preamble, reading more of the body when the buffer does not hold it yet.
+fn (mut p MultipartParser) find_delimiter() !int {
+	for {
+		if i := multipart_find(p.buf, 0, p.delimiter) {
+			return i
+		}
+		if !(p.fill()!) {
+			return multipart_error('the multipart body has no boundary')
+		}
+	}
+}
+
+// find_headers_end returns the index of the CRLFCRLF that ends a part's header
+// block, reading more of the body when the buffer does not hold it yet.
+fn (mut p MultipartParser) find_headers_end(from int) !int {
+	for {
+		if i := multipart_find_headers_end(p.buf, from) {
+			return i
+		}
+		if !(p.fill()!) {
 			return multipart_error('a multipart part has no header terminator')
 		}
-		part := multipart_part_headers(unsafe { data[cursor..header_end] })!
-		body_start := header_end + 4
-		next := multipart_find(data, body_start, delimiter) or {
-			return multipart_error('a multipart part has no closing boundary')
+	}
+}
+
+// ensure reads more of the body until `buf` holds at least `n` bytes. A body that
+// ends first is malformed.
+fn (mut p MultipartParser) ensure(n int) ! {
+	for p.buf.len < n {
+		if !(p.fill()!) {
+			return multipart_error('a multipart body ended unexpectedly')
 		}
-		// `next` is the first byte of the delimiter; the two bytes before it are
-		// the CRLF that belongs to the delimiter line, not to the part.
-		// The slice is a view: a part body is the largest thing in the request and
-		// a copy of it would defeat parsing a buffered body in place.
-		parts << Part{
+	}
+}
+
+// fill reads one chunk of the body into `buf`. It returns false at the end of
+// the body, which the caller distinguishes from a read failure.
+fn (mut p MultipartParser) fill() !bool {
+	if p.eof {
+		return false
+	}
+	start := p.buf.len
+	unsafe {
+		p.buf.grow_len(body_chunk)
+	}
+	n := p.reader.read(mut p.buf[start..]) or {
+		unsafe {
+			p.buf.len = start
+		}
+		if err is io.Eof {
+			p.eof = true
+			return false
+		}
+		return err
+	}
+	// Setting the length keeps the capacity, so the next read appends instead of
+	// reallocating; `trim` may copy a shared buffer.
+	unsafe {
+		p.buf.len = start + n
+	}
+	if n == 0 {
+		p.eof = true
+		return false
+	}
+	return true
+}
+
+// drain reads the rest of a streamed body, so the transport has nothing left of
+// it and the connection can be reused.
+fn (mut p MultipartParser) drain() ! {
+	if p.eof {
+		return
+	}
+	mut chunk := []u8{len: body_chunk}
+	for {
+		n := p.reader.read(mut chunk) or {
+			if err is io.Eof {
+				p.eof = true
+				return
+			}
+			return err
+		}
+		if n == 0 {
+			p.eof = true
+			return
+		}
+	}
+}
+
+// PartBody is the storage of one part that is read as it arrives. Its bytes stay
+// in `buf` until the part ends — a part under the threshold is then a view, not a
+// copy — and a file part over the threshold moves to a temp file so the body is
+// never held whole in memory.
+struct PartBody {
+mut:
+	file     os.File
+	path     string
+	size     int
+	spilled  bool
+	is_file  bool
+	temp_dir string
+	raw      &RawRequest // where the temp file is registered as soon as it exists
+}
+
+// spill writes `buf[from..to]` to the part's temp file, creating it on the first
+// call. The bytes are the part's body: the caller keeps back everything that
+// could still start a delimiter.
+fn (mut b PartBody) spill(buf []u8, from int, to int) ! {
+	if !b.spilled {
+		temp := multipart_temp_file(b.temp_dir)!
+		b.file = temp.file
+		b.path = temp.path
+		b.spilled = true
+		// Register the file before writing, so a malformed body that ends the parse
+		// with this part half-read still has its file removed with the request.
+		b.raw.temp_paths << b.path
+	}
+	if to > from {
+		b.file.write(unsafe { buf[from..to] })!
+		b.size += to - from
+	}
+}
+
+// finish closes a spilled file and returns the part. A part that stayed in memory
+// is a view into `buf` unless `copy_data` is set, which is how the caller keeps it
+// after reusing the buffer.
+fn (mut b PartBody) finish(part Part, buf []u8, from int, to int, copy_data bool) !Part {
+	if b.spilled {
+		if to > from {
+			b.file.write(unsafe { buf[from..to] })!
+			b.size += to - from
+		}
+		b.file.close()
+		return Part{
 			name:         part.name
 			file_name:    part.file_name
 			content_type: part.content_type
-			data:         unsafe { data[body_start..next - 2] }
+			path:         b.path
+			size:         b.size
 		}
-		pos = next
 	}
+	data := if copy_data { unsafe { buf[from..to] }.clone() } else { unsafe { buf[from..to] } }
+	return Part{
+		name:         part.name
+		file_name:    part.file_name
+		content_type: part.content_type
+		data:         data
+		size:         to - from
+	}
+}
+
+// MultipartTemp is an open temp file and the path it was created at.
+struct MultipartTemp {
+	file os.File
+	path string
+}
+
+// multipart_temp_file creates an exclusive temp file in `dir`. The name carries
+// the pid and a monotonic tick, and the create is exclusive, so two requests that
+// pick the same name cannot share a file: the loser retries.
+fn multipart_temp_file(dir string) !MultipartTemp {
+	for attempt in 0 .. 100 {
+		name := 'vix-upload-${os.getpid()}-${time.sys_mono_now()}-${attempt}'
+		path := os.join_path(dir, name)
+		file := os.open_file(path, 'wx', 0o600) or { continue }
+		return MultipartTemp{
+			file: file
+			path: path
+		}
+	}
+	return error('cannot create a temp file in "${dir}"')
+}
+
+// cleanup_temp removes the temp files a spilled form created. The dispatcher runs
+// it after the handler, so a file the handler did not move out is deleted with the
+// request.
+fn (mut c Request) cleanup_temp() {
+	raw := c.raw
+	if isnil(raw) || raw.temp_paths.len == 0 {
+		return
+	}
+	for path in raw.temp_paths {
+		os.rm(path) or {}
+	}
+	raw.temp_paths.clear()
 }
 
 // multipart_find returns the index of the first delimiter that starts the body

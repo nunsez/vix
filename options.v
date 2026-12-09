@@ -14,9 +14,9 @@ const default_shutdown_timeout = 10 * time.second
 //
 // `env` is optional because its zero value is a setting of its own: `none` means
 // "take it from the environment", while `.dev` and `.prod` are decisions the code
-// made and the environment cannot override. The other five have a zero that is
-// not a setting — an empty address, no worker count, no timeout, a zero limit, no
-// base URL — so their zero means "unset".
+// made and the environment cannot override. The others have a zero that is not a
+// setting — an empty address, no worker count, no timeout, a zero limit, no base
+// URL, an unset multipart threshold or directory — so their zero means "unset".
 //
 // The type is `@[params]`, so a caller sets only the fields it means:
 //
@@ -38,6 +38,7 @@ pub mut:
 	workers          int
 	shutdown_timeout time.Duration
 	limits           Limits
+	multipart        MultipartOpts
 }
 
 // from_env returns a copy of `o` with every field the code left unset — `none` for

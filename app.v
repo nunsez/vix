@@ -27,7 +27,8 @@ mut:
 	user_state_ptr voidptr
 	keepalive      fn () = unsafe { nil }
 	opts           Options
-	limits         Limits // resolved once, so a request reads no defaults
+	limits         Limits        // resolved once, so a request reads no defaults
+	multipart      MultipartOpts // resolved once, so the parser reads no defaults
 	pool           ScratchPool
 	inflight       u64 // concurrency slots in use, changed with atomics
 	stopping       u64 // 1 once a shutdown started; new requests are refused
@@ -54,6 +55,7 @@ pub fn new[A](app &A) &App {
 		router:         new_router()
 		keepalive:      fn [app] [A]() {}
 		limits:         Limits{}.resolved()
+		multipart:      MultipartOpts{}.resolved()
 	}
 	a.compose_chain()
 	return a
@@ -188,6 +190,21 @@ pub fn (mut a App) configure(opts Options) &App {
 	}
 	a.opts.limits = a.opts.limits.merged(opts.limits)
 	a.limits = a.opts.limits.resolved()
+	threshold := if opts.multipart.memory_threshold != 0 {
+		opts.multipart.memory_threshold
+	} else {
+		a.opts.multipart.memory_threshold
+	}
+	temp_dir := if opts.multipart.temp_dir != '' {
+		opts.multipart.temp_dir
+	} else {
+		a.opts.multipart.temp_dir
+	}
+	a.opts.multipart = MultipartOpts{
+		memory_threshold: threshold
+		temp_dir:         temp_dir
+	}
+	a.multipart = a.opts.multipart.resolved()
 	return a
 }
 
@@ -322,6 +339,7 @@ pub fn (mut a App) run(server Server) ! {
 	a.opts = a.opts.from_env()!
 	a.opts.base_url = trim_trailing_slashes(a.opts.base_url)
 	a.opts.limits = a.limits
+	a.opts.multipart = a.multipart
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
 	a.env = a.opts.env or { Env.dev }
 	a.server = server
@@ -516,6 +534,9 @@ fn (a &App) finish(mut c Ctx) {
 	if a.status_fns.len > 0 {
 		a.status_guarded(mut c)
 	}
+	// A spilled form owns temp files until the request ends, so they are removed
+	// on the single path out, a panic included.
+	c.req.cleanup_temp()
 	c.req.expired = true
 }
 
