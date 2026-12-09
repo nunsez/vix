@@ -10,10 +10,10 @@ import vix
 
 const iters = 1_000_000
 
-// handler is the end of every chain. It returns a zero response, so a row
-// measures the chain and nothing else.
+// handler is the end of every chain. It writes one status, so a row measures
+// the chain and nothing else.
 fn handler(mut c vix.Ctx) ! {
-	return vix.Reply{}
+	c.resp.status = 200
 }
 
 // gate is one middleware layer with a captured value, like real middleware.
@@ -21,7 +21,7 @@ fn gate(enabled bool) vix.Middleware {
 	return fn [enabled] (next vix.Handler) vix.Handler {
 		return fn [enabled, next] (mut c vix.Ctx) ! {
 			if enabled {
-				next(mut c)!
+				return next(mut c)
 			}
 			c.resp.text('blocked')
 		}
@@ -39,8 +39,8 @@ fn bench_direct(mut c vix.Ctx) (i64, i64) {
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		resp := handler(mut c) or { continue }
-		sink += resp.status
+		handler(mut c) or { continue }
+		sink += c.resp.status
 	}
 	return i64(sink), sw.elapsed().nanoseconds() / iters
 }
@@ -51,8 +51,8 @@ fn bench_once(mut c vix.Ctx, chain []vix.Middleware) (i64, i64) {
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		resp := h(mut c) or { continue }
-		sink += resp.status
+		h(mut c) or { continue }
+		sink += c.resp.status
 	}
 	return i64(sink), sw.elapsed().nanoseconds() / iters
 }
@@ -62,8 +62,9 @@ fn bench_per_request(mut c vix.Ctx, chain []vix.Middleware) (i64, i64) {
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		resp := vix.compose(chain, handler)(c) or { continue }
-		sink += resp.status
+		f := vix.compose(chain, handler)
+		f(mut c) or { continue }
+		sink += c.resp.status
 	}
 	return i64(sink), sw.elapsed().nanoseconds() / iters
 }
