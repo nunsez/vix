@@ -90,7 +90,7 @@ pub fn (r &TestResponse) stream() !string {
 		vix.Stream { r.response.body.produce }
 		else { return '' }
 	}
-	if produce == unsafe { nil } {
+	if isnil(produce) {
 		return ''
 	}
 	mut recorder := StreamRecorder{}

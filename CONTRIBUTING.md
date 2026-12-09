@@ -89,8 +89,10 @@ in the root module.
 - Compare a pointer with `isnil(p)`, never `p == unsafe { nil }`. It is the same check without
   an `unsafe` block, so `unsafe` stays where it is unavoidable.
 - A pointer field still needs `unsafe { nil }` in its initializer: V rejects a bare `nil`
-  there with `nil is only allowed in unsafe code`. That is the one place the project needs
-  `unsafe` today.
+  there with `nil is only allowed in unsafe code`.
+- A nil **interface** has no `isnil` spelling: `isnil` returns false for it. Compare it with its
+  typed nil (`w == io.Writer(unsafe { nil })`) and say why in a comment; `vlib` does the same.
+  This is the only comparison that keeps `unsafe`.
 
 ## Closures
 

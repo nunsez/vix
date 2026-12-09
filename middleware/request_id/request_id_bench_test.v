@@ -19,7 +19,7 @@ struct BenchState {}
 // differs in nothing else.
 fn bench_app(mw vix.Middleware) !&vix.App {
 	app := vix.new(&BenchState{})
-	if mw != vix.Middleware(unsafe { nil }) {
+	if !isnil(mw) {
 		app.use(mw)
 	}
 	app.routes(fn (mut r vix.Router) ! {

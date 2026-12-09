@@ -144,7 +144,7 @@ fn run_producer(r Reply) string {
 			return ''
 		}
 	}
-	if produce == unsafe { nil } {
+	if isnil(produce) {
 		assert false, 'expected a producer'
 		return ''
 	}

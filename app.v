@@ -582,7 +582,7 @@ fn (a &App) status_guarded(mut c Ctx) {
 // leak into the error; a header a middleware committed before `next` is not the
 // handler's and stays.
 fn (a &App) fail_response(mut c Ctx, err IError) {
-	if a.error_fn == unsafe { nil } {
+	if isnil(a.error_fn) {
 		c.render_error(err)
 		return
 	}
@@ -640,7 +640,7 @@ fn (a &App) panic_response(mut c Ctx, msg string) {
 // panic_guarded runs the `on_panic` hook: a hook that panics must not replace the
 // 500 the core frame is about to render, so it is logged and ignored.
 fn (a &App) panic_guarded(mut c Ctx, msg string) {
-	if a.panic_fn == unsafe { nil } {
+	if isnil(a.panic_fn) {
 		return
 	}
 	defer {

@@ -310,7 +310,7 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 		vix.Stream { c.resp.body.produce }
 		else { vix.StreamProducer(unsafe { nil }) }
 	}
-	if produce == unsafe { nil } {
+	if isnil(produce) {
 		eprintln('${err_prefix}a Stream response carries no producer')
 		arena_leave(arena)
 		mut fail := vix.Ctx{}

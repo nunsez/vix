@@ -102,7 +102,7 @@ struct BenchState {}
 // behind the logger, so the rows differ in nothing but the middleware.
 fn bench_end_to_end_app(mw vix.Middleware) !&vix.App {
 	app := vix.new(&BenchState{})
-	if mw != vix.Middleware(unsafe { nil }) {
+	if !isnil(mw) {
 		app.use(mw)
 	}
 	app.routes(fn (mut r vix.Router) ! {
