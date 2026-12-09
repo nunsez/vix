@@ -354,3 +354,107 @@ fn test_serve_file_rejects_a_directory() {
 	r := client.get('/file')
 	assert r.status() == 500, 'a directory is not a file, got ${r.status()}'
 }
+
+fn test_scan_serves_the_same_answer_as_a_lookup() {
+	dir := fixture()
+	app := static_app(root: dir, scan: true)!
+	mut client := test.new(app)
+	r := client.get('/hello.txt')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert body_path(r).ends_with('hello.txt'), 'expected the file body, got "${body_path(r)}"'
+	assert r.header(.content_type) == 'text/plain; charset=utf-8', 'got "${r.header(.content_type)}"'
+	assert r.header(.etag) != '', 'expected an ETag'
+	assert r.header(.last_modified) != '', 'expected a Last-Modified'
+}
+
+fn test_scan_answers_304_and_the_directory_redirect() {
+	dir := fixture()
+	app := static_app(root: dir, scan: true)!
+	mut client := test.new(app)
+	etag := client.get('/hello.txt').header(.etag)
+	not_modified := client.header(.if_none_match, etag).get('/hello.txt')
+	assert not_modified.status() == 304, 'expected 304, got ${not_modified.status()}'
+	bare := client.get('/sub')
+	assert bare.status() == 301, 'a directory without its slash redirects, got ${bare.status()}'
+	assert bare.header(.location) == '/sub/', 'got "${bare.header(.location)}"'
+	index := client.get('/sub/')
+	assert index.status() == 200, 'expected the index, got ${index.status()}'
+	assert body_path(index).ends_with('sub/index.html'), 'got "${body_path(index)}"'
+}
+
+fn test_scan_does_not_serve_a_file_added_after_registration() {
+	dir := fixture()
+	late := os.join_path(dir, 'late.txt')
+	// The fixture directory survives a previous run, and the index is built from
+	// whatever is on disk at registration, so a leftover would be indexed.
+	os.rm(late) or {}
+	app := static_app(root: dir, scan: true)!
+	os.write_file(late, 'late') or { panic(err) }
+	mut client := test.new(app)
+	r := client.get('/late.txt')
+	assert r.status() == 404, 'the index is a snapshot, got ${r.status()}'
+	mut plain := test.new(static_app(root: dir)!)
+	assert plain.get('/late.txt').status() == 200, 'without scan the file is found on the spot'
+}
+
+fn test_scan_refuses_a_traversal() {
+	dir := fixture()
+	app := static_app(root: dir, scan: true)!
+	mut client := test.new(app)
+	r := client.get('/%2e%2e/${outside_root}/secret.txt')
+	assert r.status() == 404, 'a path outside the index is a miss, got ${r.status()}'
+}
+
+fn test_scan_honours_the_mount_prefix() {
+	dir := fixture()
+	app := static_app(root: dir, prefix: '/assets', scan: true)!
+	mut client := test.new(app)
+	inside := client.get('/assets/hello.txt')
+	assert inside.status() == 200, 'expected 200 under the prefix, got ${inside.status()}'
+	outside := client.get('/hello.txt')
+	assert outside.status() == 404, 'expected 404 outside the prefix, got ${outside.status()}'
+	bare := client.get('/assets')
+	assert bare.status() == 404, 'the bare prefix is not a directory, got ${bare.status()}'
+}
+
+fn test_scan_still_compresses() {
+	dir := fixture()
+	app := static_app(root: dir, scan: true, gzip: true)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/big.css')
+	assert r.header(.content_encoding) == 'gzip', 'expected a gzip body, got "${r.header(.content_encoding)}"'
+}
+
+fn test_scan_without_an_index_does_not_serve_directories() {
+	dir := fixture()
+	app := static_app(root: dir, scan: true, index: '')!
+	mut client := test.new(app)
+	r := client.get('/sub/')
+	assert r.status() == 404, 'a mount without an index serves no directory, got ${r.status()}'
+	file := client.get('/hello.txt')
+	assert file.status() == 200, 'files are still served, got ${file.status()}'
+}
+
+fn test_scan_follows_a_file_symlink_and_skips_a_directory_symlink() {
+	$if windows {
+		return
+	}
+	dir := fixture()
+	// A link to a sibling file resolves under the root, so it is served; a link to a
+	// directory could point at its own ancestor, so the walk refuses to descend into
+	// it and the path stays unknown.
+	link := os.join_path(dir, 'alias.txt')
+	os.rm(link) or {}
+	os.symlink(os.join_path(dir, 'hello.txt'), link) or { panic(err) }
+	dir_link := os.join_path(dir, 'alias_dir')
+	os.rm(dir_link) or {}
+	os.symlink(os.join_path(dir, 'sub'), dir_link) or { panic(err) }
+	app := static_app(root: dir, scan: true)!
+	mut client := test.new(app)
+	file := client.get('/alias.txt')
+	assert file.status() == 200, 'a file symlink under the root is served, got ${file.status()}'
+	// The index stores the resolved path, so the body names the target, not the link.
+	assert body_path(file).ends_with('hello.txt'), 'got "${body_path(file)}"'
+	sub := client.get('/alias_dir/')
+	assert sub.status() == 404, 'a directory symlink is not descended, got ${sub.status()}'
+}

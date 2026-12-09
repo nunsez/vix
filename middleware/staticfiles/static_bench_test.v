@@ -19,6 +19,9 @@ const bench_call_iters = 300_000
 // microseconds, so it needs fewer iterations than a predicate.
 const bench_req_iters = 30_000
 
+// bench_scan_files is the size of the tree the registration row indexes.
+const bench_scan_files = 1000
+
 // bench_mimes covers a hit on the first branch, a hit on a later one and a miss,
 // which is where the order of the branches shows.
 const bench_mimes = [
@@ -56,8 +59,8 @@ fn bench_root() string {
 
 // bench_app builds an application whose only route is the catch-all the middleware
 // falls through to.
-fn bench_app(root string, compress bool) !&vix.App {
-	mw := serve(root: root, gzip: compress)!
+fn bench_app(root string, compress bool, scan bool) !&vix.App {
+	mw := serve(root: root, gzip: compress, scan: scan)!
 	app := vix.new(&BenchState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)
@@ -66,6 +69,21 @@ fn bench_app(root string, compress bool) !&vix.App {
 	})!
 	return app
 }
+
+// BenchRow is one middleware configuration the request rows compare. The rows share
+// the application, the asset and the client, so they differ in nothing but the
+// middleware.
+struct BenchRow {
+	label    string
+	compress bool
+	scan     bool
+}
+
+const bench_rows = [
+	BenchRow{'gzip=false', false, false},
+	BenchRow{'gzip=true', true, false},
+	BenchRow{'scan=true', false, true},
+]
 
 // bench_compressible returns the checksum and the ns/op of `iters` calls. The
 // argument has to depend on the loop counter: the predicate is pure, so with a
@@ -146,6 +164,18 @@ fn bench_request(mut client test.Client, path string, accept string, iters int) 
 	return sink, sw.elapsed().nanoseconds() / iters
 }
 
+// bench_scan_tree writes `count` files into a fresh directory and returns it, so the
+// registration row can be measured against a known tree.
+fn bench_scan_tree(count int) string {
+	dir := os.join_path(os.temp_dir(), 'vix_static_bench_scan')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	for i in 0 .. count {
+		os.write_file(os.join_path(dir, 'asset_${i}.css'), 'x') or { panic(err) }
+	}
+	return dir
+}
+
 fn test_bench_static_conditions() {
 	if os.getenv('VIX_BENCH') == '' {
 		return
@@ -187,16 +217,20 @@ fn test_bench_static_conditions() {
 	pack_sink, pack_ns := bench_pack(bytes, bench_req_iters)
 	sink += pack_sink
 	println('gzip.compress(760 B)          ${pack_ns:4} ns/op')
-	for compress in [false, true] {
-		app := bench_app(os.dir(asset), compress)!
+	for row in bench_rows {
+		app := bench_app(os.dir(asset), row.compress, row.scan)!
 		mut client := test.new(app)
+		// A row that fell through to the catch-all would measure the router instead of
+		// the middleware, and the status is the only thing that tells them apart.
+		status := client.get('/asset.css').status()
+		assert status == 200, '${row.label}: expected 200, got ${status}'
 		first_req, _ := bench_request(mut client, '/asset.css', 'gzip, deflate, br, zstd',
 			bench_req_iters)
 		sink += first_req
 		req_sink, ns := bench_request(mut client, '/asset.css', 'gzip, deflate, br, zstd',
 			bench_req_iters)
 		sink += req_sink
-		println('middleware request, gzip=${compress:-5}        ${ns:4} ns/op')
+		println('middleware request, ${row.label:-10}   ${ns:4} ns/op')
 	}
 	// Baseline: the same app and client without the middleware, so the rows above show
 	// what the middleware itself costs.
@@ -211,5 +245,14 @@ fn test_bench_static_conditions() {
 	bare_sink, bare_ns := bench_request(mut bare, '/asset.css', '', bench_req_iters)
 	sink += bare_sink
 	println('request, no middleware              ${bare_ns:4} ns/op')
+	// The index moves the cost of a lookup to registration, so the row that matters
+	// for it is the build, not the request.
+	tree := bench_scan_tree(bench_scan_files)
+	before_scan := gc_memory_use()
+	sw_scan := time.new_stopwatch()
+	_ := serve(root: tree, scan: true)!
+	scan_ns := sw_scan.elapsed().nanoseconds()
+	scan_bytes := gc_memory_use() - before_scan
+	println('scan registration, ${bench_scan_files} files  ${scan_ns / 1000} us total, ${scan_ns / bench_scan_files} ns/file, ${scan_bytes / bench_scan_files} B/file')
 	println('sink ${sink}')
 }

@@ -1134,6 +1134,21 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Public API:** `serve_file`, `FileOpts`.
 
+- [x] **6.6 `staticfiles`: the startup index**
+  `serve(root: ..., scan: true)` walks the root once at registration and serves from a
+  `URL -> file` map, so a hit is one lookup and a miss is none: no `stat`, no `real_path`.
+  The index is a snapshot — a file added after registration is not served, and a replaced
+  file keeps its startup validators.
+
+  **Done when:** the scan answers the same as the per-request lookup (validators, `304`,
+  the `301` on a directory, the mount prefix, `gzip`), a file added after registration is
+  a miss, and the request row is measured next to the lookup row.
+
+  Delivered as `StaticOpts.scan` and the private `static_scan`/`static_scan_dir`/
+  `static_scan_index`; the request row is 671 ns against 5205 ns (E140).
+
+  **Public API:** `StaticOpts.scan`.
+
 **Gate**
 
 ```

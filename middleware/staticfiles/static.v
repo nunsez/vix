@@ -40,11 +40,17 @@ pub:
 	// opt-in because compression runs per request: pre-compress large assets
 	// instead of enabling it for a directory of them.
 	gzip bool
+	// scan builds the URL-to-file index once, when the middleware is built, instead of
+	// looking the file up on every request. A hit then costs one map lookup and a
+	// miss costs none, with no `stat` and no `real_path`; the price is a snapshot:
+	// a file added after the middleware was built is not served, and a file replaced
+	// on disk keeps the validators it had at startup until the process restarts.
+	scan bool
 }
 
 // StaticConfig is the resolved form of StaticOpts: the absolute root, the
-// normalized prefix and the separator-terminated root the containment check
-// compares against.
+// normalized prefix, the separator-terminated root the containment check compares
+// against, and the path index `scan` builds.
 struct StaticConfig {
 	root       string
 	dir_prefix string
@@ -52,6 +58,11 @@ struct StaticConfig {
 	index      string
 	max_age    int
 	gzip       bool
+	scan       bool
+mut:
+	// paths is the index `scan` builds, filled once before the middleware is returned
+	// and read-only from then on.
+	paths map[string]ServedFile
 }
 
 // serve returns a middleware that answers a `GET` or `HEAD` request with a file
@@ -92,13 +103,17 @@ pub fn serve(opts StaticOpts) !vix.Middleware {
 		prefix = prefix.trim_right('/')
 	}
 	sep := os.path_separator
-	cfg := StaticConfig{
+	mut cfg := StaticConfig{
 		root:       root
 		dir_prefix: if root.ends_with(sep) { root } else { root + sep }
 		prefix:     prefix
 		index:      opts.index
 		max_age:    opts.max_age
 		gzip:       opts.gzip
+		scan:       opts.scan
+	}
+	if opts.scan {
+		cfg.paths = static_scan(root, cfg.dir_prefix, prefix, opts.index)!
 	}
 	return fn [cfg] (next vix.Handler) vix.Handler {
 		return fn [cfg, next] (mut c vix.Ctx) ! {
@@ -164,8 +179,17 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	if method != .get && method != .head {
 		return false
 	}
-	rel := static_relative(c.req.path(), cfg.prefix) or { return false }
-	file := static_lookup(cfg, rel) or { return false }
+	mut file := ServedFile{}
+	if cfg.scan {
+		// The index is the whole lookup: a path it does not hold is a miss, so the
+		// request path is never decoded into a filesystem path and nothing is
+		// resolved, which is what makes a miss free.
+		decoded := url.percent_decode_path(c.req.path()) or { return false }
+		file = cfg.paths[decoded] or { return false }
+	} else {
+		rel := static_relative(c.req.path(), cfg.prefix) or { return false }
+		file = static_lookup(cfg, rel) or { return false }
+	}
 	if file.dir && !c.req.path().ends_with('/') {
 		// The index of a directory must be served under a path that ends with a
 		// slash, otherwise every relative link inside the page resolves one level
@@ -274,6 +298,98 @@ fn static_lookup(cfg StaticConfig, rel string) ?ServedFile {
 		size:  info.size
 		mtime: info.mtime
 		dir:   is_dir
+	}
+}
+
+// static_scan builds the URL-to-file index the `scan` option serves from. It walks
+// the root once and registers every regular file and every directory that has an
+// index, keyed by the decoded URL path the request would carry.
+//
+// The containment check happens here instead of per request, and only a symlink needs
+// it: `serve` resolved the root through `os.real_path`, and the walk never descends
+// into a symlinked directory, so every directory on a walked path is a real one and a
+// plain file's path is canonical by construction. A symlink is followed and resolved,
+// and the file is left out of the index when it leads outside the root.
+//
+// A symlinked directory is not descended into at all: the walk cannot tell a link back
+// to an ancestor from a link to a sibling, and one such link would make it run forever.
+fn static_scan(root string, dir_prefix string, prefix string, index string) !map[string]ServedFile {
+	mut paths := map[string]ServedFile{}
+	if index != '' {
+		if entry := static_scan_index(root, dir_prefix, index) {
+			paths[prefix + '/'] = entry
+		}
+	}
+	static_scan_dir(mut paths, root, dir_prefix, prefix, index, '')!
+	return paths
+}
+
+// static_scan_dir registers the entries of one directory and recurses into its
+// subdirectories. `rel` is the directory's URL path from the root and starts with a
+// slash, or is empty for the root itself.
+fn static_scan_dir(mut paths map[string]ServedFile, root string, dir_prefix string, prefix string, index string, rel string) ! {
+	dir := root + rel
+	names := os.ls(dir) or {
+		return error('vix.middleware.staticfiles: cannot list "${dir}" while building the index: ${err.msg()}')
+	}
+	for name in names {
+		path := dir + '/' + name
+		entry_rel := rel + '/' + name
+		link := os.lstat(path) or { continue }
+		if link.get_filetype() == .directory {
+			if index == '' {
+				continue
+			}
+			if entry := static_scan_index(path, dir_prefix, index) {
+				// The slashed form serves the index; the bare form is what the request
+				// for a directory without its trailing slash resolves to, so it is the
+				// entry that answers with the `301`.
+				paths[prefix + entry_rel + '/'] = entry
+				paths[prefix + entry_rel] = entry
+			}
+			static_scan_dir(mut paths, root, dir_prefix, prefix, index, entry_rel)!
+			continue
+		}
+		info := os.stat(path) or { continue }
+		if info.get_filetype() != .regular {
+			continue
+		}
+		mut real := path
+		if link.get_filetype() == .symbolic_link {
+			real = os.real_path(path)
+			if !real.starts_with(dir_prefix) {
+				continue
+			}
+		}
+		paths[prefix + entry_rel] = ServedFile{
+			path:  real
+			size:  info.size
+			mtime: info.mtime
+		}
+	}
+}
+
+// static_scan_index resolves the index file of one directory, or returns none when
+// the directory has no index or the index is not a regular file under the root.
+fn static_scan_index(dir string, dir_prefix string, index string) ?ServedFile {
+	path := os.join_path(dir, index)
+	info := os.stat(path) or { return none }
+	if info.get_filetype() != .regular {
+		return none
+	}
+	link := os.lstat(path) or { return none }
+	mut real := path
+	if link.get_filetype() == .symbolic_link {
+		real = os.real_path(path)
+		if !real.starts_with(dir_prefix) {
+			return none
+		}
+	}
+	return ServedFile{
+		path:  real
+		size:  info.size
+		mtime: info.mtime
+		dir:   true
 	}
 }
 
