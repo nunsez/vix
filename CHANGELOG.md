@@ -25,6 +25,8 @@ The first release is `0.1.0`.
   is read once: a second read is a `500 body_consumed` instead of an empty body. A body over
   `max_body_size` is the usual `413`, whether it was buffered or streamed. A handler that
   wants the bytes without a copy uses `body_reader()` with `io.read_all`.
+- **`vix.StreamWriter` is removed; a stream producer writes into `io.Writer`.** A producer is
+  now `fn (mut w io.Writer) !`, so `io.cp` and `io.MultiWriter` compose with it.
 - **`StaticOpts.gzip` is `StaticOpts.encoders`.** A mount takes a list of `Encoder{name,
   encode}` instead of one bool, answers with the coding the request rates highest, and falls
   back to the next one in the list. The middleware imports no codec: gzip, zstd and brotli are

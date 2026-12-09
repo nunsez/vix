@@ -1,6 +1,7 @@
 module fast
 
 import fasthttp
+import io
 import net
 import os
 import strconv
@@ -354,21 +355,22 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 	conn.close() or {}
 }
 
-// ConnWriter is the adapter's `vix.StreamWriter`: it frames each chunk the
-// producer writes and pushes it to the connection immediately. The framing buffer
-// is reused across chunks, so a chunk costs one write and no allocation.
+// ConnWriter is the adapter's `io.Writer` for a stream body: it frames each chunk
+// the producer writes and pushes it to the connection immediately. The framing
+// buffer is reused across chunks, so a chunk costs one write and no allocation.
 struct ConnWriter {
 mut:
 	conn &net.TcpConn = unsafe { nil }
 	buf  []u8
 }
 
-// write sends one chunk. The size is framed in hexadecimal, which is what chunked
-// encoding requires; a zero-length chunk would terminate the body, so it is not
-// written at all.
-fn (mut w ConnWriter) write(chunk []u8) ! {
+// write sends one chunk and reports it as written. The size is framed in
+// hexadecimal, which is what chunked encoding requires; a zero-length chunk would
+// terminate the body, so it is not written at all. The write is either complete
+// or an error, which is what lets a producer ignore the count.
+fn (mut w ConnWriter) write(chunk []u8) !int {
 	if chunk.len == 0 {
-		return
+		return 0
 	}
 	w.buf.clear()
 	put_hex(mut w.buf, chunk.len)
@@ -378,6 +380,7 @@ fn (mut w ConnWriter) write(chunk []u8) ! {
 	w.buf << `\r`
 	w.buf << `\n`
 	w.conn.write(w.buf)!
+	return chunk.len
 }
 
 // produce_guarded runs the producer under a recover frame and reports whether it
@@ -400,7 +403,7 @@ fn stream_frame(mut writer ConnWriter, produce vix.StreamProducer, completed &bo
 			eprintln('${err_prefix}panic in a stream producer: ${msg}')
 		}
 	}
-	mut out := vix.StreamWriter(writer)
+	mut out := io.Writer(&writer)
 	produce(mut out) or {
 		eprintln('${err_prefix}stream producer failed: ${err.msg()}')
 		return

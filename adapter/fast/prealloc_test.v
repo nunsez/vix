@@ -1,6 +1,7 @@
 // vtest vflags: -prealloc
 module fast
 
+import io
 import net
 import os
 import strconv
@@ -37,7 +38,7 @@ fn build_prealloc() !&vix.App {
 			c.resp.text(c.req.body_str()!)
 		})!
 		r.get('/events', fn (mut c vix.Ctx) ! {
-			c.resp.sse(fn (mut w vix.StreamWriter) ! {
+			c.resp.sse(fn (mut w io.Writer) ! {
 				for i in 1 .. 4 {
 					w.write('data: event-${i}\n\n'.bytes())!
 				}

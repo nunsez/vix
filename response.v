@@ -1,5 +1,6 @@
 module vix
 
+import io
 import json2
 import strings
 
@@ -78,21 +79,18 @@ pub:
 	produce StreamProducer = unsafe { nil }
 }
 
-// StreamWriter is what a stream producer writes into. The adapter supplies the
-// implementation, so the core knows nothing about the transport: `write` sends
-// one chunk to the client immediately, which is what makes a server-sent event
-// visible before the next one exists.
-pub interface StreamWriter {
-mut:
-	write(chunk []u8) !
-}
-
 // StreamProducer writes the body of a `Stream` response after the head has been
-// sent. Returning ends the body. Returning an error or panicking closes the
-// connection without the end of the body, because a half-written body cannot be
-// recovered; a producer must return as soon as `write` fails, which is how it
-// learns that the client is gone.
-pub type StreamProducer = fn (mut w StreamWriter) !
+// sent, into the writer the adapter supplies. Returning ends the body. Returning
+// an error or panicking closes the connection without the end of the body,
+// because a half-written body cannot be recovered; a producer must return as soon
+// as `write` fails, which is how it learns that the client is gone.
+//
+// `io.Writer` is the contract, so a producer can hand the body to anything the
+// standard library writes to: `io.cp` streams a file without loading it, and
+// `io.MultiWriter` tees the body somewhere else. The writer an adapter supplies
+// writes everything or returns an error, so a producer does not have to check the
+// count `write` returns.
+pub type StreamProducer = fn (mut w io.Writer) !
 
 // SameSite is the `SameSite` cookie attribute. `none` means the attribute value
 // `None` — the cookie is sent on cross-site requests and must be `Secure`. The
@@ -165,7 +163,7 @@ pub fn (mut c Response) file(path string) {
 // stream sets a body the adapter produces after the head is written. Each
 // `write` reaches the client as it happens, so the producer decides the pace:
 //
-//	c.resp.stream(fn (mut w vix.StreamWriter) ! {
+//	c.resp.stream(fn (mut w io.Writer) ! {
 //		w.write('hello'.bytes())!
 //	})
 //
@@ -247,7 +245,7 @@ pub fn (mut c Response) redirect(url string) ! {
 // `Cache-Control: no-cache`. The producer writes whole events, each one a
 // `data:` line and a blank line:
 //
-//	c.resp.sse(fn (mut w vix.StreamWriter) ! {
+//	c.resp.sse(fn (mut w io.Writer) ! {
 //		w.write('data: hello\n\n'.bytes())!
 //	})!
 pub fn (mut c Response) sse(produce StreamProducer) ! {

@@ -1369,7 +1369,7 @@ property: it can be written once, over a stream, or rewritten later.
   `RawRequest.body_length`, `Request.body_reader`, `Request.body_str` (now `!string`),
   `vix.test.Client.stream_body`.
 
-- [ ] **6b.2 `io.Writer` for stream producers** (D125)
+- [x] **6b.2 `io.Writer` for stream producers** (D125)
   `StreamWriter` is removed and `StreamProducer = fn (mut w io.Writer) !`; the adapter's
   writer reports the count and writes everything or errors.
 
@@ -1624,6 +1624,7 @@ gap; a phase with no decision is scope creep.
 | D122 CORS middleware, preflight answered before the match | 6.4c |
 | D123 timeout middleware narrows the request deadline, `Request.shorten_deadline` | 6.4d |
 | D124 the request body is a `BodySource`, read once | 6b.1 |
+| D125 a stream producer writes into `io.Writer` | 6b.2 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

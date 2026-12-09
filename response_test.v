@@ -1,5 +1,7 @@
 module vix
 
+import io
+
 // body_text returns the text of a text body, or `''` for any other variant.
 fn body_text(r Reply) string {
 	match r.body {
@@ -103,7 +105,7 @@ fn test_file_method() {
 
 fn test_stream_method_carries_a_producer() {
 	mut c := Ctx{}
-	c.resp.stream(fn (mut w StreamWriter) ! {
+	c.resp.stream(fn (mut w io.Writer) ! {
 		w.write('one'.bytes())!
 		w.write('two'.bytes())!
 	})
@@ -115,7 +117,7 @@ fn test_stream_method_carries_a_producer() {
 
 fn test_ctx_sse_sets_the_event_headers() {
 	mut c := Ctx{}
-	c.resp.sse(fn (mut w StreamWriter) ! {
+	c.resp.sse(fn (mut w io.Writer) ! {
 		w.write('data: x\n\n'.bytes())!
 	})!
 	assert header_value(c.resp.headers, 'Content-Type') == 'text/event-stream'
@@ -123,15 +125,16 @@ fn test_ctx_sse_sets_the_event_headers() {
 	assert run_producer(c.resp.snapshot()) == 'data: x\n\n'
 }
 
-// Recorder is the `StreamWriter` of this file: it records what a producer writes,
+// Recorder is the `io.Writer` of this file: it records what a producer writes,
 // so a builder is checked without an adapter.
 struct Recorder {
 mut:
 	chunks []string
 }
 
-fn (mut r Recorder) write(chunk []u8) ! {
+fn (mut r Recorder) write(chunk []u8) !int {
 	r.chunks << chunk.bytestr()
+	return chunk.len
 }
 
 // run_producer runs the producer of a stream response against a recorder and
@@ -149,7 +152,7 @@ fn run_producer(r Reply) string {
 		return ''
 	}
 	mut recorder := Recorder{}
-	mut writer := StreamWriter(&recorder)
+	mut writer := io.Writer(&recorder)
 	produce(mut writer) or { assert false, 'producer failed: ${err.msg()}' }
 	return recorder.chunks.join('|')
 }

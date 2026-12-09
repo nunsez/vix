@@ -1,5 +1,6 @@
 module test
 
+import io
 import vix
 
 // State is the app struct of this file: the handlers only read the request, so
@@ -46,7 +47,7 @@ fn fixture() !&vix.App {
 			c.resp.text('two')
 		})!
 		r.get('/events', fn (mut c vix.Ctx) ! {
-			c.resp.sse(fn (mut w vix.StreamWriter) ! {
+			c.resp.sse(fn (mut w io.Writer) ! {
 				w.write('data: one\n\n'.bytes())!
 				w.write('data: two\n\n'.bytes())!
 			})!

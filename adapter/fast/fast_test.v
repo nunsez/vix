@@ -54,14 +54,14 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 			c.resp.file(state.file_path)
 		})!
 		r.get('/events', fn (mut c vix.Ctx) ! {
-			c.resp.sse(fn (mut w vix.StreamWriter) ! {
+			c.resp.sse(fn (mut w io.Writer) ! {
 				for i in 1 .. 4 {
 					w.write('data: event-${i}\n\n'.bytes())!
 				}
 			})!
 		})!
 		r.get('/forever', fn [state] (mut c vix.Ctx) ! {
-			c.resp.stream(fn [state] (mut w vix.StreamWriter) ! {
+			c.resp.stream(fn [state] (mut w io.Writer) ! {
 				for _ in 0 .. 1000 {
 					w.write('tick\n'.bytes()) or { break }
 					stdatomic.fetch_add_u64(&state.stream.chunks, 1)
@@ -71,7 +71,7 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 			})
 		})!
 		r.get('/panic', fn (mut c vix.Ctx) ! {
-			c.resp.stream(fn (mut w vix.StreamWriter) ! {
+			c.resp.stream(fn (mut w io.Writer) ! {
 				w.write('data: one\n\n'.bytes())!
 				panic('boom')
 			})
@@ -1153,7 +1153,7 @@ fn test_write_stream_keeps_the_head_for_head() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
 	req := fasthttp.decode_http_request('HEAD /x HTTP/1.1\r\n\r\n'.bytes())!
-	write_stream_simple(mut out, stream_resp(fn (mut w vix.StreamWriter) ! {
+	write_stream_simple(mut out, stream_resp(fn (mut w io.Writer) ! {
 		w.write('never'.bytes())!
 	}), 'HEAD'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
@@ -1168,7 +1168,7 @@ fn test_write_stream_omits_the_framing_for_no_content() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
-	write_stream_simple(mut out, with_status(stream_resp(fn (mut w vix.StreamWriter) ! {
+	write_stream_simple(mut out, with_status(stream_resp(fn (mut w io.Writer) ! {
 		w.write('never'.bytes())!
 	}), 204), 'GET'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()

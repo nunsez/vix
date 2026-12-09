@@ -1,5 +1,6 @@
 module test
 
+import io
 import json2
 import vix
 
@@ -94,20 +95,21 @@ pub fn (r &TestResponse) stream() !string {
 		return ''
 	}
 	mut recorder := StreamRecorder{}
-	mut writer := vix.StreamWriter(&recorder)
+	mut writer := io.Writer(&recorder)
 	produce(mut writer)!
 	return recorder.chunks.join('')
 }
 
-// StreamRecorder is the `StreamWriter` of `TestResponse.stream`: it keeps the
-// chunks in memory instead of sending them.
+// StreamRecorder is the `io.Writer` of `TestResponse.stream`: it keeps the chunks
+// in memory instead of sending them.
 struct StreamRecorder {
 mut:
 	chunks []string
 }
 
-fn (mut r StreamRecorder) write(chunk []u8) ! {
+fn (mut r StreamRecorder) write(chunk []u8) !int {
 	r.chunks << chunk.bytestr()
+	return chunk.len
 }
 
 // json decodes the text body into `T`. A body that is not valid JSON, or does not
