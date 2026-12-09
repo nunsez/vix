@@ -110,6 +110,52 @@ pub fn serve(opts StaticOpts) !vix.Middleware {
 	}
 }
 
+// FileOpts configures serve_file.
+@[params]
+pub struct FileOpts {
+	// max_age is the `Cache-Control: max-age` of the answer in seconds. Zero omits
+	// the header, so a cache falls back to its own heuristics.
+	max_age int
+}
+
+// serve_file answers the request with one file the caller named, and writes the
+// validators a static mount writes: `ETag`, `Last-Modified` and, for a positive
+// `max_age`, `Cache-Control`, so a matching `If-None-Match` or `If-Modified-Since`
+// is answered with a `304`. The path comes from the program, not from the request,
+// so nothing is decoded and no root is checked; a path that is not a regular file
+// is an error, which the caller renders like any other.
+//
+// The body is a `vix.File`, so the adapter sends it with sendfile and owns `Range`,
+// `If-Range` and the `HEAD` head. Compression is not applied: a file a handler
+// names is normally small, and a caller that wants a compressed body reads the file
+// itself.
+//
+//	r.get('/favicon.ico', fn (mut c vix.Ctx) ! {
+//		staticfiles.serve_file(mut c, 'public/favicon.ico', max_age: 3600)!
+//	})!
+pub fn serve_file(mut c vix.Ctx, path string, opts FileOpts) ! {
+	info := os.stat(path) or {
+		return error('vix.middleware.staticfiles: cannot read "${path}": ${err.msg()}')
+	}
+	if info.get_filetype() != .regular {
+		return error('vix.middleware.staticfiles: "${path}" is not a regular file')
+	}
+	etag := static_etag(info.size, info.mtime)
+	c.resp.set_header(.etag, etag)!
+	c.resp.set_header(.last_modified, time.unix(info.mtime).http_header_string())!
+	if opts.max_age > 0 {
+		c.resp.set_header(.cache_control, 'public, max-age=${opts.max_age}')!
+	}
+	if static_not_modified(mut c, etag, info.mtime) {
+		c.resp.status(304)
+		c.resp.body = vix.Text{}
+		c.resp.content_type = ''
+		return
+	}
+	c.resp.set_header(.content_type, vix.mime_for(path))!
+	c.resp.file(path)
+}
+
 // static_serve answers the request from a file under the configured root and
 // reports whether it did. A `false` leaves the context untouched, so the next
 // handler answers the request as if the middleware were not there.

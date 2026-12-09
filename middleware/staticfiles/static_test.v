@@ -291,3 +291,66 @@ fn test_a_missing_root_is_a_startup_error() {
 		assert false, 'a prefix without a leading slash must be an error'
 	}
 }
+
+// serve_file_app builds an application with one route that answers through
+// serve_file, so the helper is exercised the way a handler calls it.
+fn serve_file_app(path string, max_age int) !&vix.App {
+	app := vix.new(&StaticState{})
+	app.routes(fn [path, max_age] (mut r vix.Router) ! {
+		r.get('/file', fn [path, max_age] (mut c vix.Ctx) ! {
+			serve_file(mut c, path, max_age: max_age)!
+		})!
+	})!
+	return app
+}
+
+fn test_serve_file_writes_the_validators() {
+	dir := fixture()
+	app := serve_file_app(os.join_path(dir, 'hello.txt'), 0)!
+	mut client := test.new(app)
+	r := client.get('/file')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert body_path(r).ends_with('hello.txt'), 'expected the file body, got "${body_path(r)}"'
+	assert r.header(.content_type) == 'text/plain; charset=utf-8', 'got "${r.header(.content_type)}"'
+	assert r.header(.etag) != '', 'expected an ETag'
+	assert r.header(.last_modified) != '', 'expected a Last-Modified'
+	assert r.header(.cache_control) == '', 'a zero max_age writes no Cache-Control, got "${r.header(.cache_control)}"'
+}
+
+fn test_serve_file_max_age_sets_the_cache_header() {
+	dir := fixture()
+	app := serve_file_app(os.join_path(dir, 'hello.txt'), 60)!
+	mut client := test.new(app)
+	r := client.get('/file')
+	assert r.header(.cache_control) == 'public, max-age=60', 'got "${r.header(.cache_control)}"'
+}
+
+fn test_serve_file_answers_304_for_a_matching_validator() {
+	dir := fixture()
+	app := serve_file_app(os.join_path(dir, 'hello.txt'), 0)!
+	mut client := test.new(app)
+	first := client.get('/file')
+	etag := first.header(.etag)
+	tagged := client.header(.if_none_match, etag).get('/file')
+	assert tagged.status() == 304, 'expected 304 for a matching tag, got ${tagged.status()}'
+	assert tagged.text() == '', 'a 304 carries no body'
+	assert tagged.header(.etag) == etag, 'a 304 repeats the validator'
+	dated := client.header(.if_modified_since, first.header(.last_modified)).get('/file')
+	assert dated.status() == 304, 'expected 304 for a matching date, got ${dated.status()}'
+}
+
+fn test_serve_file_rejects_a_missing_file() {
+	dir := fixture()
+	app := serve_file_app(os.join_path(dir, 'nope.txt'), 0)!
+	mut client := test.new(app)
+	r := client.get('/file')
+	assert r.status() == 500, 'a missing file is a handler error, got ${r.status()}'
+}
+
+fn test_serve_file_rejects_a_directory() {
+	dir := fixture()
+	app := serve_file_app(dir, 0)!
+	mut client := test.new(app)
+	r := client.get('/file')
+	assert r.status() == 500, 'a directory is not a file, got ${r.status()}'
+}

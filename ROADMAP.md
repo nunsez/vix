@@ -1123,6 +1123,17 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Done when:** each has a test, and `cors` covers a preflight `OPTIONS`.
 
+- [x] **6.5 `staticfiles.serve_file`**
+  A file a handler names, with the cache layer of a mount: `ETag`, `Last-Modified`, `max_age`
+  and a `304` for a matching validator, while the body stays a `vix.File`. No request path is
+  decoded and no root is checked — the path is the program's — and a path that is not a regular
+  file is an error the caller renders.
+
+  **Done when:** tests cover a served file, `max_age`, a `304` on a tag and on a date, a missing
+  file and a directory.
+
+  **Public API:** `serve_file`, `FileOpts`.
+
 **Gate**
 
 ```

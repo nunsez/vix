@@ -75,6 +75,12 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.middleware.staticfiles.serve_file` serves one named file with the cache layer of a
+  mount.** `serve_file(mut c, path, max_age: ...)` writes `ETag`, `Last-Modified` and an optional
+  `Cache-Control` and answers a matching `If-None-Match` or `If-Modified-Since` with a `304`, so a
+  single file does not need a mount over its directory. The body stays a `File`, so sendfile,
+  `Range`, `If-Range` and `HEAD` are unchanged; the path is the program's, not the request's.
+
 - **`vix.middleware.logger` reports every request through a sink.** `new(out: ..., sink: ...,
   request_id_header: ...)` returns a middleware that passes one `LogEntry` — method, path, matched route
   pattern, status, duration and request id — and the `out` stream to a `LogSink` function after the chain
