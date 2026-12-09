@@ -1421,13 +1421,20 @@ property: it can be written once, over a stream, or rewritten later.
   **Public API:** `Multipart`, `Part`, `Multipart.field`, `Multipart.file`,
   `Request.multipart`.
 
-- [ ] **6b.4 Body docs and example**
+- [x] **6b.4 Body docs and example**
   A README section on reading a body (`body_str` vs `body_reader`) and
   `examples/upload`: a form field and a file saved to a temp directory.
 
   **Done when:** `v check-md .` is green, the example builds under `-prod`, and the
   limitation (the `fasthttp` adapter buffers the whole body; there is no streaming adapter
   yet) is stated in `README.md`.
+
+  Delivered as the *Reading a body* section of `README.md` and `examples/upload`, split into
+  `build` and `main` like the testing guide asks. The route reads a `multipart/form-data`
+  form, answers a missing file part with a `400`, saves the part under the temp directory
+  through `Part.save` and replies with the field, the path and the size. The section names
+  the limitation: the adapter buffers the body before the handler runs, so `body_reader`
+  saves no memory yet, and there is no streaming adapter.
 
   **Public API:** unchanged.
 

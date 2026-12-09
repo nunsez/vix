@@ -46,6 +46,43 @@ fn main() {
 }
 ```
 
+## Reading a body
+
+The body is read once, through one of two accessors, and both enforce
+`Limits.max_body_size`: a body over the limit is a `413` before the handler sees it.
+
+- `body_str` returns the whole body as a string. Use it for a JSON or form payload.
+- `body_reader` returns an `io.Reader`. Use it for a body consumed as it arrives.
+
+```v oksyntax
+fn echo(mut c vix.Ctx) ! {
+	c.resp.text(c.req.body_str()!)
+}
+
+fn count(mut c vix.Ctx) ! {
+	mut reader := c.req.body_reader()!
+	mut buf := []u8{len: 8 * 1024}
+	mut total := 0
+	for {
+		n := reader.read(mut buf) or { break }
+		if n == 0 {
+			break
+		}
+		total += n
+	}
+	c.resp.text('${total} bytes')
+}
+```
+
+A second read of the same body is a `500`, not an empty body: a handler uses one accessor,
+never both. A `multipart/form-data` body has its own accessor, `c.req.multipart()`, which
+parses the form and hands each part to the handler; [`examples/upload`](examples/upload/main.v)
+is a working form with a field and a file saved to the temp directory.
+
+**Limitation.** The `fasthttp` adapter buffers the whole request body before the handler runs,
+so `body_reader` reads from that buffer and saves no memory yet. There is no streaming adapter;
+`body_str` is the accessor to use today.
+
 ## Request ids
 
 `vix.middleware.request_id` gives every request an id and advertises it in the response, so a
