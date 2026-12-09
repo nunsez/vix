@@ -1178,6 +1178,39 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Public API:** `Encoder`, `StaticOpts.encoders`.
 
+- [x] **6.9 `staticfiles`: pre-compressed sidecars**
+  `serve(root: ..., precompressed: [Precompressed{'zstd', '.zst'}])` answers from a file
+  that already holds the encoded bytes, so a coded hit costs no CPU and the body stays a
+  `File`. The coding is picked by `q`, a missing sidecar falls through to the next one, a
+  sidecar beats an encoder for the same coding, and `scan` indexes the variants.
+
+  **Done when:** a sidecar answers with its own coding and the original's type, quality
+  and fallback are covered, a range gets the original, a `304` needs no sidecar `stat`, the
+  index serves the same answers, a sidecar that is a directory or a symlink out of the root
+  is refused, and a bad suffix is a startup error.
+
+  Delivered as `Precompressed`, `static_pick_variant` and `static_sidecar_path`; one
+  `lstat` without the index and none with it (E142).
+
+  **Public API:** `Precompressed`, `StaticOpts.precompressed`.
+
+- [ ] **6.10 `staticfiles`: allocation-free `Accept-Encoding`**
+  `static_quality` splits the header twice — `split(',')` over the entries and
+  `split(';')` over each one — so every coded request allocates two arrays before it knows
+  which coding to use. E141 measures 337 ns/op for the browser value, and in the
+  `scan+sidecar` row it is 449 of 1115 ns, more than the second index lookup (E142).
+
+  Scan the header in place instead: iterate the byte slice, compare a token to the coding
+  name without `to_lower` (ASCII case folding only when the fast compare misses), and parse
+  `q=` with `strconv`, so the whole negotiation is allocation-free. The rule stays the one
+  D111 and D112 describe: an explicit entry beats `*`, `q=0` refuses, a tie keeps the
+  configured order.
+
+  **Done when:** every existing negotiation test passes unchanged, the identity path is
+  untouched, and the new cost is recorded as an `E*` fact with the command and flags.
+
+  **Public API:** unchanged.
+
 **Gate**
 
 ```

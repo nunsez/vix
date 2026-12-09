@@ -55,13 +55,16 @@ fn bench_root() string {
 	os.write_file(os.join_path(dir, 'asset.css'), 'body { margin: 0 }\n'.repeat(40)) or {
 		panic(err)
 	}
+	// The sidecar row serves this instead of the original, so it is a real file of the
+	// same order of size and the adapter stats it the same way.
+	os.write_file(os.join_path(dir, 'asset.css.zst'), 'z'.repeat(200)) or { panic(err) }
 	return dir
 }
 
 // bench_app builds an application whose only route is the catch-all the middleware
 // falls through to.
-fn bench_app(root string, encoders []Encoder, scan bool) !&vix.App {
-	mw := serve(root: root, encoders: encoders, scan: scan)!
+fn bench_app(root string, encoders []Encoder, precompressed []Precompressed, scan bool) !&vix.App {
+	mw := serve(root: root, encoders: encoders, precompressed: precompressed, scan: scan)!
 	app := vix.new(&BenchState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)
@@ -75,16 +78,19 @@ fn bench_app(root string, encoders []Encoder, scan bool) !&vix.App {
 // the application, the asset and the client, so they differ in nothing but the
 // middleware.
 struct BenchRow {
-	label string
-	codec string
-	scan  bool
+	label   string
+	codec   string
+	sidecar bool
+	scan    bool
 }
 
 const bench_rows = [
-	BenchRow{'gzip=false', 'none', false},
-	BenchRow{'gzip=true', 'gzip', false},
-	BenchRow{'zstd=true', 'zstd', false},
-	BenchRow{'scan=true', 'none', true},
+	BenchRow{'gzip=false', 'none', false, false},
+	BenchRow{'gzip=true', 'gzip', false, false},
+	BenchRow{'zstd=true', 'zstd', false, false},
+	BenchRow{'sidecar=true', 'none', true, false},
+	BenchRow{'scan=true', 'none', false, true},
+	BenchRow{'scan+sidecar=true', 'none', true, true},
 ]
 
 // bench_encoders is the coding list of one row: empty for the uncompressed rows, one
@@ -187,12 +193,15 @@ fn bench_request(mut client test.Client, path string, accept string, iters int) 
 
 // bench_scan_tree writes `count` files into a fresh directory and returns it, so the
 // registration row can be measured against a known tree.
-fn bench_scan_tree(count int) string {
+fn bench_scan_tree(count int, sidecar bool) string {
 	dir := os.join_path(os.temp_dir(), 'vix_static_bench_scan')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	for i in 0 .. count {
 		os.write_file(os.join_path(dir, 'asset_${i}.css'), 'x') or { panic(err) }
+		if sidecar {
+			os.write_file(os.join_path(dir, 'asset_${i}.css.zst'), 'z') or { panic(err) }
+		}
 	}
 	return dir
 }
@@ -241,7 +250,12 @@ fn test_bench_static_conditions() {
 		println('${codec}.compress(760 B)          ${pack_ns:4} ns/op')
 	}
 	for row in bench_rows {
-		app := bench_app(os.dir(asset), bench_encoders(row.codec), row.scan)!
+		precompressed := if row.sidecar {
+			[Precompressed{'zstd', '.zst'}]
+		} else {
+			[]Precompressed{}
+		}
+		app := bench_app(os.dir(asset), bench_encoders(row.codec), precompressed, row.scan)!
 		mut client := test.new(app)
 		// A row that fell through to the catch-all would measure the router instead of
 		// the middleware, and the status is the only thing that tells them apart.
@@ -270,12 +284,19 @@ fn test_bench_static_conditions() {
 	println('request, no middleware              ${bare_ns:4} ns/op')
 	// The index moves the cost of a lookup to registration, so the row that matters
 	// for it is the build, not the request.
-	tree := bench_scan_tree(bench_scan_files)
-	before_scan := gc_memory_use()
-	sw_scan := time.new_stopwatch()
-	_ := serve(root: tree, scan: true)!
-	scan_ns := sw_scan.elapsed().nanoseconds()
-	scan_bytes := gc_memory_use() - before_scan
-	println('scan registration, ${bench_scan_files} files  ${scan_ns / 1000} us total, ${scan_ns / bench_scan_files} ns/file, ${scan_bytes / bench_scan_files} B/file')
+	for sidecar in [false, true] {
+		tree := bench_scan_tree(bench_scan_files, sidecar)
+		precompressed := if sidecar { [Precompressed{'zstd', '.zst'}] } else { []Precompressed{} }
+		// The first build pays for the allocator and the directory cache, so it is
+		// discarded and the second one is reported, as in the request rows.
+		_ := serve(root: tree, scan: true, precompressed: precompressed)!
+		before_scan := gc_memory_use()
+		sw_scan := time.new_stopwatch()
+		mw := serve(root: tree, scan: true, precompressed: precompressed)!
+		scan_ns := sw_scan.elapsed().nanoseconds()
+		scan_bytes := gc_memory_use() - before_scan
+		_ := mw
+		println('scan registration, ${bench_scan_files} files, sidecar=${sidecar:-5}  ${scan_ns / bench_scan_files} ns/file, ${scan_bytes / bench_scan_files} B/file')
+	}
 	println('sink ${sink}')
 }

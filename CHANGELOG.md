@@ -81,6 +81,12 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.middleware.staticfiles` serves pre-compressed files.** `serve(root: ...,
+  precompressed: [Precompressed{'zstd', '.zst'}, Precompressed{'gzip', '.gz'}])` answers a
+  request for `app.css` from `app.css.zst` when that file exists and the client accepts the
+  coding, with the media type of the original and the body still a `File`. Nothing is read
+  and nothing is encoded, so a coded hit costs one `lstat`, or none with `scan`.
+
 - **`vix.middleware.staticfiles.Encoder`.** An `Encoder` is one HTTP content coding: the name
   the answer carries and the function that produces the body, so `Encoder{'gzip', gzip.compress}`
   is the whole gzip coding and zstd is a closure over `zstd.compress`. The middleware imports no

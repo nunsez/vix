@@ -33,6 +33,29 @@ pub:
 	encode fn ([]u8) ![]u8 @[required]
 }
 
+// Precompressed is one content coding a mount can serve from a file that already holds
+// the encoded bytes. `name` is the token the request asks for and the value of the
+// `Content-Encoding` header the answer carries; `suffix` is what the file next to the
+// original is called, so a mount with `Precompressed{'zstd', '.zst'}` answers a request
+// for `app.css` from `app.css.zst` when that file exists and the client accepts zstd.
+//
+// A pre-compressed file costs no CPU and keeps the body a `vix.File`, so the adapter
+// still sends it with sendfile, which is why it is chosen before an `Encoder` for the
+// same coding. The file is served as it is: keeping it in step with the original is the
+// build's job, and a stale sidecar is served rather than regenerated.
+pub struct Precompressed {
+pub:
+	name   string @[required]
+	suffix string @[required]
+}
+
+// Variant is one pre-compressed file that holds the encoded bytes of another: the path
+// to send and the coding it carries. It is the index entry `scan` builds for a sidecar.
+struct Variant {
+	path     string
+	encoding string
+}
+
 // StaticOpts configures the static-file middleware. `root` is required; every other
 // field has a default, and a caller names only the fields it changes.
 @[params]
@@ -60,6 +83,12 @@ pub:
 	// fallback. The middleware imports no codec, so even gzip is supplied here:
 	// `Encoder{'gzip', gzip.compress}`.
 	encoders []Encoder
+	// precompressed lists the content codings the mount looks for in a file next to the
+	// original, in order of preference. A sidecar is chosen before an `Encoder` for the
+	// same coding because it costs no CPU, and it is chosen for any media type: a file
+	// that exists was put there on purpose, so the compressible-media-type guard that
+	// protects an encoder does not apply. A `Range` request always gets the original.
+	precompressed []Precompressed
 	// scan builds the URL-to-file index once, when the middleware is built, instead of
 	// looking the file up on every request. A hit then costs one map lookup and a
 	// miss costs none, with no `stat` and no `real_path`; the price is a snapshot:
@@ -77,18 +106,23 @@ pub:
 // normalized prefix, the separator-terminated root the containment check compares
 // against, and the path index `scan` builds.
 struct StaticConfig {
-	root        string
-	dir_prefix  string
-	prefix      string
-	index       string
-	max_age     int
-	encoders    []Encoder
-	scan        bool
-	skip_hidden bool
+	root          string
+	dir_prefix    string
+	prefix        string
+	index         string
+	max_age       int
+	encoders      []Encoder
+	precompressed []Precompressed
+	scan          bool
+	skip_hidden   bool
 mut:
 	// paths is the index `scan` builds, filled once before the middleware is returned
 	// and read-only from then on.
 	paths map[string]ServedFile
+	// variants holds the pre-compressed sidecar of an indexed file, keyed by the same
+	// URL. It stays empty for a mount without `precompressed`, so a mount that does not
+	// use sidecars pays nothing for them.
+	variants map[string][]Variant
 }
 
 // serve returns a middleware that answers a `GET` or `HEAD` request with a file
@@ -134,18 +168,31 @@ pub fn serve(opts StaticOpts) !vix.Middleware {
 			return error('vix.middleware.staticfiles: an encoder needs a name')
 		}
 	}
+	for coding in opts.precompressed {
+		if coding.name == '' {
+			return error('vix.middleware.staticfiles: a pre-compressed coding needs a name')
+		}
+		if coding.suffix.len < 2 || !coding.suffix.starts_with('.') {
+			return error('vix.middleware.staticfiles: the suffix "${coding.suffix}" must start with "." and name an extension')
+		}
+		if coding.suffix.contains('/') || coding.suffix.contains('\\')
+			|| coding.suffix.contains('\x00') {
+			return error('vix.middleware.staticfiles: the suffix "${coding.suffix}" must not contain a separator')
+		}
+	}
 	mut cfg := StaticConfig{
-		root:        root
-		dir_prefix:  if root.ends_with(sep) { root } else { root + sep }
-		prefix:      prefix
-		index:       opts.index
-		max_age:     opts.max_age
-		encoders:    opts.encoders
-		scan:        opts.scan
-		skip_hidden: opts.skip_hidden
+		root:          root
+		dir_prefix:    if root.ends_with(sep) { root } else { root + sep }
+		prefix:        prefix
+		index:         opts.index
+		max_age:       opts.max_age
+		encoders:      opts.encoders
+		precompressed: opts.precompressed
+		scan:          opts.scan
+		skip_hidden:   opts.skip_hidden
 	}
 	if opts.scan {
-		cfg.paths = static_scan(root, cfg.dir_prefix, prefix, opts.index, opts.skip_hidden)!
+		static_scan(mut cfg)!
 	}
 	return fn [cfg] (next vix.Handler) vix.Handler {
 		return fn [cfg, next] (mut c vix.Ctx) ! {
@@ -212,12 +259,14 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 		return false
 	}
 	mut file := ServedFile{}
+	// `key` is the URL the index is keyed by, and it is empty without `scan`.
+	mut key := ''
 	if cfg.scan {
 		// The index is the whole lookup: a path it does not hold is a miss, so the
 		// request path is never decoded into a filesystem path and nothing is
 		// resolved, which is what makes a miss free.
-		decoded := url.percent_decode_path(c.req.path()) or { return false }
-		file = cfg.paths[decoded] or { return false }
+		key = url.percent_decode_path(c.req.path()) or { return false }
+		file = cfg.paths[key] or { return false }
 	} else {
 		rel := static_relative(c.req.path(), cfg.prefix) or { return false }
 		file = static_lookup(cfg, rel) or { return false }
@@ -236,7 +285,7 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	if cfg.max_age > 0 {
 		c.resp.set_header(.cache_control, 'public, max-age=${cfg.max_age}')!
 	}
-	if cfg.encoders.len > 0 {
+	if cfg.encoders.len > 0 || cfg.precompressed.len > 0 {
 		// The answer depends on the request's encoding even when this one is not
 		// compressed, so a shared cache must key on it.
 		c.resp.append_header(.vary, 'Accept-Encoding')!
@@ -256,6 +305,15 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	if c.req.header(.range) != '' {
 		c.resp.file(file.path)
 		return true
+	}
+	// A pre-compressed file is the cheapest coded answer: the bytes are already encoded,
+	// so nothing is read and nothing is deflated, and the body stays a `File`.
+	if cfg.precompressed.len > 0 {
+		if variant := static_pick_variant(cfg, key, file.path, c.req.header(.accept_encoding)) {
+			c.resp.append_header(.content_encoding, variant.encoding)!
+			c.resp.file(variant.path)
+			return true
+		}
 	}
 	if cfg.encoders.len > 0 && file.size >= compress_min_size && file.size <= compress_max_size
 		&& static_compressible(mime) {
@@ -347,44 +405,51 @@ fn static_lookup(cfg StaticConfig, rel string) ?ServedFile {
 //
 // A symlinked directory is not descended into at all: the walk cannot tell a link back
 // to an ancestor from a link to a sibling, and one such link would make it run forever.
-fn static_scan(root string, dir_prefix string, prefix string, index string, skip_hidden bool) !map[string]ServedFile {
-	mut paths := map[string]ServedFile{}
-	if index != '' {
-		if entry := static_scan_index(root, dir_prefix, index) {
-			paths[prefix + '/'] = entry
+fn static_scan(mut cfg StaticConfig) ! {
+	cfg.paths = map[string]ServedFile{}
+	if cfg.precompressed.len > 0 {
+		cfg.variants = map[string][]Variant{}
+	}
+	if cfg.index != '' {
+		if entry := static_scan_index(cfg.root, cfg.dir_prefix, cfg.index) {
+			key := cfg.prefix + '/'
+			cfg.paths[key] = entry
+			static_scan_variants(mut cfg, key, entry.path)
 		}
 	}
-	static_scan_dir(mut paths, root, dir_prefix, prefix, index, skip_hidden, '')!
-	return paths
+	static_scan_dir(mut cfg, '')!
 }
 
 // static_scan_dir registers the entries of one directory and recurses into its
 // subdirectories. `rel` is the directory's URL path from the root and starts with a
 // slash, or is empty for the root itself.
-fn static_scan_dir(mut paths map[string]ServedFile, root string, dir_prefix string, prefix string, index string, skip_hidden bool, rel string) ! {
-	dir := root + rel
+fn static_scan_dir(mut cfg StaticConfig, rel string) ! {
+	dir := cfg.root + rel
 	names := os.ls(dir) or {
 		return error('vix.middleware.staticfiles: cannot list "${dir}" while building the index: ${err.msg()}')
 	}
 	for name in names {
-		if skip_hidden && name.starts_with('.') {
+		if cfg.skip_hidden && name.starts_with('.') {
 			continue
 		}
 		path := dir + '/' + name
 		entry_rel := rel + '/' + name
 		link := os.lstat(path) or { continue }
 		if link.get_filetype() == .directory {
-			if index == '' {
+			if cfg.index == '' {
 				continue
 			}
-			if entry := static_scan_index(path, dir_prefix, index) {
+			if entry := static_scan_index(path, cfg.dir_prefix, cfg.index) {
 				// The slashed form serves the index; the bare form is what the request
 				// for a directory without its trailing slash resolves to, so it is the
 				// entry that answers with the `301`.
-				paths[prefix + entry_rel + '/'] = entry
-				paths[prefix + entry_rel] = entry
+				slashed := cfg.prefix + entry_rel + '/'
+				cfg.paths[slashed] = entry
+				cfg.paths[cfg.prefix + entry_rel] = entry
+				static_scan_variants(mut cfg, slashed, entry.path)
+				static_scan_variants(mut cfg, cfg.prefix + entry_rel, entry.path)
 			}
-			static_scan_dir(mut paths, root, dir_prefix, prefix, index, skip_hidden, entry_rel)!
+			static_scan_dir(mut cfg, entry_rel)!
 			continue
 		}
 		info := os.stat(path) or { continue }
@@ -394,15 +459,37 @@ fn static_scan_dir(mut paths map[string]ServedFile, root string, dir_prefix stri
 		mut real := path
 		if link.get_filetype() == .symbolic_link {
 			real = os.real_path(path)
-			if !real.starts_with(dir_prefix) {
+			if !real.starts_with(cfg.dir_prefix) {
 				continue
 			}
 		}
-		paths[prefix + entry_rel] = ServedFile{
+		key := cfg.prefix + entry_rel
+		cfg.paths[key] = ServedFile{
 			path:  real
 			size:  info.size
 			mtime: info.mtime
 		}
+		static_scan_variants(mut cfg, key, real)
+	}
+}
+
+// static_scan_variants records the pre-compressed files that sit next to an indexed
+// file, so a request for the original is answered from the index alone.
+fn static_scan_variants(mut cfg StaticConfig, key string, base string) {
+	if cfg.precompressed.len == 0 {
+		return
+	}
+	mut variants := []Variant{}
+	for coding in cfg.precompressed {
+		if path := static_sidecar_path(base, cfg.dir_prefix, coding.suffix) {
+			variants << Variant{
+				path:     path
+				encoding: coding.name
+			}
+		}
+	}
+	if variants.len > 0 {
+		cfg.variants[key] = variants
 	}
 }
 
@@ -504,6 +591,77 @@ fn strip_weak(tag string) string {
 		return tag[2..]
 	}
 	return tag
+}
+
+// static_pick_variant returns the pre-compressed file to answer with: the coding the
+// request rates highest among those that have a file, with a tie going to the configured
+// order. `key` is the index key and is empty without `scan`; `base` is the file a sidecar
+// would sit next to. A coding that cannot improve on the current best is not looked for,
+// so the common case — one accepted coding whose file exists — costs one `lstat`.
+fn static_pick_variant(cfg StaticConfig, key string, base string, header string) ?Variant {
+	mut best := Variant{}
+	mut best_quality := f32(0)
+	mut found := false
+	for coding in cfg.precompressed {
+		quality := static_quality(header, coding.name)
+		if quality <= best_quality {
+			continue
+		}
+		variant := if cfg.scan {
+			static_indexed_variant(cfg.variants[key], coding.name) or { continue }
+		} else {
+			static_scan_variant(base, cfg.dir_prefix, coding) or { continue }
+		}
+		best = variant
+		best_quality = quality
+		found = true
+	}
+	if !found {
+		return none
+	}
+	return best
+}
+
+// static_indexed_variant finds one coding among the sidecars the index recorded.
+fn static_indexed_variant(variants []Variant, encoding string) ?Variant {
+	for variant in variants {
+		if variant.encoding == encoding {
+			return variant
+		}
+	}
+	return none
+}
+
+// static_scan_variant is one indexed sidecar, named after the coding it carries.
+fn static_scan_variant(base string, dir_prefix string, coding Precompressed) ?Variant {
+	path := static_sidecar_path(base, dir_prefix, coding.suffix) or { return none }
+	return Variant{
+		path:     path
+		encoding: coding.name
+	}
+}
+
+// static_sidecar_path resolves the pre-compressed file that holds the encoded bytes of
+// `base`, or returns none when there is no such file. `lstat` decides, so a plain file
+// costs one call, and a symlink is followed only to check that it stays under the root:
+// a sidecar is a file the operator made, but it is still a file the root must contain.
+fn static_sidecar_path(base string, dir_prefix string, suffix string) ?string {
+	path := base + suffix
+	link := os.lstat(path) or { return none }
+	if link.get_filetype() == .symbolic_link {
+		info := os.stat(path) or { return none }
+		if info.get_filetype() != .regular {
+			return none
+		}
+		if !os.real_path(path).starts_with(dir_prefix) {
+			return none
+		}
+		return path
+	}
+	if link.get_filetype() != .regular {
+		return none
+	}
+	return path
 }
 
 // static_select_encoder picks the coding to answer with: the one the request rates

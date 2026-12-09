@@ -19,9 +19,11 @@ const outside_root = 'vix_static_outside'
 
 // fixture creates the directory tree the tests serve and returns its path. The
 // files cover a plain text file, a directory with an index, a compressible asset,
-// an opaque binary and a file without an extension.
+// an opaque binary and a file without an extension. The directory is wiped first, so a
+// sidecar or a late file one test wrote cannot reach the next one.
 fn fixture() string {
 	dir := os.join_path(os.temp_dir(), fixture_root)
+	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'sub')) or { panic(err) }
 	os.write_file(os.join_path(dir, 'hello.txt'), 'hello') or { panic(err) }
 	os.write_file(os.join_path(dir, 'sub', 'index.html'), '<h1>index</h1>') or { panic(err) }
@@ -571,5 +573,213 @@ fn test_a_higher_quality_wins_regardless_of_the_order() {
 fn test_an_encoder_needs_a_name() {
 	if _ := serve(root: fixture(), encoders: [Encoder{'', fn (b []u8) ![]u8 { return b }}]) {
 		assert false, 'an unnamed encoder must be an error'
+	}
+}
+
+// sidecar_codings is the list the sidecar tests configure: zstd first, gzip second, so
+// a tie and a preference can be told apart.
+const sidecar_codings = [Precompressed{'zstd', '.zst'}, Precompressed{'gzip', '.gz'}]
+
+// sidecars writes the pre-compressed files next to `big.css` and `logo.png`. The
+// fixture is rebuilt by every call, so a test never depends on another one's leftovers.
+fn sidecars(dir string) {
+	os.write_file(os.join_path(dir, 'big.css.zst'), 'zstd-bytes') or { panic(err) }
+	os.write_file(os.join_path(dir, 'big.css.gz'), 'gzip-bytes') or { panic(err) }
+	os.write_file(os.join_path(dir, 'logo.png.zst'), 'zstd-png') or { panic(err) }
+}
+
+fn test_a_sidecar_is_served_with_its_coding() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
+	assert body_path(r).ends_with('big.css.zst'), 'the body must be the sidecar, got "${body_path(r)}"'
+	assert r.header(.content_type) == 'text/css; charset=utf-8', 'the type describes the resource, got "${r.header(.content_type)}"'
+	assert r.header(.vary) == 'Accept-Encoding', 'a coded answer varies on encoding'
+}
+
+fn test_a_client_without_the_coding_gets_the_original() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.get('/big.css')
+	assert r.header(.content_encoding) == '', 'nothing was asked for'
+	assert body_path(r).ends_with('big.css'), 'got "${body_path(r)}"'
+}
+
+fn test_a_missing_sidecar_falls_back_to_the_original() {
+	dir := fixture()
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd, gzip').get('/big.css')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.content_encoding) == '', 'no sidecar exists, so the original is served'
+	assert body_path(r).ends_with('big.css'), 'got "${body_path(r)}"'
+}
+
+fn test_the_higher_quality_picks_the_sidecar() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd;q=0.5, gzip;q=1').get('/big.css')
+	assert r.header(.content_encoding) == 'gzip', 'the higher quality wins, got "${r.header(.content_encoding)}"'
+	tie := client.header(.accept_encoding, 'gzip, zstd').get('/big.css')
+	assert tie.header(.content_encoding) == 'zstd', 'a tie keeps the configured order'
+}
+
+fn test_a_missing_sidecar_falls_through_to_the_next_coding() {
+	dir := fixture()
+	os.write_file(os.join_path(dir, 'big.css.gz'), 'gzip-bytes') or { panic(err) }
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd, gzip').get('/big.css')
+	assert r.header(.content_encoding) == 'gzip', 'the next coding that has a file answers, got "${r.header(.content_encoding)}"'
+	assert body_path(r).ends_with('big.css.gz'), 'got "${body_path(r)}"'
+}
+
+fn test_a_sidecar_is_used_for_any_media_type() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/logo.png')
+	assert r.header(.content_encoding) == 'zstd', 'a sidecar the operator made is used, got "${r.header(.content_encoding)}"'
+	assert r.header(.content_type) == 'image/png', 'got "${r.header(.content_type)}"'
+	assert body_path(r).ends_with('logo.png.zst'), 'got "${body_path(r)}"'
+}
+
+fn test_a_sidecar_wins_over_an_encoder() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings, encoders: [zstd_encoder()])!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
+	assert r.raw().body is vix.File, 'a sidecar is a File body, not an encoded Text'
+	assert body_path(r).ends_with('big.css.zst'), 'got "${body_path(r)}"'
+}
+
+fn test_an_encoder_answers_when_the_sidecar_is_missing() {
+	dir := fixture()
+	app := static_app(root: dir, precompressed: sidecar_codings, encoders: [zstd_encoder()])!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
+	plain := os.read_file(os.join_path(dir, 'big.css'))!
+	assert zstd.decompress(r.body())!.bytestr() == plain, 'the encoder produces the body in memory'
+}
+
+fn test_a_sidecar_keeps_the_validators_of_the_resource() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	plain := client.get('/big.css')
+	coded := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert coded.header(.etag) == plain.header(.etag), 'the tag names the resource, not the file'
+	assert coded.header(.last_modified) == plain.header(.last_modified), 'got "${coded.header(.last_modified)}"'
+	not_modified := client.header(.if_none_match, coded.header(.etag)).get('/big.css')
+	assert not_modified.status() == 304, 'a coded request is answered with a 304, got ${not_modified.status()}'
+	assert not_modified.text() == '', 'a 304 carries no body'
+}
+
+fn test_a_range_request_gets_the_original() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').header(.range, 'bytes=1-3').get('/big.css')
+	assert r.header(.content_encoding) == '', 'a range is never answered from a sidecar'
+	assert body_path(r).ends_with('big.css'), 'got "${body_path(r)}"'
+}
+
+fn test_a_head_request_gets_the_sidecar_head() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').head('/big.css')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
+	assert r.raw().body is vix.File, 'a HEAD still names the sidecar, the adapter writes the head'
+	assert body_path(r).ends_with('big.css.zst'), 'got "${body_path(r)}"'
+}
+
+fn test_a_directory_index_gets_its_sidecar() {
+	dir := fixture()
+	os.write_file(os.join_path(dir, 'sub', 'index.html.zst'), 'zstd-index') or { panic(err) }
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/sub/')
+	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
+	assert body_path(r).ends_with('index.html.zst'), 'got "${body_path(r)}"'
+	assert r.header(.content_type) == 'text/html; charset=utf-8', 'got "${r.header(.content_type)}"'
+}
+
+fn test_a_sidecar_that_is_a_directory_is_not_served() {
+	dir := fixture()
+	os.mkdir_all(os.join_path(dir, 'big.css.zst')) or { panic(err) }
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert r.header(.content_encoding) == '', 'a directory is not a sidecar'
+	assert body_path(r).ends_with('big.css'), 'got "${body_path(r)}"'
+}
+
+fn test_a_sidecar_symlink_out_of_the_root_is_refused() {
+	$if windows {
+		return
+	}
+	dir := fixture()
+	outside := os.join_path(os.temp_dir(), outside_root)
+	os.symlink(os.join_path(outside, 'secret.txt'), os.join_path(dir, 'big.css.zst')) or {
+		panic(err)
+	}
+	app := static_app(root: dir, precompressed: sidecar_codings)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert r.header(.content_encoding) == '', 'a sidecar must stay under the root'
+	assert body_path(r).ends_with('big.css'), 'got "${body_path(r)}"'
+}
+
+fn test_scan_indexes_the_sidecars() {
+	dir := fixture()
+	sidecars(dir)
+	app := static_app(root: dir, precompressed: sidecar_codings, scan: true)!
+	mut client := test.new(app)
+	coded := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert coded.header(.content_encoding) == 'zstd', 'got "${coded.header(.content_encoding)}"'
+	assert body_path(coded).ends_with('big.css.zst'), 'got "${body_path(coded)}"'
+	plain := client.get('/big.css')
+	assert plain.header(.content_encoding) == '', 'the original is still served'
+	fallback := client.header(.accept_encoding, 'zstd;q=0.5, gzip;q=1').get('/big.css')
+	assert fallback.header(.content_encoding) == 'gzip', 'the index keeps the quality rule, got "${fallback.header(.content_encoding)}"'
+}
+
+fn test_scan_does_not_serve_a_sidecar_added_after_registration() {
+	dir := fixture()
+	os.rm(os.join_path(dir, 'big.css.zst')) or {}
+	app := static_app(root: dir, precompressed: sidecar_codings, scan: true)!
+	os.write_file(os.join_path(dir, 'big.css.zst'), 'late') or { panic(err) }
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'zstd').get('/big.css')
+	assert r.header(.content_encoding) == '', 'the index is a snapshot'
+}
+
+fn test_a_bad_sidecar_suffix_is_a_startup_error() {
+	dir := fixture()
+	if _ := serve(root: dir, precompressed: [Precompressed{'zstd', 'zst'}]) {
+		assert false, 'a suffix without a dot must be an error'
+	}
+	if _ := serve(root: dir, precompressed: [Precompressed{'zstd', '.z/st'}]) {
+		assert false, 'a suffix with a separator must be an error'
+	}
+	if _ := serve(root: dir, precompressed: [Precompressed{'', '.zst'}]) {
+		assert false, 'an unnamed coding must be an error'
 	}
 }
