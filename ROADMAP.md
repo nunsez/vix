@@ -1066,9 +1066,9 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
 **Depends on:** phase 5.
 
-**Files:** one file per concern in `middleware/`.
+**Files:** one package per concern under `middleware/`, named after the concern.
 
-- [x] **6.1 `static.v`**
+- [x] **6.1 `staticfiles/`**
   Mime by extension, `ETag` (size + mtime), `Last-Modified`, `If-None-Match` → 304, `Range` →
   206, traversal guard (reject `..` after decoding, resolve symlinks), gzip (and zstd only if
   a dependency already exists), `max_age` (D15).
@@ -1076,10 +1076,11 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   **Done when:** tests cover a normal file, 304, 206 with a byte range, a traversal attempt
   (`../../etc/passwd`), and an unknown extension.
 
-  Delivered as `serve_static(opts StaticOpts) !vix.Middleware` (the name `static` is a V keyword),
-  which is `vix.middleware.serve_static` at the call site. zstd is not implemented: the only
-  stdlib binding links a C library, which a dependency-free framework cannot require, so the
-  condition in this task is unmet by design. The middleware answers only `GET`/`HEAD` and falls
+  Delivered as `serve(opts StaticOpts) !vix.Middleware` in `vix.middleware.staticfiles`, so the
+  call site is `staticfiles.serve(root: 'public')!`; the package is not named `static` because
+  that is a V keyword. zstd is not implemented: the only stdlib binding links a C library, which
+  a dependency-free framework cannot require, so the condition in this task is unmet by design.
+  The middleware answers only `GET`/`HEAD` and falls
   through for everything else, so a mount needs a catch-all route registered for both methods.
   A whole file stays a `vix.File` body; the middleware writes the validators, the cache header
   and the `304`, and **leaves `Range` to the adapter** — the `206`, the `416`, `Accept-Ranges`
@@ -1088,13 +1089,14 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   `adapter/fast/fast_test.v`; the middleware test asserts the delegation (a `File` body and no
   status of the middleware's own) instead of re-parsing the wire.
 
-- [x] **6.2 `logger.v`**
+- [x] **6.2 `logger/`**
   Method, path, status, duration, request id; pluggable sink (a function, not an interface).
   Uses `route_id` = the route **pattern** (`/api/v1/users/{id}`), never the concrete path — no
   route name needed (D39).
 
-  Delivered as `logger(opts LogOpts) vix.Middleware` (D106). Both built-in sinks write to `out`,
-  stderr by default: the default one line and `log_json` one JSON object per request with the
+  Delivered as `new(opts LogOpts) vix.Middleware` in `vix.middleware.logger` (D106), so the call
+  site is `logger.new(sink: logger.log_json)`. Both built-in sinks write to `out`, stderr by
+  default: the default one line and `log_json` one JSON object per request with the
   timestamp, the method, the path, the pattern, the status, the duration in nanoseconds, the
   request id, the body length and the error message, and a caller passes a closure for any other
   format; the sink receives `out`, so a collector or a counting sink ignores it. The record
@@ -1107,17 +1109,17 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   and the panic is re-thrown so the framework still renders and reports it (E138); a stack trace
   stays with 6.3. `App.on_status` is the hook that sees every response, and the only one that
   sees a status a custom `error_handler` rewrites. What a line costs is measured in
-  `middleware/logger_bench_test.v` (E137).
+  `middleware/logger/logger_bench_test.v` (E137).
 
-  **Public API:** `logger`, `LogOpts`, `LogEntry`, `LogSink`, `log_text`, `log_json`.
+  **Public API:** `new`, `LogOpts`, `LogEntry`, `LogSink`, `log_text`, `log_json`.
 
-- [ ] **6.3 `recover.v`**
+- [ ] **6.3 `recover/`**
   Turns a panic into a 500 and logs the stack (G4). Distinct from the app-level handler: this
   one is opt-in per group.
 
-- [ ] **6.4 `cors.v`, `request_id.v`, `timeout.v`**
+- [ ] **6.4 `cors/`, `request_id/`, `timeout/`**
   Each a factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
-  `pub fn cors(opts CorsOpts) vix.Middleware`.
+  `pub fn new(opts CorsOpts) vix.Middleware`, called as `cors.new(...)`.
 
   **Done when:** each has a test, and `cors` covers a preflight `OPTIONS`.
 

@@ -12,10 +12,16 @@ The first release is `0.1.0`.
 
 ### Changed
 
+- **Each middleware is its own package under `middleware/`.** `import vix.middleware` is gone:
+  a caller imports `vix.middleware.logger` and calls `logger.new(...)`, or imports
+  `vix.middleware.staticfiles` and calls `staticfiles.serve(...)`. The static package is not
+  named `static` because that is a V keyword, and a factory no longer repeats its package name.
+  A program that installs only the logger is 20 496 B smaller than it was with the single
+  package, because the compiler no longer sees the static middleware's dependencies.
+
 - **`Plug` is `Middleware`.** `pub type Middleware = fn (h Handler) Handler`; `Router.use`,
   `Group.use`, `Router.pipeline`, `compose` and `before` take it, `RouteOpts.middleware` is the
-  per-route chain, and `plug.v` is `chain.v`. The package stays `vix.middleware`, so the category and
-  the element share one word.
+  per-route chain, and `plug.v` is `chain.v`.
 - **`worker_state` is `scratch`.** `App.scratch[T](opts ScratchOpts)` returns a `ScratchKey` the
   middleware captures and `c.scratch[T](key)` reads; `WorkerKey`, `WorkerSlot` and `WorkerPool` are
   `ScratchKey`, `ScratchSlot` and `ScratchPool`, and `worker.v` is `scratch.v`. `worker` now means only
@@ -69,7 +75,7 @@ The first release is `0.1.0`.
 
 ### Added
 
-- **`vix.middleware.logger` reports every request through a sink.** `logger(out: ..., sink: ...,
+- **`vix.middleware.logger` reports every request through a sink.** `new(out: ..., sink: ...,
   request_id_header: ...)` returns a middleware that passes one `LogEntry` — method, path, matched route
   pattern, status, duration and request id — and the `out` stream to a `LogSink` function after the chain
   finishes. `out` defaults to stderr, the default sink writes one text line and `log_json` writes one JSON
@@ -85,7 +91,7 @@ The first release is `0.1.0`.
   `append_url_encoded` are shared by the core, the adapter and the middleware, so a hexadecimal digit
   and a path decoder have one implementation; the scanners that read borrowed adapter bytes stay
   private in `vix`.
-- **`vix.middleware.serve_static` serves a directory as files.** `serve_static(root: ..., prefix: ...,
+- **`vix.middleware.staticfiles.serve` serves a directory as files.** `serve(root: ..., prefix: ...,
   index: ..., max_age: ..., gzip: ...)` answers `GET` and `HEAD` with the media type, `ETag`,
   `Last-Modified`, `Cache-Control`, a conditional `304` and an opt-in gzip body, refuses a path that
   leaves the root, and falls through for everything else, so a mount needs a catch-all route. A byte
