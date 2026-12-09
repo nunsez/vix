@@ -53,7 +53,6 @@ mut:
 	trie      Trie
 	routes    []RouteEntry
 	names     map[string]int
-	global    []Middleware
 	pipelines map[string][]Middleware
 }
 

@@ -1150,8 +1150,9 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   `OPTIONS`, a limit rejection and a shutdown 503. This is the change `cors` (6.4c) needs, because
   the dispatcher answers `OPTIONS` for a known path without entering a chain (D88).
 
-  - `compose` runs once, after registration: `compose([core_recover] + r.global, terminal)`.
-    `compose_route` no longer prepends `r.global`, so a global middleware does not run twice and
+  - `compose` runs once, after registration:
+    `compose([core_recover, core_setup] + app.global, terminal)`.
+    `compose_route` no longer prepends `app.global`, so a global middleware does not run twice and
     the chain is still assembled at registration (D43, E64).
   - The terminal is the current body of `serve_into` — the shutdown check, the limits, the
     concurrency slot and `dispatch_guarded` — so a middleware that short-circuits before it takes
@@ -1166,7 +1167,7 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   - `App.use` after a route was registered now reaches that route too. The current rule ("add
     middleware before routes") is replaced and the doc comment says so.
 
-  Adds D115–D119. D115 supersedes the `r.global` half of D43, the `OPTIONS` clause of D88, the
+  Adds D115–D119. D115 supersedes the global half of D43, the `OPTIONS` clause of D88, the
   frame placement of D113 and the "never enters a chain" clauses of D106 and D114.
 
   **Done when:** a 404, a 405, an automatic `OPTIONS` and a limit rejection each enter a global
@@ -1177,7 +1178,7 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   **Public API:** `App.use` added; `Router.use` removed. `Method` gains `unknown`;
   `HttpError` and `FailOpts` gain `allow`.
 
-  Delivered as `App.chain` and `compose_chain` in `app.v`: `compose_route` lost `r.global`, the
+  Delivered as `App.chain` and `compose_chain` in `app.v`: `compose_route` lost `app.global`, the
   terminal returns the error and `serve_into` renders it once, and the core recover frame is the
   head of the chain. Four refinements over the scope above, each a decision:
 

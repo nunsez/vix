@@ -23,6 +23,7 @@ pub struct App {
 mut:
 	router         Router
 	chain          Handler = unsafe { nil }
+	global         []Middleware
 	user_state_ptr voidptr
 	keepalive      fn () = unsafe { nil }
 	opts           Options
@@ -77,7 +78,7 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 // A `Router` alone has no dispatcher, so global middleware is registered on the
 // `App` and not on a `Router`.
 pub fn (mut a App) use(mw Middleware) {
-	a.router.global << mw
+	a.global << mw
 	a.compose_chain()
 }
 
@@ -86,10 +87,10 @@ pub fn (mut a App) use(mw Middleware) {
 // the limits and dispatches. It runs when the `App` is created and on every `use`,
 // never per request.
 fn (mut a App) compose_chain() {
-	mut chain := []Middleware{cap: a.router.global.len + 2}
+	mut chain := []Middleware{cap: a.global.len + 2}
 	chain << a.core_recover()
 	chain << a.core_setup()
-	chain << a.router.global
+	chain << a.global
 	a.chain = compose(chain, a.serve_terminal)
 }
 

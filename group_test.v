@@ -101,9 +101,8 @@ fn test_path_for_returns_the_mounted_path() {
 fn test_middleware_order_is_global_pipeline_group_route_handler() {
 	log := &GroupLog{}
 	mut r := new_router()
-	// A Router has no `use`; `App.use` is the public path. This test composes the
-	// global list directly to exercise the router chain order.
-	r.global << group_tracing_middleware(log, 'global')
+	// The global layer is composed here directly; `App.use` is the public path.
+	global_layer := [group_tracing_middleware(log, 'global')]
 	r.pipeline('api', [group_tracing_middleware(log, 'pipe')])!
 	r.group('/v1', fn [log] (mut outer Group) ! {
 		outer.use(group_tracing_middleware(log, 'outer'))
@@ -114,7 +113,7 @@ fn test_middleware_order_is_global_pipeline_group_route_handler() {
 		})!
 	})!
 
-	h := compose(r.global, r.routes[0].handler)
+	h := compose(global_layer, r.routes[0].handler)
 	h(mut Ctx{})!
 	expected := [
 		'global-in',
@@ -137,7 +136,7 @@ fn test_middleware_order_is_global_pipeline_group_route_handler() {
 fn test_the_chain_is_composed_once_for_many_requests() {
 	log := &GroupLog{}
 	mut r := new_router()
-	r.global << group_counting_middleware(log)
+	global_layer := [group_counting_middleware(log)]
 	r.pipeline('api', [group_counting_middleware(log)])!
 	r.group('/v1', fn [log] (mut g Group) ! {
 		g.use(group_counting_middleware(log))
@@ -145,7 +144,7 @@ fn test_the_chain_is_composed_once_for_many_requests() {
 		g.get('/x', group_ok_handler, middleware: [group_counting_middleware(log)])!
 	})!
 	assert log.entries.len == 3, 'expected 3 route-chain factories, got ${log.entries.len}'
-	h := compose(r.global, r.routes[0].handler)
+	h := compose(global_layer, r.routes[0].handler)
 	assert log.entries.len == 4, 'expected the global factory, got ${log.entries.len}'
 	for _ in 0 .. 1000 {
 		h(mut Ctx{})!
@@ -212,9 +211,9 @@ fn test_an_empty_pipeline_name_is_an_error() {
 fn test_a_global_middleware_wraps_a_route() {
 	log := &GroupLog{}
 	mut r := new_router()
-	r.global << group_tracing_middleware(log, 'global')
+	global_layer := [group_tracing_middleware(log, 'global')]
 	r.get('/x', group_ok_handler)!
-	h := compose(r.global, r.routes[0].handler)
+	h := compose(global_layer, r.routes[0].handler)
 	h(mut Ctx{})!
 	assert log.entries.len == 2, 'a global middleware must wrap the route, got ${log.entries}'
 }
