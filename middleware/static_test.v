@@ -1,0 +1,293 @@
+module middleware
+
+import compress.gzip
+import os
+import vix
+import vix.test
+
+// StaticState is the application struct the static tests hand to `vix.new`. The
+// plug needs an application to run in and nothing else, so it is empty.
+struct StaticState {}
+
+// fixture_root is the directory every test serves from. It is rebuilt on each
+// call, so a test never depends on another test's leftovers.
+const fixture_root = 'vix_static_fixture'
+
+// outside_root holds a file the served directory must not reach.
+const outside_root = 'vix_static_outside'
+
+// fixture creates the directory tree the tests serve and returns its path. The
+// files cover a plain text file, a directory with an index, a compressible asset,
+// an opaque binary and a file without an extension.
+fn fixture() string {
+	dir := os.join_path(os.temp_dir(), fixture_root)
+	os.mkdir_all(os.join_path(dir, 'sub')) or { panic(err) }
+	os.write_file(os.join_path(dir, 'hello.txt'), 'hello') or { panic(err) }
+	os.write_file(os.join_path(dir, 'sub', 'index.html'), '<h1>index</h1>') or { panic(err) }
+	os.write_file(os.join_path(dir, 'logo.png'), '\x89PNG\r\n\x1a\n') or { panic(err) }
+	os.write_file(os.join_path(dir, 'noext'), 'opaque') or { panic(err) }
+	os.write_file(os.join_path(dir, 'big.css'), 'body { margin: 0 }\n'.repeat(40)) or {
+		panic(err)
+	}
+	outside := os.join_path(os.temp_dir(), outside_root)
+	os.mkdir_all(outside) or { panic(err) }
+	os.write_file(os.join_path(outside, 'secret.txt'), 'top secret') or { panic(err) }
+	return dir
+}
+
+// not_found is the catch-all handler a static mount sits in front of. A request
+// the plug did not answer reaches it and becomes a 404.
+fn not_found(mut _ vix.Ctx) ! {
+	return vix.fail(status: 404, code: 'not_found', message: 'no such file')
+}
+
+// body_path returns the path of a `File` body, or `''` for any other variant. A
+// whole file stays a `File` body, so a test asserts on the path instead of on
+// bytes the in-process client never reads.
+fn body_path(r &test.TestResponse) string {
+	body := r.raw().body
+	return match body {
+		vix.File { body.path }
+		else { '' }
+	}
+}
+
+// static_app builds an application whose only route is the catch-all, with the
+// static plug installed globally in front of it.
+fn static_app(opts StaticOpts) !&vix.App {
+	plug := serve_static(opts)!
+	app := vix.new(&StaticState{})
+	app.routes(fn [plug] (mut r vix.Router) ! {
+		r.use(plug)
+		r.get('/{*path}', not_found)!
+		r.head('/{*path}', not_found)!
+	})!
+	return app
+}
+
+fn test_a_file_is_served_with_its_validators() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	r := client.get('/hello.txt')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert body_path(r).ends_with('hello.txt'), 'expected the file body, got "${body_path(r)}"'
+	assert r.header(.content_type) == 'text/plain; charset=utf-8', 'expected text/plain, got "${r.header(.content_type)}"'
+	assert r.header(.etag) != '', 'expected an ETag'
+	assert r.header(.last_modified) != '', 'expected a Last-Modified'
+}
+
+fn test_if_none_match_answers_304() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	etag := client.get('/hello.txt').header(.etag)
+	r := client.header(.if_none_match, etag).get('/hello.txt')
+	assert r.status() == 304, 'expected 304, got ${r.status()}'
+	assert r.text() == '', 'a 304 carries no body'
+	assert r.header(.etag) == etag, 'a 304 repeats the validator'
+	star := client.header(.if_none_match, '*').get('/hello.txt')
+	assert star.status() == 304, 'a wildcard matches any representation, got ${star.status()}'
+}
+
+fn test_if_none_match_wins_over_if_modified_since() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	modified := client.get('/hello.txt').header(.last_modified)
+	r := client.header(.if_none_match, '"stale"').header(.if_modified_since, modified).get('/hello.txt')
+	assert r.status() == 200, 'a present tag overrides the date, got ${r.status()}'
+}
+
+fn test_a_weak_tag_matches_the_strong_form() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	etag := client.get('/hello.txt').header(.etag)
+	strong := etag[2..]
+	r := client.header(.if_none_match, strong).get('/hello.txt')
+	assert r.status() == 304, 'expected 304, got ${r.status()}'
+}
+
+fn test_if_modified_since_answers_304() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	modified := client.get('/hello.txt').header(.last_modified)
+	r := client.header(.if_modified_since, modified).get('/hello.txt')
+	assert r.status() == 304, 'expected 304, got ${r.status()}'
+}
+
+fn test_a_head_request_is_answered_with_the_validators() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	r := client.head('/hello.txt')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.etag) != '', 'a HEAD carries the same validators as the GET'
+	assert r.header(.last_modified) != '', 'a HEAD carries a Last-Modified'
+}
+
+fn test_a_directory_serves_its_index() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	r := client.get('/sub/')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert body_path(r).ends_with('sub/index.html'), 'got "${body_path(r)}"'
+	assert r.header(.content_type) == 'text/html; charset=utf-8', 'got "${r.header(.content_type)}"'
+}
+
+fn test_a_range_is_left_to_the_adapter() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	r := client.header(.range, 'bytes=1-3').get('/hello.txt')
+	// The plug answers with the file itself and no status of its own; the adapter
+	// owns the framing and turns this into a 206, so the wire half lives in
+	// adapter/fast/fast_test.v where `write_file` is tested.
+	assert r.status() == 200, 'the plug must not answer the range itself, got ${r.status()}'
+	assert body_path(r).ends_with('hello.txt'), 'the body must stay a File, got "${body_path(r)}"'
+}
+
+fn test_a_range_request_is_never_compressed() {
+	dir := fixture()
+	app := static_app(root: dir, gzip: true)!
+	mut client := test.new(app)
+	r := client.header(.range, 'bytes=0-').header(.accept_encoding, 'gzip').get('/big.css')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.content_encoding) == '', 'a range is resolved on the identity body'
+	assert body_path(r).ends_with('big.css'), 'the body must stay a File, got "${body_path(r)}"'
+}
+
+fn test_a_directory_without_a_trailing_slash_redirects() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	r := client.get('/sub')
+	assert r.status() == 301, 'expected 301, got ${r.status()}'
+	assert r.header(.location) == '/sub/', 'got "${r.header(.location)}"'
+	index := client.get('/sub/')
+	assert index.status() == 200, 'the target must serve the index'
+}
+
+fn test_a_directory_without_an_index_is_not_found() {
+	dir := fixture()
+	app := static_app(root: dir, index: '')!
+	mut client := test.new(app)
+	r := client.get('/sub/')
+	assert r.status() == 404, 'expected 404, got ${r.status()}'
+}
+
+fn test_an_unknown_extension_is_octet_stream() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	noext := client.get('/noext')
+	assert noext.header(.content_type) == 'application/octet-stream'
+	logo := client.get('/logo.png')
+	assert logo.header(.content_type) == 'image/png'
+}
+
+fn test_the_prefix_is_stripped_before_the_lookup() {
+	dir := fixture()
+	app := static_app(root: dir, prefix: '/assets')!
+	mut client := test.new(app)
+	r := client.get('/assets/hello.txt')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert body_path(r).ends_with('hello.txt'), 'got "${body_path(r)}"'
+	bare := client.get('/hello.txt')
+	assert bare.status() == 404, 'the bare path is not served'
+	bare_prefix := client.get('/assets')
+	assert bare_prefix.status() == 404, 'the bare prefix is not served'
+}
+
+fn test_a_missing_file_falls_through() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	missing := client.get('/nope.txt')
+	assert missing.status() == 404
+	post := client.post('/hello.txt')
+	assert post.status() == 405, 'the catch-all registers GET, so a POST is a 405'
+}
+
+fn test_a_traversal_attempt_is_refused() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	for target in ['/../${outside_root}/secret.txt', '/%2e%2e/${outside_root}/secret.txt',
+		'/..%2f${outside_root}%2fsecret.txt', '/sub/..%2f..%2f${outside_root}%2fsecret.txt',
+		'/hello.txt%00.png', '/hello%2', '/a\\..\\${outside_root}\\secret.txt'] {
+		r := client.get(target)
+		assert r.status() == 404, '${target}: expected 404, got ${r.status()}'
+	}
+}
+
+fn test_a_symlink_out_of_the_root_is_refused() {
+	$if windows {
+		return
+	}
+	dir := fixture()
+	outside := os.join_path(os.temp_dir(), outside_root)
+	link := os.join_path(dir, 'link.txt')
+	os.rm(link) or {}
+	os.symlink(os.join_path(outside, 'secret.txt'), link) or { panic(err) }
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	r := client.get('/link.txt')
+	assert r.status() == 404, 'a symlink out of the root must not be served, got ${r.status()}'
+	assert r.text() != 'top secret', 'the target must not leak'
+}
+
+fn test_gzip_is_used_when_the_client_asks_for_it() {
+	dir := fixture()
+	app := static_app(root: dir, gzip: true)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/big.css')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.content_encoding) == 'gzip', 'expected a gzip body'
+	assert r.header(.vary) == 'Accept-Encoding', 'a compressed answer varies on encoding'
+	plain := os.read_file(os.join_path(dir, 'big.css'))!
+	assert gzip.decompress(r.body())!.bytestr() == plain, 'the body must decompress to the file'
+	assert r.body().len < plain.len, 'a compressed body is smaller'
+}
+
+fn test_a_client_without_gzip_gets_the_file() {
+	dir := fixture()
+	app := static_app(root: dir, gzip: true)!
+	mut client := test.new(app)
+	r := client.get('/big.css')
+	assert r.status() == 200, 'expected 200, got ${r.status()}'
+	assert r.header(.content_encoding) == '', 'no encoding was asked for'
+	assert r.raw().body is vix.File, 'an uncompressed whole file stays a File body'
+}
+
+fn test_gzip_quality_zero_refuses_the_encoding() {
+	dir := fixture()
+	app := static_app(root: dir, gzip: true)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip;q=0').get('/big.css')
+	assert r.header(.content_encoding) == '', 'q=0 must not be compressed'
+}
+
+fn test_gzip_is_off_by_default() {
+	dir := fixture()
+	app := static_app(root: dir)!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/big.css')
+	assert r.header(.content_encoding) == '', 'gzip is opt-in'
+	assert r.header(.vary) == '', 'an uncompressed mount does not vary'
+}
+
+fn test_a_missing_root_is_a_startup_error() {
+	if _ := serve_static(root: '') {
+		assert false, 'an empty root must be an error'
+	}
+	if _ := serve_static(root: os.join_path(os.temp_dir(), 'vix_no_such_dir')) {
+		assert false, 'a missing root must be an error'
+	}
+	if _ := serve_static(root: os.temp_dir(), prefix: 'assets') {
+		assert false, 'a prefix without a leading slash must be an error'
+	}
+}
