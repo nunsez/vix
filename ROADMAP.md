@@ -1149,6 +1149,19 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Public API:** `StaticOpts.scan`.
 
+- [x] **6.7 `staticfiles`: hidden names**
+  `serve(root: ..., skip_hidden: true)` refuses a path segment that starts with a dot, so a
+  `.env` or a `.git` under the root is neither served nor indexed. A name without an
+  extension is served as usual. Off by default.
+
+  **Done when:** both lookup modes refuse the same segment, a dot directory is not walked,
+  an extensionless file is still served, and the default is unchanged.
+
+  Delivered as `StaticOpts.skip_hidden`, the walk filter in `static_scan_dir` and the
+  segment check in `static_safe_path`.
+
+  **Public API:** `StaticOpts.skip_hidden`.
+
 **Gate**
 
 ```

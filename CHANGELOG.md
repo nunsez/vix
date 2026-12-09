@@ -75,6 +75,11 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.middleware.staticfiles.serve` can skip hidden names.** `serve(root: ..., skip_hidden: true)`
+  refuses a path segment that starts with a dot in both lookup modes, so a `.env` or a `.git`
+  under the root is neither served nor indexed. A name without an extension is still served.
+  Off by default, because `/.well-known/` is served from a static tree.
+
 - **`vix.middleware.staticfiles.serve` can index the root once.** `serve(root: ..., scan: true)`
   walks the directory at registration and serves from a URL-to-file map, so a request costs one
   lookup instead of a `stat` and a `real_path`: 671 ns against 5205 ns for the same request. The

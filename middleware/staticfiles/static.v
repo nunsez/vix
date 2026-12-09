@@ -46,19 +46,25 @@ pub:
 	// a file added after the middleware was built is not served, and a file replaced
 	// on disk keeps the validators it had at startup until the process restarts.
 	scan bool
+	// skip_hidden refuses every path segment that starts with a dot, so a `.env` or a
+	// `.git` under the root is neither served nor indexed. It is off by default: a
+	// mount is expected to serve what the tree contains, and `/.well-known/` is a
+	// legitimate reason to keep a dot directory reachable.
+	skip_hidden bool
 }
 
 // StaticConfig is the resolved form of StaticOpts: the absolute root, the
 // normalized prefix, the separator-terminated root the containment check compares
 // against, and the path index `scan` builds.
 struct StaticConfig {
-	root       string
-	dir_prefix string
-	prefix     string
-	index      string
-	max_age    int
-	gzip       bool
-	scan       bool
+	root        string
+	dir_prefix  string
+	prefix      string
+	index       string
+	max_age     int
+	gzip        bool
+	scan        bool
+	skip_hidden bool
 mut:
 	// paths is the index `scan` builds, filled once before the middleware is returned
 	// and read-only from then on.
@@ -104,16 +110,17 @@ pub fn serve(opts StaticOpts) !vix.Middleware {
 	}
 	sep := os.path_separator
 	mut cfg := StaticConfig{
-		root:       root
-		dir_prefix: if root.ends_with(sep) { root } else { root + sep }
-		prefix:     prefix
-		index:      opts.index
-		max_age:    opts.max_age
-		gzip:       opts.gzip
-		scan:       opts.scan
+		root:        root
+		dir_prefix:  if root.ends_with(sep) { root } else { root + sep }
+		prefix:      prefix
+		index:       opts.index
+		max_age:     opts.max_age
+		gzip:        opts.gzip
+		scan:        opts.scan
+		skip_hidden: opts.skip_hidden
 	}
 	if opts.scan {
-		cfg.paths = static_scan(root, cfg.dir_prefix, prefix, opts.index)!
+		cfg.paths = static_scan(root, cfg.dir_prefix, prefix, opts.index, opts.skip_hidden)!
 	}
 	return fn [cfg] (next vix.Handler) vix.Handler {
 		return fn [cfg, next] (mut c vix.Ctx) ! {
@@ -269,7 +276,7 @@ fn static_relative(raw string, prefix string) ?string {
 // refused. A path that does not name a regular file is refused too.
 fn static_lookup(cfg StaticConfig, rel string) ?ServedFile {
 	decoded := url.percent_decode_path(rel) or { return none }
-	if !static_safe_path(decoded) {
+	if !static_safe_path(decoded, cfg.skip_hidden) {
 		return none
 	}
 	// `decoded` starts with `/`, so the root and the request path concatenate into
@@ -313,26 +320,29 @@ fn static_lookup(cfg StaticConfig, rel string) ?ServedFile {
 //
 // A symlinked directory is not descended into at all: the walk cannot tell a link back
 // to an ancestor from a link to a sibling, and one such link would make it run forever.
-fn static_scan(root string, dir_prefix string, prefix string, index string) !map[string]ServedFile {
+fn static_scan(root string, dir_prefix string, prefix string, index string, skip_hidden bool) !map[string]ServedFile {
 	mut paths := map[string]ServedFile{}
 	if index != '' {
 		if entry := static_scan_index(root, dir_prefix, index) {
 			paths[prefix + '/'] = entry
 		}
 	}
-	static_scan_dir(mut paths, root, dir_prefix, prefix, index, '')!
+	static_scan_dir(mut paths, root, dir_prefix, prefix, index, skip_hidden, '')!
 	return paths
 }
 
 // static_scan_dir registers the entries of one directory and recurses into its
 // subdirectories. `rel` is the directory's URL path from the root and starts with a
 // slash, or is empty for the root itself.
-fn static_scan_dir(mut paths map[string]ServedFile, root string, dir_prefix string, prefix string, index string, rel string) ! {
+fn static_scan_dir(mut paths map[string]ServedFile, root string, dir_prefix string, prefix string, index string, skip_hidden bool, rel string) ! {
 	dir := root + rel
 	names := os.ls(dir) or {
 		return error('vix.middleware.staticfiles: cannot list "${dir}" while building the index: ${err.msg()}')
 	}
 	for name in names {
+		if skip_hidden && name.starts_with('.') {
+			continue
+		}
 		path := dir + '/' + name
 		entry_rel := rel + '/' + name
 		link := os.lstat(path) or { continue }
@@ -347,7 +357,7 @@ fn static_scan_dir(mut paths map[string]ServedFile, root string, dir_prefix stri
 				paths[prefix + entry_rel + '/'] = entry
 				paths[prefix + entry_rel] = entry
 			}
-			static_scan_dir(mut paths, root, dir_prefix, prefix, index, entry_rel)!
+			static_scan_dir(mut paths, root, dir_prefix, prefix, index, skip_hidden, entry_rel)!
 			continue
 		}
 		info := os.stat(path) or { continue }
@@ -395,10 +405,11 @@ fn static_scan_index(dir string, dir_prefix string, index string) ?ServedFile {
 
 // static_safe_path reports whether a decoded request path may be resolved under
 // the root: no segment is `..`, no segment contains a backslash (a separator on
-// Windows) and there is no NUL byte. The scan runs over the path once and allocates
-// nothing; a duplicate or `.` segment is left for the filesystem, which treats both
-// as the current directory.
-fn static_safe_path(decoded string) bool {
+// Windows) and there is no NUL byte. With `skip_hidden`, a segment that starts with
+// a dot is refused too, which is the same rule the index build applies to a name.
+// The scan runs over the path once and allocates nothing; a duplicate or `.` segment
+// is left for the filesystem, which treats both as the current directory.
+fn static_safe_path(decoded string, skip_hidden bool) bool {
 	if decoded.contains('\x00') {
 		return false
 	}
@@ -409,6 +420,9 @@ fn static_safe_path(decoded string) bool {
 		}
 		segment := decoded[start..i]
 		if segment == '..' || segment.contains('\\') {
+			return false
+		}
+		if skip_hidden && segment.starts_with('.') {
 			return false
 		}
 		start = i + 1

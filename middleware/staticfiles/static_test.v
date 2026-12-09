@@ -458,3 +458,51 @@ fn test_scan_follows_a_file_symlink_and_skips_a_directory_symlink() {
 	sub := client.get('/alias_dir/')
 	assert sub.status() == 404, 'a directory symlink is not descended, got ${sub.status()}'
 }
+
+// hidden_fixture is the shared tree plus a dot file and a dot directory, which the
+// `skip_hidden` tests need and the other tests must not depend on.
+fn hidden_fixture() string {
+	dir := fixture()
+	os.write_file(os.join_path(dir, '.env'), 'SECRET=1') or { panic(err) }
+	os.mkdir_all(os.join_path(dir, '.git')) or { panic(err) }
+	os.write_file(os.join_path(dir, '.git', 'config'), 'x') or { panic(err) }
+	return dir
+}
+
+fn test_skip_hidden_skips_a_dot_name_and_keeps_the_rest() {
+	dir := hidden_fixture()
+	app := static_app(root: dir, scan: true, skip_hidden: true)!
+	mut client := test.new(app)
+	hidden := client.get('/.env')
+	assert hidden.status() == 404, 'a dot name is not indexed, got ${hidden.status()}'
+	plain := client.get('/hello.txt')
+	assert plain.status() == 200, 'a plain file is still served, got ${plain.status()}'
+	extensionless := client.get('/noext')
+	assert extensionless.status() == 200, 'a name without an extension is served as usual, got ${extensionless.status()}'
+}
+
+fn test_skip_hidden_skips_a_dot_directory() {
+	dir := hidden_fixture()
+	app := static_app(root: dir, scan: true, skip_hidden: true)!
+	mut client := test.new(app)
+	r := client.get('/.git/config')
+	assert r.status() == 404, 'a dot directory is not walked, got ${r.status()}'
+}
+
+fn test_skip_hidden_applies_without_scan() {
+	dir := hidden_fixture()
+	app := static_app(root: dir, skip_hidden: true)!
+	mut client := test.new(app)
+	hidden := client.get('/.env')
+	assert hidden.status() == 404, 'the request path is refused, got ${hidden.status()}'
+	extensionless := client.get('/noext')
+	assert extensionless.status() == 200, 'a name without an extension is served as usual, got ${extensionless.status()}'
+}
+
+fn test_dot_names_are_served_by_default() {
+	dir := hidden_fixture()
+	mut scanned := test.new(static_app(root: dir, scan: true)!)
+	assert scanned.get('/.env').status() == 200, 'a mount serves what the tree contains'
+	mut plain := test.new(static_app(root: dir)!)
+	assert plain.get('/.env').status() == 200, 'the default is the same without an index'
+}
