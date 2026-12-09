@@ -1317,7 +1317,7 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Public API:** `Precompressed`, `StaticOpts.precompressed`.
 
-- [ ] **6.10 `staticfiles`: allocation-free `Accept-Encoding`**
+- [x] **6.10 `staticfiles`: allocation-free `Accept-Encoding`**
   `static_quality` splits the header twice — `split(',')` over the entries and
   `split(';')` over each one — so every coded request allocates two arrays before it knows
   which coding to use. E141 measures 337 ns/op for the browser value, and in the
@@ -1331,6 +1331,15 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
   **Done when:** every existing negotiation test passes unchanged, the identity path is
   untouched, and the new cost is recorded as an `E*` fact with the command and flags.
+
+  Delivered as an in-place scan in `static_quality`: an entry, its token and its parameters
+  are byte ranges, `accept_trim`/`accept_token_is`/`accept_lower` read them without a
+  substring, and `q` is parsed from a `substr_unsafe` view. Every existing negotiation test
+  passed unchanged; three were added for what the rewrite touches and the split form did not
+  pin — an explicit entry over `*`, a case-insensitive token with the `x-gzip` alias, and a
+  malformed `q`. The benchmark row now reports the heap delta of its own loop, so
+  `0 B/op` is measured, not asserted. The browser value drops from 475 ns/op and 544 B/op
+  to 39 ns/op and 0 B/op, and the coded request from the index from 1115 to 871 ns (E149).
 
   **Public API:** unchanged.
 

@@ -688,20 +688,38 @@ fn static_select_encoder(encoders []Encoder, header string) ?Encoder {
 // static_quality returns the quality the request gives one content coding, or zero when
 // it does not ask for it. An explicit entry wins over `*`, and a quality of zero refuses
 // the coding, which is how a client says "anything but this".
+//
+// The header is scanned in place: an entry, its token and its parameters are byte ranges,
+// and `q` is parsed from a view of the range, so a coded request allocates nothing before
+// it knows which coding to answer with (E149).
+@[direct_array_access]
 fn static_quality(header string, name string) f32 {
 	mut explicit := f32(-1)
 	mut star := f32(-1)
-	for part in header.split(',') {
-		entry := part.trim_space()
-		if entry == '' {
+	mut pos := 0
+	for pos < header.len {
+		start := pos
+		for pos < header.len && header[pos] != `,` {
+			pos++
+		}
+		entry_start, entry_end := accept_trim(header, start, pos)
+		pos++ // the comma, or one past the end
+		if entry_start >= entry_end {
 			continue
 		}
-		token := entry.all_before(';').trim_space().to_lower()
-		quality := encoding_quality(entry)
-		if token == name || (token == 'x-gzip' && name == 'gzip') {
-			explicit = quality
-		} else if token == '*' {
-			star = quality
+		// The token ends at the first parameter; the parameters carry the quality.
+		mut token_end := entry_start
+		for token_end < entry_end && header[token_end] != `;` {
+			token_end++
+		}
+		token_start, token_stop := accept_trim(header, entry_start, token_end)
+		// The quality is parsed only for an entry that can win, so a header full of codings
+		// this mount does not serve costs no number parsing.
+		if accept_token_is(header, token_start, token_stop, name)
+			|| (name == 'gzip' && accept_token_is(header, token_start, token_stop, 'x-gzip')) {
+			explicit = encoding_quality(header, entry_start, entry_end)
+		} else if token_stop - token_start == 1 && header[token_start] == `*` {
+			star = encoding_quality(header, entry_start, entry_end)
 		}
 	}
 	if explicit >= 0 {
@@ -713,18 +731,67 @@ fn static_quality(header string, name string) f32 {
 	return 0
 }
 
-// encoding_quality returns the `q` parameter of one `Accept-Encoding` entry, or 1
-// when the entry has none. A malformed value counts as 1: a client that wrote
-// something unparsable still asked for the encoding.
-fn encoding_quality(entry string) f32 {
-	for param in entry.split(';') {
-		p := param.trim_space()
-		if !p.starts_with('q=') {
-			continue
+// encoding_quality returns the `q` parameter of the `Accept-Encoding` entry that spans
+// `start..end`, or 1 when the entry has none. A malformed value counts as 1: a client that
+// wrote something unparsable still asked for the encoding.
+@[direct_array_access]
+fn encoding_quality(header string, start int, end int) f32 {
+	mut pos := start
+	for pos < end {
+		param_start := pos
+		for pos < end && header[pos] != `;` {
+			pos++
 		}
-		return f32(strconv.atof64(p[2..]) or { 1.0 })
+		param_end := pos
+		pos++ // the semicolon, or one past the end
+		p_start, p_end := accept_trim(header, param_start, param_end)
+		if p_end - p_start >= 2 && header[p_start] == `q` && header[p_start + 1] == `=` {
+			return f32(strconv.atof64(header.substr_unsafe(p_start + 2, p_end)) or { 1.0 })
+		}
 	}
 	return 1
+}
+
+// accept_trim narrows a byte range to what `trim_space` would strip, so the in-place scan
+// reads the entries the split form did.
+@[direct_array_access]
+fn accept_trim(s string, start int, end int) (int, int) {
+	mut first := start
+	mut last := end
+	for first < last && (s[first] == ` ` || (s[first] >= `\t` && s[first] <= `\r`)) {
+		first++
+	}
+	for last > first && (s[last - 1] == ` ` || (s[last - 1] >= `\t` && s[last - 1] <= `\r`)) {
+		last--
+	}
+	return first, last
+}
+
+// accept_token_is compares a token to a coding name without allocating a lowercased copy:
+// an exact byte match is the common case, and only a mismatch folds ASCII case.
+@[direct_array_access]
+fn accept_token_is(s string, start int, end int, name string) bool {
+	if end - start != name.len {
+		return false
+	}
+	for i in 0 .. name.len {
+		a := s[start + i]
+		b := name[i]
+		if a != b && accept_lower(a) != accept_lower(b) {
+			return false
+		}
+	}
+	return true
+}
+
+// accept_lower folds one ASCII byte to lower case and leaves every other byte alone, so a
+// token that is not ASCII still compares byte for byte.
+@[inline]
+fn accept_lower(b u8) u8 {
+	if b >= `A` && b <= `Z` {
+		return b + 32
+	}
+	return b
 }
 
 // static_compressible reports whether a media type is worth compressing. A media

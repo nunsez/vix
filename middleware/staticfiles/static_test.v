@@ -570,6 +570,39 @@ fn test_a_higher_quality_wins_regardless_of_the_order() {
 	assert refused.header(.content_encoding) == '', 'q=0 refuses every coding'
 }
 
+fn test_an_explicit_entry_beats_a_wildcard() {
+	dir := fixture()
+	app := static_app(root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
+	mut client := test.new(app)
+	star := client.header(.accept_encoding, '*').get('/big.css')
+	assert star.header(.content_encoding) == 'aa', 'a wildcard grants the first configured coding, got "${star.header(.content_encoding)}"'
+	// `bb` is named and refused, which beats the wildcard; `aa` is named and granted.
+	r := client.header(.accept_encoding, '*;q=0, bb;q=0, aa;q=0.5').get('/big.css')
+	assert r.header(.content_encoding) == 'aa', 'an explicit entry beats the wildcard, got "${r.header(.content_encoding)}"'
+}
+
+fn test_a_coding_name_is_matched_without_regard_to_case() {
+	dir := fixture()
+	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'GZIP').get('/big.css')
+	assert r.header(.content_encoding) == 'gzip', 'got "${r.header(.content_encoding)}"'
+	alias := client.header(.accept_encoding, 'x-gzip').get('/big.css')
+	assert alias.header(.content_encoding) == 'gzip', 'the alias of a coding is accepted, got "${alias.header(.content_encoding)}"'
+}
+
+fn test_a_malformed_quality_still_asks_for_the_coding() {
+	dir := fixture()
+	app := static_app(root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
+	mut client := test.new(app)
+	// An unparsable `q` counts as 1, so the entry beats a coding the client rated below it.
+	r := client.header(.accept_encoding, 'aa;q=bogus, bb;q=0.5').get('/big.css')
+	assert r.header(.content_encoding) == 'aa', 'got "${r.header(.content_encoding)}"'
+	// Empty entries and padding around a token and its parameter are ignored.
+	padded := client.header(.accept_encoding, ' , bb ; q=0.5 , ').get('/big.css')
+	assert padded.header(.content_encoding) == 'bb', 'got "${padded.header(.content_encoding)}"'
+}
+
 fn test_an_encoder_needs_a_name() {
 	if _ := serve(root: fixture(), encoders: [Encoder{'', fn (b []u8) ![]u8 { return b }}]) {
 		assert false, 'an unnamed encoder must be an error'

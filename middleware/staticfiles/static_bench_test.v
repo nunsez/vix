@@ -39,8 +39,9 @@ const bench_mount_paths = ['/index.html', '/assets/style.css']
 // bench_mount is the prefix both rows are matched against.
 const bench_mount = '/assets'
 
-// bench_encodings covers the value a browser sends, the short one and a refusal.
-const bench_encodings = ['gzip, deflate, br, zstd', 'gzip', 'identity']
+// bench_encodings covers the value a browser sends, the short one, one that carries a
+// quality — the only row that parses a number — and a refusal.
+const bench_encodings = ['gzip, deflate, br, zstd', 'gzip', 'gzip;q=0.8', 'identity']
 
 // BenchState is the application struct the bench hands to `vix.new`; the middleware
 // needs an application to run in and nothing else.
@@ -124,17 +125,22 @@ fn bench_compressible(mime string, iters int) (int, i64) {
 	return sink, sw.elapsed().nanoseconds() / iters
 }
 
-// bench_accepts is `bench_compressible` for the coding negotiation.
-fn bench_accepts(encoding string, iters int) (int, i64) {
+// bench_accepts is `bench_compressible` for the coding negotiation. It also reports the
+// bytes the loop left on the heap, so a row that allocates per call cannot pass for one
+// that does not.
+fn bench_accepts(encoding string, iters int) (int, i64, i64) {
 	probe := [encoding, encoding, encoding, encoding]
 	mut sink := 0
+	before := gc_heap_usage().total_bytes
 	sw := time.new_stopwatch()
 	for i in 0 .. iters {
 		if static_quality(probe[i & 3], 'gzip') > 0 {
 			sink++
 		}
 	}
-	return sink, sw.elapsed().nanoseconds() / iters
+	ns := sw.elapsed().nanoseconds() / iters
+	after := gc_heap_usage().total_bytes
+	return sink, ns, i64(after) - i64(before)
 }
 
 // bench_relative is `bench_compressible` for the prefix test. A miss is the common
@@ -229,11 +235,11 @@ fn test_bench_static_conditions() {
 		println('static_relative(${raw:-20}) ${ns:4} ns/op')
 	}
 	for encoding in bench_encodings {
-		first_sink, _ := bench_accepts(encoding, bench_call_iters)
+		first_sink, _, _ := bench_accepts(encoding, bench_call_iters)
 		sink += first_sink
-		second_sink, ns := bench_accepts(encoding, bench_call_iters)
+		second_sink, ns, heap := bench_accepts(encoding, bench_call_iters)
 		sink += second_sink
-		println('static_quality gzip(${encoding:-20}) ${ns:4} ns/op')
+		println('static_quality gzip(${encoding:-20}) ${ns:4} ns/op, ${heap / bench_call_iters:3} B/op')
 	}
 	asset := os.join_path(bench_root(), 'asset.css')
 	bytes := os.read_bytes(asset) or { panic(err) }
