@@ -403,6 +403,14 @@ fn test_a_global_middleware_sees_a_405() {
 	assert rec.paths == ['/x'], 'expected the 405 in the chain, got ${rec.paths}'
 }
 
+fn test_a_global_middleware_sees_an_unknown_method() {
+	rec := &AppRecorder{}
+	app := app_with_recorder(rec)!
+	resp := app.serve(raw_request('TRACE', '/x'))
+	assert resp.status == 405, 'expected 405, got ${resp.status}'
+	assert rec.paths == ['/x'], 'expected the unknown method in the chain, got ${rec.paths}'
+}
+
 fn test_a_global_middleware_sees_the_automatic_options() {
 	rec := &AppRecorder{}
 	app := app_with_recorder(rec)!

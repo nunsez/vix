@@ -1,8 +1,10 @@
 module vix
 
-// Method is an HTTP method. It indexes the handler slot of a node, so one path
-// holds one handler per method, and it is what `Ctx.method()` returns: compare it
-// with `.post` and print it with `str()`.
+// Method is an HTTP method. The seven registrable members index the handler slot
+// of a node, so one path holds one handler per method, and it is what `Ctx.method()`
+// returns: compare it with `.post` and print it with `str()`. `unknown` is the
+// request-only member a wire name the router does not recognize maps to; it is never
+// registered and never reaches the trie.
 pub enum Method {
 	get
 	post
@@ -11,12 +13,14 @@ pub enum Method {
 	delete
 	head
 	options
+	unknown
 }
 
 const method_count = 7
 
-// methods lists the slots in enum order, so a loop over `Node.handlers` needs no
-// unsafe int-to-enum cast. It must stay as long as `method_count`.
+// methods lists the registrable slots in enum order, so a loop over
+// `Node.handlers` needs no unsafe int-to-enum cast. It must stay as long as
+// `method_count`; `unknown` is not a slot.
 const methods = [Method.get, .post, .put, .patch, .delete, .head, .options]!
 
 // method_from maps a wire method name to its slot. Only the seven methods the
@@ -35,6 +39,13 @@ fn method_from(name string) !Method {
 	return error('unsupported method `${name}`')
 }
 
+// request_method maps a wire method name to its slot for the dispatcher. A name the
+// router cannot register becomes `.unknown`, so the request still enters the global
+// chain and a middleware sees it; the dispatcher answers 405 before the match.
+fn request_method(name string) Method {
+	return method_from(name) or { Method.unknown }
+}
+
 // str returns the canonical spelling used in a request line and an `Allow`
 // header.
 pub fn (m Method) str() string {
@@ -46,6 +57,7 @@ pub fn (m Method) str() string {
 		.delete { 'DELETE' }
 		.head { 'HEAD' }
 		.options { 'OPTIONS' }
+		.unknown { 'UNKNOWN' }
 	}
 }
 

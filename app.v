@@ -441,23 +441,15 @@ fn (a &App) core_setup() Middleware {
 // so a middleware can read `remaining()` and `scratch[T]()`. The route chain still
 // runs only on a match, and `on_status` runs after everything else.
 //
-// A request whose method the router does not know is rendered before the chain and
-// enters no middleware, because the method is what a middleware inspects.
+// A request whose method the router does not know still enters the chain: the
+// method becomes `Method.unknown` and the dispatcher answers 405, so a middleware
+// sees the request and can add to the response.
 //
 pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.reset()
 	c.req.app_ptr = a
 	c.req.raw = raw
-	method := method_from(raw.method.bytestr()) or {
-		a.fail_response(mut c, fail(
-			status:  405
-			code:    'method_not_allowed'
-			message: err.msg()
-		))
-		a.finish(mut c)
-		return
-	}
-	c.req.method = method
+	c.req.method = request_method(raw.method.bytestr())
 	a.chain(mut c) or { a.fail_response(mut c, err) }
 	a.finish(mut c)
 }
@@ -623,6 +615,13 @@ fn allow_value(allowed []string) string {
 // this function only matches the path and runs the chain of the route that matched.
 fn (a &App) dispatch_into(mut c Ctx) ! {
 	method := c.req.method
+	if method == .unknown {
+		return fail(
+			status:  405
+			code:    'method_not_allowed'
+			message: 'unsupported method `${c.req.raw.method.bytestr()}`'
+		)
+	}
 	c.req.params.clear()
 	result := a.router.trie.match(method, c.req.raw.path)
 	match result.kind {

@@ -383,3 +383,9 @@ fn test_matching_an_empty_trie() {
 	assert got.handler == -1
 	assert got.allowed.len == 0
 }
+
+fn test_request_method_maps_an_unknown_name_to_unknown() {
+	assert request_method('get') == .get
+	assert request_method('Options') == .options
+	assert request_method('TRACE') == .unknown
+}

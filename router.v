@@ -130,6 +130,9 @@ pub fn (mut r Router) options[T](target T, h Handler, opts RouteOpts) !void {
 // whole chain already composed around it: global middleware, the pipelines the group
 // named, the group middleware from the outermost inward, then the route middleware.
 fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts, chain RouteChain) !void {
+	if method == .unknown {
+		return error('the unknown method cannot be registered')
+	}
 	resolved := resolve_target[T](target)!
 	if resolved.path.len == 0 || resolved.path[0] != `/` {
 		return error('route path `${resolved.path}` must start with /')
