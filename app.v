@@ -449,14 +449,17 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.reset()
 	c.req.app_ptr = a
 	c.req.raw = raw
+	defer {
+		a.finish(mut c)
+	}
 	c.req.method = request_method(raw.method.bytestr())
 	a.chain(mut c) or { a.fail_response(mut c, err) }
-	a.finish(mut c)
 }
 
 // finish runs the response hook and sets the expiry mark on the single path out of a
-// request. The hook has its own recover frame, so a panicking hook cannot skip the
-// mark.
+// request. `serve_into` defers it, so the mark is set even when a panic escapes the
+// core frame; the hook has its own recover frame, so a panicking hook cannot skip
+// the mark.
 fn (a &App) finish(mut c Ctx) {
 	if a.status_fn != unsafe { nil } {
 		a.status_guarded(mut c)
