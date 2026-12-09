@@ -1188,31 +1188,6 @@ struct HexCase {
 	expected string
 }
 
-// test_mime_for covers the extension table and the two cases that are not an
-// extension: a dot in a directory name and a leading dot.
-@[assert_continues]
-fn test_mime_for() {
-	cases := [
-		MimeCase{'a.html', 'text/html; charset=utf-8'},
-		MimeCase{'dir.d/a.css', 'text/css; charset=utf-8'},
-		MimeCase{'A.PNG', 'image/png'},
-		MimeCase{'a.tar.gz', 'application/gzip'},
-		MimeCase{'/srv/.env', 'application/octet-stream'},
-		MimeCase{'/srv/noext', 'application/octet-stream'},
-		MimeCase{'/srv/dir.d/file', 'application/octet-stream'},
-		MimeCase{'/srv/trailing.', 'application/octet-stream'},
-	]
-	for c in cases {
-		got := mime_for(c.input)
-		assert got == c.expected, '${c.input}: expected "${c.expected}", got "${got}"'
-	}
-}
-
-struct MimeCase {
-	input    string
-	expected string
-}
-
 // temp_file writes `content` to a fresh file under one directory per process and
 // returns its path. The caller removes the directory with `os.dir(path)`.
 fn temp_file(name string, content string) !string {

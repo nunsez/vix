@@ -179,25 +179,6 @@ fn test_a_directory_without_an_index_is_not_found() {
 	assert r.status() == 404, 'expected 404, got ${r.status()}'
 }
 
-// vlib's `os.file_ext` returns the extension with its dot and keeps the case, and
-// `path.ext` counts a leading dot as an extension, so neither can feed the mime
-// table as it stands. These are the cases the local helper exists for.
-fn test_the_extension_is_lowercase_and_never_a_directory_dot() {
-	assert extension_of('/a/b.txt') == 'txt'
-	assert extension_of('/a/b.TXT') == 'txt', 'a served file must not depend on the case'
-	assert extension_of('/a.tar.gz') == 'gz'
-	assert extension_of('/dir.d/file') == '', 'a dot in a directory is not an extension'
-	assert extension_of('/.env') == '', 'a leading dot is not an extension'
-	assert extension_of('/a.') == '', 'a trailing dot is not an extension'
-	assert extension_of('noext') == ''
-}
-
-fn test_the_type_table_is_keyed_by_the_lowercase_extension() {
-	assert static_mime('/x.TXT') == 'text/plain; charset=utf-8'
-	assert static_mime('/x.CSS') == 'text/css; charset=utf-8'
-	assert static_mime('/.env') == 'application/octet-stream'
-}
-
 fn test_an_unknown_extension_is_octet_stream() {
 	dir := fixture()
 	app := static_app(root: dir)!

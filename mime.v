@@ -1,11 +1,15 @@
-module fast
+module vix
 
-// mime_for guesses the media type of a file from its extension. The table belongs
-// to the adapter because a `File` body names only a path: the static middleware
-// keeps its own table, because it also decides compression and caching, which the
-// adapter knows nothing about. An unknown extension is `application/octet-stream`,
-// which every client accepts as opaque bytes.
-fn mime_for(path string) string {
+// mime_for returns the media type guessed from the extension of `path`, or
+// `application/octet-stream` when the extension is unknown or absent. It types a
+// `File` body whose handler set no `Content-Type`: the adapter calls it for a body
+// it sends, and the static middleware for the type it decides, so the table has one
+// home. A `Content-Type` header set through `c.resp` always wins over the guess.
+//
+// The table is keyed by the lowercase extension, so a served file does not depend
+// on the case of its name, and a name that has only a leading or a trailing dot has
+// no extension at all.
+pub fn mime_for(path string) string {
 	return match extension_of(path) {
 		'html', 'htm' { 'text/html; charset=utf-8' }
 		'css' { 'text/css; charset=utf-8' }
@@ -35,8 +39,10 @@ fn mime_for(path string) string {
 }
 
 // extension_of returns the lowercase extension of a path without its dot, or `''`
-// when the path has none. A dot in a directory name is not an extension, and a
-// name that starts with a dot (`.env`) has no extension either.
+// when the path has none. A dot in a directory name is not an extension, and a name
+// that has only a leading dot (`.env`) or only a trailing one (`a.`) has none
+// either. It is not `os.file_ext`, which returns the dot and keeps the case, nor
+// `path.ext`, which counts a leading dot as an extension.
 fn extension_of(path string) string {
 	slash := path.last_index('/') or { -1 }
 	dot := path.last_index('.') or { return '' }

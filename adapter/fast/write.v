@@ -104,7 +104,7 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 	}
 	size := info.size
 	content_type := c.resp.content_type_or(c.resp.content_type)
-	resolved_type := resolve_content_type(c.resp.headers, content_type, mime_for(path))
+	resolved_type := resolve_content_type(c.resp.headers, content_type, vix.mime_for(path))
 	// Range applies to a plain 200 only: a status the handler chose, and a 204 or
 	// 304, keep their own framing. `If-Range` makes it conditional on the validator
 	// the client already holds, so a resumed download never appends the bytes of a
