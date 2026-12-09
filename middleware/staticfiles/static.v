@@ -1,4 +1,4 @@
-module middleware
+module staticfiles
 
 import compress.gzip
 import os
@@ -54,7 +54,7 @@ struct StaticConfig {
 	gzip       bool
 }
 
-// serve_static returns a middleware that answers a `GET` or `HEAD` request with a file
+// serve returns a middleware that answers a `GET` or `HEAD` request with a file
 // under `opts.root`. It serves a file only: a path that resolves outside the
 // root, a missing file, a directory without an `index` and a request for any
 // other method fall through to the next handler, so the middleware never hides a route
@@ -73,21 +73,21 @@ struct StaticConfig {
 // behind it, registered for both methods the middleware answers — the router does not
 // route a `HEAD` to the `GET` route of the same path:
 //
-//	r.use(middleware.serve_static(root: 'public')!)
+//	r.use(staticfiles.serve(root: 'public')!)
 //	r.get('/{*path}', not_found)!
 //	r.head('/{*path}', not_found)!
-pub fn serve_static(opts StaticOpts) !vix.Middleware {
+pub fn serve(opts StaticOpts) !vix.Middleware {
 	if opts.root == '' {
-		return error('vix.middleware: a static root is required')
+		return error('vix.middleware.staticfiles: a static root is required')
 	}
 	if !os.is_dir(opts.root) {
-		return error('vix.middleware: static root "${opts.root}" is not a directory')
+		return error('vix.middleware.staticfiles: static root "${opts.root}" is not a directory')
 	}
 	root := os.real_path(opts.root)
 	mut prefix := opts.prefix
 	if prefix != '' {
 		if !prefix.starts_with('/') {
-			return error('vix.middleware: the static prefix "${prefix}" must start with "/"')
+			return error('vix.middleware.staticfiles: the static prefix "${prefix}" must start with "/"')
 		}
 		prefix = prefix.trim_right('/')
 	}

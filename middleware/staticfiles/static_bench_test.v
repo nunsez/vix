@@ -1,4 +1,4 @@
-module middleware
+module staticfiles
 
 import compress.gzip
 import os
@@ -12,7 +12,7 @@ import vix.test
 // runs both as a single file and as part of the directory, and it is gated behind
 // VIX_BENCH so that `v test .` stays fast:
 //
-//	env VIX_BENCH=1 v -prod -stats test middleware/static_bench_test.v
+//	env VIX_BENCH=1 v -prod -stats test middleware/staticfiles/static_bench_test.v
 const bench_call_iters = 300_000
 
 // bench_req_iters is the request count of the end-to-end rows; a request costs
@@ -57,7 +57,7 @@ fn bench_root() string {
 // bench_app builds an application whose only route is the catch-all the middleware
 // falls through to.
 fn bench_app(root string, compress bool) !&vix.App {
-	mw := serve_static(root: root, gzip: compress)!
+	mw := serve(root: root, gzip: compress)!
 	app := vix.new(&BenchState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)

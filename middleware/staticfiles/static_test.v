@@ -1,4 +1,4 @@
-module middleware
+module staticfiles
 
 import compress.gzip
 import os
@@ -55,7 +55,7 @@ fn body_path(r &test.TestResponse) string {
 // static_app builds an application whose only route is the catch-all, with the
 // static middleware installed globally in front of it.
 fn static_app(opts StaticOpts) !&vix.App {
-	mw := serve_static(opts)!
+	mw := serve(opts)!
 	app := vix.new(&StaticState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)
@@ -281,13 +281,13 @@ fn test_gzip_is_off_by_default() {
 }
 
 fn test_a_missing_root_is_a_startup_error() {
-	if _ := serve_static(root: '') {
+	if _ := serve(root: '') {
 		assert false, 'an empty root must be an error'
 	}
-	if _ := serve_static(root: os.join_path(os.temp_dir(), 'vix_no_such_dir')) {
+	if _ := serve(root: os.join_path(os.temp_dir(), 'vix_no_such_dir')) {
 		assert false, 'a missing root must be an error'
 	}
-	if _ := serve_static(root: os.temp_dir(), prefix: 'assets') {
+	if _ := serve(root: os.temp_dir(), prefix: 'assets') {
 		assert false, 'a prefix without a leading slash must be an error'
 	}
 }

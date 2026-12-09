@@ -1,4 +1,4 @@
-module middleware
+module logger
 
 import encoding.utf8
 import io
@@ -42,7 +42,7 @@ pub mut:
 // written must not fail the request.
 pub type LogSink = fn (e &LogEntry, mut out io.Writer)
 
-// LogOpts configures the logger. Every field has a default, so `logger()` is the
+// LogOpts configures the logger. Every field has a default, so `new()` is the
 // common call and a caller names only the fields it changes.
 @[params]
 pub struct LogOpts {
@@ -65,7 +65,7 @@ pub:
 	request_id_header string = 'X-Request-Id'
 }
 
-// logger returns a middleware that reports every request that reaches the chain: the
+// new returns a middleware that reports every request that reaches the chain: the
 // method, the concrete path, the matched route pattern, the request id, the status of
 // the answer, the duration of the chain, the length of a text body and the error
 // message, if any.
@@ -89,7 +89,7 @@ pub:
 //
 // A handler that returns an error is logged with the status of its `HttpError`, or
 // 500 for any other error, and with the error message.
-pub fn logger(opts LogOpts) vix.Middleware {
+pub fn new(opts LogOpts) vix.Middleware {
 	// `isnil` does not see a nil interface, so the zero value is compared with the
 	// nil sentinel: a nil writer would otherwise panic inside the first request.
 	if opts.out == io.Writer(unsafe { nil }) {
@@ -231,7 +231,7 @@ fn log_text_into(e &LogEntry, mut sb strings.Builder) {
 // in the request arena, which is freed with the response. Encoding a string does not
 // touch that cache.
 //
-//	sink: middleware.log_json, out: os.stdout()
+//	sink: logger.log_json, out: os.stdout()
 pub fn log_json(e &LogEntry, mut out io.Writer) {
 	mut sb := strings.new_builder(256)
 	log_json_into(e, mut sb)

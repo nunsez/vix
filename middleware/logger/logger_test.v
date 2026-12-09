@@ -1,4 +1,4 @@
-module middleware
+module logger
 
 import encoding.utf8
 import io
@@ -34,7 +34,7 @@ fn recording_sink(rec &LogRecorder) LogSink {
 // routes: a static one, a parameterised one that answers 201, one that fails with an
 // `HttpError` and one that fails with a plain error.
 fn logger_app(rec &LogRecorder, header string) !&vix.App {
-	mw := logger(sink: recording_sink(rec), request_id_header: header)
+	mw := new(sink: recording_sink(rec), request_id_header: header)
 	app := vix.new(&LogState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)
@@ -211,7 +211,7 @@ fn (mut b LogBuffer) write(data []u8) !int {
 
 fn test_out_is_the_stream_the_sink_writes_to() {
 	mut out := LogBuffer{}
-	mw := logger(sink: log_json, out: &out)
+	mw := new(sink: log_json, out: &out)
 	app := vix.new(&LogState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)
@@ -235,7 +235,7 @@ fn test_a_custom_sink_can_split_formats_between_streams() {
 		log_text(e, mut text_out)
 		log_json(e, mut json_out)
 	}
-	mw := logger(sink: split)
+	mw := new(sink: split)
 	app := vix.new(&LogState{})
 	app.routes(fn [mw] (mut r vix.Router) ! {
 		r.use(mw)
@@ -332,7 +332,7 @@ fn test_a_nil_out_is_a_programming_error() {
 				captured.message = msg
 			}
 		}
-		logger(out: io.Writer(unsafe { nil }))
+		new(out: io.Writer(unsafe { nil }))
 	}
 	catch_panic()
 	assert captured.message.contains('LogOpts.out is nil'), 'expected a panic, got "${captured.message}"'

@@ -1,4 +1,4 @@
-module middleware
+module logger
 
 import io
 import json2
@@ -12,7 +12,7 @@ import vix.test
 // rejected shape — one `json2.encode` per field into a builder that starts empty —
 // costs next to it. It is gated behind VIX_BENCH so that `v test .` stays fast:
 //
-//	env VIX_BENCH=1 v -prod -stats test middleware/logger_bench_test.v
+//	env VIX_BENCH=1 v -prod -stats test middleware/logger/logger_bench_test.v
 const logger_bench_iters = 300_000
 
 // logger_bench_entry is one representative entry: a two-parameter path, a route
@@ -153,8 +153,8 @@ fn bench_all() {
 	discard := BenchDiscard{}
 	bench_end_to_end('request, no logger', vix.Middleware(unsafe { nil })) or {}
 	bench_end_to_end('request, empty recover frame', empty_recover_middleware()) or {}
-	bench_end_to_end('request, logger text', logger(sink: log_text, out: &discard)) or {}
-	bench_end_to_end('request, logger json', logger(sink: log_json, out: &discard)) or {}
+	bench_end_to_end('request, logger text', new(sink: log_text, out: &discard)) or {}
+	bench_end_to_end('request, logger json', new(sink: log_json, out: &discard)) or {}
 	bench_sink('log_text', log_text)
 	bench_sink('log_json', log_json)
 	bench_line('log_text_line', log_text_line)

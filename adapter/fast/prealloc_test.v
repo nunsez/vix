@@ -6,7 +6,7 @@ import os
 import strconv
 import time
 import vix
-import vix.middleware
+import vix.middleware.logger
 
 // The `-prealloc` half of the adapter's memory contract: every request runs in
 // its own `prealloc_scope` arena, so request-scoped allocation is a bump pointer
@@ -289,7 +289,7 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 fn build_logged() !&vix.App {
 	app := vix.new(&PreState{})
 	app.routes(fn (mut r vix.Router) ! {
-		r.use(middleware.logger(sink: middleware.log_json))
+		r.use(logger.new(sink: logger.log_json))
 		r.get('/ok', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
