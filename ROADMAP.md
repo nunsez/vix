@@ -58,7 +58,7 @@ Global rules:
 | 4 | M3 | App, options, Server, test client, limits | 9 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
 | 5 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
 | 6 | M4 | global chain, middleware (static, logger, cors, ...) | 5 | `v test .` | scope (R4) |
-| 6b | M4 | request body: stream-ready source, `io.Writer`, multipart | 4 | `v test .` + `body_str` cost recorded | body path on the hot path |
+| 6b | M4 | request body: stream-ready source, `io.Writer`, multipart, JSON | 5 | `v test .` + `body_str` cost recorded | body path on the hot path |
 | 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
 | 8 | M4 | release 0.1.0 | 3 | API review, tag | — |
 
@@ -1379,18 +1379,23 @@ property: it can be written once, over a stream, or rewritten later.
 
 - [ ] **6b.3 `multipart/form-data`**
   An incremental parser over `io.Reader` that yields parts in wire order, all or nothing:
-  a malformed body is a `400`, never a truncated list. `c.req.multipart(opts) !Multipart`
-  with `MultipartOpts{max_parts, max_part_size, max_filename}` (zero = default, D82's
-  convention), `Part{name, file_name, content_type, size}` with a reader per part, and
-  `Part.save(dir) !string` that sanitises the file name. `vlib/mime/multipart` is not used:
-  it takes the whole body as a `string`, returns a list without an error, has no limits and
-  copies every part.
+  a malformed body is a `400`, never a truncated list. `c.req.multipart() !Multipart`,
+  `Part{name, file_name, content_type, data []u8}` and `Part.save(dir) !string` that
+  sanitises the file name. A buffered body is parsed in place, so a part is a view into the
+  adapter's slice and nothing is copied; a streamed body is read under the same
+  `max_body_size` the dispatcher applies, so there is no second set of limits and no
+  `MultipartOpts` (D127). `vlib/mime/multipart` is not used: it takes the whole body as a
+  `string`, returns a list without an error, has no limits and copies every part.
+
+  **Open:** whether a streamed part is materialised in memory like a buffered one, or
+  written to disk as it arrives, so an upload is bounded by the disk and not by
+  `max_body_size`.
 
   **Done when:** a chunked body split at every boundary offset parses identically, a
-  malformed body is a `400`, each limit is a `413`/`400` with its own code, `save` refuses a
-  name that escapes `dir`, and the parser is benchmarked as an `E*` fact.
+  malformed body is a `400`, an over-limit body is the `413` the dispatcher already owns,
+  `save` refuses a name that escapes `dir`, and the parser is benchmarked as an `E*` fact.
 
-  **Public API:** `Multipart`, `Part`, `MultipartOpts`, `Request.multipart`.
+  **Public API:** `Multipart`, `Part`, `Request.multipart`.
 
 - [ ] **6b.4 Body docs and example**
   A README section on reading a body (`body_str` vs `body_reader`) and
@@ -1402,6 +1407,26 @@ property: it can be written once, over a stream, or rewritten later.
 
   **Public API:** unchanged.
 
+- [ ] **6b.5 `Request.json` for a JSON body** (D128)
+  `user := c.req.json[User]()!` decodes the body as JSON without the copy a handler writes
+  by hand today, `json2.decode[User](c.req.body_str()!)`: a buffered body is decoded from a
+  view of the adapter's slice, a streamed one through `body_str`, which already reads under
+  the limit. The view stays internal — no `Request.body_view` — because the decoder is the
+  only consumer that needs it.
+
+  A body that is not JSON is a `400 invalid_json` of the framework's own, with the decoder's
+  message in the problem body, which `render_problem` shows only in dev: passing the
+  decoder's error through would answer a client's mistake with a `500`. The accessor
+  consumes the body exactly like `body_str`, whatever the source: a rule that depended on
+  which adapter is installed would make a handler that works on the buffered adapter break
+  on a streaming one, which is the move this phase exists for.
+
+  **Done when:** a buffered and a streamed body of the same bytes decode to the same value,
+  a malformed body is a `400 invalid_json` on both sources, the view path is measured as an
+  `E*` fact against the hand-written form, and `sizeof(Ctx)` is unchanged.
+
+  **Public API:** `Request.json`.
+
 **Gate**
 
 ```
@@ -1410,7 +1435,8 @@ v -prod run benchmarks/dispatch.v
 env VIX_BENCH=1 v -prod test query_bench_test.v
 ```
 
-**Size:** 6b.1 ~200 lines, 6b.2 ~40 lines, 6b.3 ~500 lines + tests, 6b.4 ~80 lines.
+**Size:** 6b.1 ~200 lines, 6b.2 ~40 lines, 6b.3 ~500 lines + tests, 6b.4 ~80 lines,
+6b.5 ~60 lines + tests.
 
 ---
 
@@ -1626,6 +1652,8 @@ gap; a phase with no decision is scope creep.
 | D124 the request body is a `BodySource`, read once | 6b.1 |
 | D125 a stream producer writes into `io.Writer` | 6b.2 |
 | D126 a streamed body is read into the string's own buffer | 6b.1 |
+| D127 the body limit is the only multipart limit | 6b.3 |
+| D128 a handler decodes a JSON body through `Request.json` | 6b.5 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
