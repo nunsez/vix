@@ -23,8 +23,10 @@ Run the gate from the repository root:
 v make.vsh check
 ```
 
-`make.vsh` runs `check-md`, `fmt -verify`, `vet -W` and `test` in that order. The flows are
-listed by `v make.vsh help`.
+`make.vsh` runs `no-thread-state`, `check-md`, `fmt -verify`, `vet -W` and `test` in that
+order; the flows are listed by `v make.vsh help`. `no-thread-state` fails on `__global`,
+`@[thread_local]` and `-enable-globals` in the tree: request state belongs to a request or an
+application value, never to the thread that happens to run it (D65).
 
 A test that needs a compilation mode declares it on the file, as V's own suite does: a
 `// vtest vflags: -prealloc` line makes the runner add the flag for that file only. The gate
