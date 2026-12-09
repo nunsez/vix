@@ -496,8 +496,11 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.req.app_ptr = a
 	c.req.raw = raw
 	// The body source belongs to one request, so a reused RawRequest must not
-	// carry the "already read" mark into the next one.
+	// carry the "already read" mark, the drain mark or the byte count into the
+	// next one.
 	c.req.raw.body_taken = false
+	c.req.raw.body_complete = false
+	c.req.raw.body_read = 0
 	defer {
 		a.finish(mut c)
 	}

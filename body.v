@@ -51,6 +51,67 @@ pub fn (r &RawRequest) body_length() i64 {
 	}
 }
 
+// body_drained reports whether the transport still holds bytes of this body. A
+// buffered body is already in the adapter's hands, so it is always drained; a
+// streamed one is drained once a read reached its end.
+//
+// It is the adapter's question, not the handler's. A handler that reads part of a
+// stream and returns leaves the rest on the wire, so an adapter that reuses the
+// connection must read it first; `body_taken` cannot answer this, because it is
+// true from the moment the body is handed out.
+pub fn (r &RawRequest) body_drained() bool {
+	match r.source {
+		Buffered {
+			return true
+		}
+		Streaming {
+			return r.body_complete
+		}
+	}
+}
+
+// discard_body reads and drops whatever the handler left of the body, so an
+// adapter that reuses the connection can do so. A buffered body needs nothing; a
+// streamed one is read to its end under `limits`, the same bound the handler saw,
+// and the bytes the handler already read count against it. An error means the
+// rest cannot be read safely — the body is over the limit or the transport failed
+// — and the connection must be closed instead of reused.
+//
+// The adapter calls it after the request ended, never a handler: `RawRequest` is
+// the transport's half of the request.
+pub fn (mut r RawRequest) discard_body(limits Limits) ! {
+	match r.source {
+		Buffered {
+			// The whole body is already in memory; nothing is left on the wire.
+			return
+		}
+		Streaming {
+			if r.body_complete {
+				return
+			}
+			// The limiter marks the body drained when it reaches the end, so the
+			// loop only has to read until the reader says it is over.
+			mut reader := io.Reader(&LimitReader{
+				stream: r.source.reader
+				limits: limits.resolved()
+				raw:    r
+			})
+			mut buf := []u8{len: body_chunk}
+			for {
+				n := reader.read(mut buf) or {
+					if err is io.Eof {
+						return
+					}
+					return err
+				}
+				if n == 0 {
+					return
+				}
+			}
+		}
+	}
+}
+
 // body_reader returns the request body as a stream. It is the only way to read a
 // body that must not be held in memory: a buffered body is served from the
 // adapter's slice, a streamed one straight from the transport.
@@ -93,6 +154,7 @@ pub fn (mut c Request) body_reader() !io.Reader {
 			return io.Reader(&LimitReader{
 				stream: c.raw.source.reader
 				limits: c.resolved_limits()
+				raw:    c.raw
 			})
 		}
 	}
@@ -272,20 +334,32 @@ fn (mut r SliceReader) read(mut buf []u8) !int {
 
 // LimitReader caps a streamed body at the application limit. It is the one place
 // the limit is enforced while reading, because the dispatcher's check runs before
-// a byte arrives and a stream may announce no length at all.
+// a byte arrives and a stream may announce no length at all. It is also the one
+// place that knows the body reached its end, so it marks the request drained
+// there.
 struct LimitReader {
 mut:
 	stream io.Reader
-	read   i64
-	limits Limits // resolved, so the check reads no defaults
+	limits Limits      // resolved, so the check reads no defaults
+	raw    &RawRequest // the request the read count and the drain mark belong to
 }
 
 fn (mut l LimitReader) read(mut buf []u8) !int {
 	mut stream := l.stream
-	n := stream.read(mut buf) or { return err }
-	l.read += n
-	if l.read > l.limits.max_body_size {
-		return error_body_too_large(l.read, l.limits.max_body_size)
+	n := stream.read(mut buf) or {
+		if err is io.Eof {
+			l.raw.body_complete = true
+		}
+		return err
+	}
+	l.raw.body_read += n
+	if l.raw.body_read > l.limits.max_body_size {
+		return error_body_too_large(l.raw.body_read, l.limits.max_body_size)
+	}
+	if n == 0 {
+		// A zero-byte read with no error is the end of the body, the same rule
+		// `io.read_all` follows.
+		l.raw.body_complete = true
 	}
 	return n
 }

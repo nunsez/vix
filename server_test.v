@@ -1,5 +1,6 @@
 module vix
 
+import io
 import os
 import sync.stdatomic
 import time
@@ -43,6 +44,11 @@ fn (mut f FakeServer) run(app &App, opts Options) ! {
 			return
 		}
 		f.responses << app.serve(raw)
+		// A transport that reuses a connection drains what the handler left of a
+		// streamed body, exactly as the `Server` contract requires.
+		if !raw.body_drained() {
+			raw.discard_body(f.opts.limits)!
+		}
 	}
 }
 
@@ -131,6 +137,50 @@ fn server_request(method string, path string) &RawRequest {
 		method: method.bytes()
 		path:   path.bytes()
 	}
+}
+
+// ServerReader is a streamed body the fake adapter hands to the application. It
+// lives here because V compiles every `_test.v` file separately, so it cannot
+// reuse the chunk reader of `body_test.v`.
+struct ServerReader {
+mut:
+	data []u8
+	pos  int
+}
+
+fn (mut r ServerReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+fn test_the_adapter_drains_a_body_the_handler_ignored() {
+	app := new(&ServerState{})
+	app.routes(fn (mut r Router) ! {
+		r.post('/upload', fn (mut c Ctx) ! {
+			c.resp.text('ignored')
+		})!
+	})!
+	mut body := ServerReader{
+		data: 'hello'.bytes()
+	}
+	server := &FakeServer{
+		requests: [&RawRequest{
+			method: 'POST'.bytes()
+			path:   '/upload'.bytes()
+			source: Streaming{
+				reader: &body
+				length: 5
+			}
+		}]
+	}
+	app.run(server)!
+	assert server.responses.len == 1, 'expected one response, got ${server.responses.len}'
+	assert server.responses[0].status == 200, 'expected 200, got ${server.responses[0].status}'
+	assert body.pos == body.data.len, 'the adapter must drain the body the handler did not read'
 }
 
 // server_body_text returns the text of a text body, or `''` for any other

@@ -228,6 +228,116 @@ fn test_body_length_is_the_buffer_or_the_declared_length() {
 	assert unknown.body_length() == -1
 }
 
+fn test_a_buffered_body_is_always_drained() {
+	// The whole body is in the adapter's hands, so the connection has nothing left
+	// of it whatever the handler read.
+	raw := &RawRequest{
+		source: Buffered{
+			data: 'hello'.bytes()
+		}
+	}
+	assert raw.body_drained()
+}
+
+fn test_a_stream_is_drained_only_after_it_reaches_its_end() {
+	mut chunk := ChunkReader{
+		data: 'hello world'.bytes()
+		size: 3
+	}
+	mut raw := body_streaming_request(mut chunk, 11)
+	assert !raw.body_drained(), 'nothing was read yet'
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	mut reader := c.req.body_reader() or { panic(err) }
+	mut buf := []u8{len: 4}
+	_ := reader.read(mut buf) or { panic(err) }
+	assert !raw.body_drained(), 'a partial read leaves the rest on the wire'
+	assert body_read_all(mut reader) == 'lo world'
+	assert raw.body_drained(), 'reading to the end drains the stream'
+}
+
+fn test_discard_body_reads_what_the_handler_left() {
+	mut chunk := ChunkReader{
+		data: 'hello world'.bytes()
+		size: 4
+	}
+	mut raw := body_streaming_request(mut chunk, 11)
+	assert !raw.body_drained()
+	raw.discard_body(Limits{})!
+	assert raw.body_drained()
+	assert chunk.pos == chunk.data.len, 'the adapter drained every byte'
+}
+
+fn test_discard_body_of_a_buffered_body_is_a_noop() {
+	mut raw := &RawRequest{
+		source: Buffered{
+			data: 'hello'.bytes()
+		}
+	}
+	assert raw.body_drained()
+	raw.discard_body(Limits{})!
+	assert raw.body_drained()
+}
+
+fn test_discard_body_stops_at_the_limit() {
+	mut chunk := ChunkReader{
+		data: '0123456789'.bytes()
+		size: 3
+	}
+	mut raw := body_streaming_request(mut chunk, -1)
+	limits := Limits{
+		max_body_size: 4
+	}
+	assert body_status_of(fn [raw, limits] () ! {
+		raw.discard_body(limits)!
+	}) == 413, 'an over-limit drain is the same 413 the handler would see'
+	assert !raw.body_drained(), 'a body over the limit leaves the connection unusable'
+}
+
+fn test_the_body_limit_is_shared_between_the_handler_and_the_drain() {
+	// A handler that reads a part of the body must not reset the budget: the
+	// limit belongs to the body, so the adapter's drain continues the count.
+	mut chunk := ChunkReader{
+		data: '0123456789'.bytes()
+		size: 3
+	}
+	mut raw := body_streaming_request(mut chunk, -1)
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	mut reader := c.req.body_reader() or { panic(err) }
+	mut buf := []u8{len: 3}
+	_ := reader.read(mut buf) or { panic(err) }
+	assert raw.body_read == 3
+	limits := Limits{
+		max_body_size: 4
+	}
+	assert body_status_of(fn [raw, limits] () ! {
+		raw.discard_body(limits)!
+	}) == 413, 'the drain continues the handler count, not a fresh budget'
+	assert !raw.body_drained()
+}
+
+fn test_a_reused_raw_request_rearms_the_drain_mark() {
+	app := body_app(1 << 20, fn (mut c Ctx) ! {
+		c.resp.text('ok')
+	})!
+	mut chunk := ChunkReader{
+		data: 'hi'.bytes()
+		size: 1
+	}
+	mut raw := body_streaming_request(mut chunk, 2)
+	raw.body_complete = true
+	assert body_reply_text(app.serve(raw)) == 'ok'
+	assert !raw.body_drained(), 'the mark of the previous request must not survive'
+	assert raw.body_read == 0, 'the read count of the previous request must not survive'
+}
+
 fn test_a_buffered_body_over_the_limit_is_a_413() {
 	app := body_app(4, fn (mut c Ctx) ! {
 		c.resp.text(c.req.body_str()!)

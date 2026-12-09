@@ -16,6 +16,12 @@ module vix
 // keep its own state safe for that. `App` answers the requests that still arrive
 // with a 503 and waits up to `shutdown_timeout` for the running ones before `run`
 // returns.
+//
+// A request body is read once, by the handler, so an adapter that streams one must
+// check `RawRequest.body_drained()` after the request: a false answer means the
+// handler left bytes on the wire, and the adapter must either read them with
+// `discard_body` or close the connection instead of reusing it. An adapter that
+// buffers the whole body before the handler runs has nothing left to drain.
 pub interface Server {
 mut:
 	run(app &App, opts Options) !

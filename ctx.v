@@ -28,6 +28,15 @@ pub mut:
 	// is read once, and the flag is what turns a second read into an error instead
 	// of an empty one.
 	body_taken bool
+mut:
+	// body_complete records that a streamed body was read to its end, so nothing
+	// of it is left on the wire. It is private because only the core sets it; an
+	// adapter reads it through `body_drained`.
+	body_complete bool
+	// body_read is how many bytes of a streamed body were read, across every
+	// reader the request handed out. The limit belongs to the body, so a handler
+	// that reads a part and an adapter that drains the rest spend one budget.
+	body_read i64
 }
 
 // Request is the input half of a `Ctx`: the borrowed adapter data, the path and

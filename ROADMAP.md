@@ -1458,6 +1458,23 @@ property: it can be written once, over a stream, or rewritten later.
 
   **Public API:** `Request.json`.
 
+- [x] **6b.6 Body drain contract** (D130)
+  A streamed body is handed to the handler, not necessarily read to its end, so an adapter
+  that reuses a connection must know what is left on the wire and have a way to drop it.
+  `RawRequest.body_drained()` answers the first question and
+  `RawRequest.discard_body(limits)` the second; `LimitReader` marks the body drained at its
+  end and never on the limit error, and `serve_into` re-arms the mark per request. The
+  `Server` contract now says that an adapter must drain or close, and `FakeServer` in
+  `server_test.v` does exactly that.
+
+  **Done when:** a partial read is not drained, reading to the end is, `discard_body` reads
+  the rest, an over-limit drain is the `413` the handler would see, and the mark does not
+  survive a reused `RawRequest`, and the body limit is one budget across the handler's read and
+  the drain. — met by `body_test.v` and `server_test.v`; `RawRequest` grows to 272 B and
+  `serve_into` stays at 197–199 ns (E151).
+
+  **Public API:** `RawRequest.body_drained`, `RawRequest.discard_body`.
+
 **Gate**
 
 ```
@@ -1467,7 +1484,7 @@ env VIX_BENCH=1 v -prod test query_bench_test.v
 ```
 
 **Size:** 6b.1 ~200 lines, 6b.2 ~40 lines, 6b.3 ~500 lines + tests, 6b.4 ~80 lines,
-6b.5 ~60 lines + tests.
+6b.5 ~60 lines + tests, 6b.6 ~40 lines + tests.
 
 ---
 
@@ -1566,6 +1583,7 @@ and covered by a test. Remove what
 | request scratch as a public feature | D30 |
 | `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
 | per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
+| disk-backed uploads: a streaming transport, parts spilled to temp files, the `Part` shape and file ownership | D127, D130 |
 | green threads (M:N): arena and `scratch` become per-task, `scratch` a leased slot | D65, R9 |
 | ranged `File` body — a slice a handler chooses, with `Content-Length` and sendfile (see below) | D90, E133 |
 | arena helpers in the core, so a second adapter does not re-implement the `-prealloc` lifecycle | D87, adapter #2 |
@@ -1685,6 +1703,7 @@ gap; a phase with no decision is scope creep.
 | D126 a streamed body is read into the string's own buffer | 6b.1 |
 | D127 the body limit is the only multipart limit | 6b.3 |
 | D128 a handler decodes a JSON body through `Request.json` | 6b.5 |
+| D130 a streamed body reports whether it was drained; the adapter drains or closes | 6b.6 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

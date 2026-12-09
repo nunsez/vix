@@ -67,10 +67,10 @@ fn test_ctx_size() {
 }
 
 fn test_raw_request_size() {
-	// Four borrowed slices, the body source and the header count the adapter
-	// supplies. `BodySource` is a sumtype, so it is 16-byte aligned inside the
-	// struct: 56 B for the type and 8 B of padding after the count and the flag.
-	assert sizeof(RawRequest) == 264
+	// Four borrowed slices, the body source, the header count the adapter
+	// supplies, the two body flags and the read count. `BodySource` is a sumtype,
+	// so it is 16-byte aligned inside the struct.
+	assert sizeof(RawRequest) == 272
 	assert sizeof(BodySource) == 56
 }
 
