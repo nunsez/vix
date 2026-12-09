@@ -538,3 +538,68 @@ fn test_the_global_chain_is_composed_once() {
 	}
 	assert counter.count == 1, 'the chain must be composed once, got ${counter.count}'
 }
+
+// AppSetupBuf is the scratch a global middleware reads, to prove the lease is taken
+// before the user chain.
+struct AppSetupBuf {
+mut:
+	touched int
+}
+
+fn (mut b AppSetupBuf) reset() {
+	b.touched = 0
+}
+
+fn app_setup_middleware(key ScratchKey) Middleware {
+	return fn [key] (next Handler) Handler {
+		return fn [key, next] (mut c Ctx) ! {
+			assert c.req.remaining() > 0, 'the deadline must be set before the middleware'
+			mut buf := c.scratch[AppSetupBuf](key)
+			buf.touched++
+			next(mut c)!
+		}
+	}
+}
+
+fn test_a_global_middleware_sees_the_deadline_and_the_scratch() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	key := app.scratch[AppSetupBuf](
+		factory: fn () Resettable {
+			return &AppSetupBuf{}
+		}
+	)
+	app.routes(fn [key] (mut r Router) ! {
+		r.use(app_setup_middleware(key))
+		r.get('/x', app_ok_handler)!
+	})!
+	resp := app.serve(raw_request('GET', '/x'))
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+}
+
+fn app_short_circuit_middleware() Middleware {
+	return fn (next Handler) Handler {
+		return fn (mut c Ctx) ! {
+			c.resp.text('short')
+		}
+	}
+}
+
+fn test_a_short_circuit_releases_the_concurrency_slot() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.configure(
+		limits: Limits{
+			max_concurrent: 1
+		}
+	)
+	app.routes(fn (mut r Router) ! {
+		r.use(app_short_circuit_middleware())
+		r.get('/x', app_ok_handler)!
+	})!
+	assert app.serve(raw_request('GET', '/x')).status == 200
+	resp := app.serve(raw_request('GET', '/x'))
+	assert resp.status == 200, 'the short-circuit must release the slot, got ${resp.status}'
+}

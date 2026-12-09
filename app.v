@@ -71,13 +71,14 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 }
 
 // compose_chain builds the global chain once, after registration: the core recover
-// frame, then every middleware `Router.use` added, around the terminal that enforces
-// the limits and dispatches. It runs once per registration phase, never per request,
-// and a second `routes` call rebuilds it so a later `use` reaches the routes that were
-// already registered.
+// frame, the per-request setup, then every middleware `Router.use` added, around the
+// terminal that enforces the limits and dispatches. It runs once per registration
+// phase, never per request, and a second `routes` call rebuilds it so a later `use`
+// reaches the routes that were already registered.
 fn (mut a App) compose_chain() {
-	mut chain := []Middleware{cap: a.router.global.len + 1}
+	mut chain := []Middleware{cap: a.router.global.len + 2}
 	chain << a.core_recover()
+	chain << a.core_setup()
 	chain << a.router.global
 	a.chain = compose(chain, a.serve_terminal)
 }
@@ -394,6 +395,40 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 	return c.resp.snapshot()
 }
 
+// core_setup is the per-request setup a middleware may depend on: the deadline, the
+// concurrency slot and the scratch lease. It runs after the recover frame and before
+// any user middleware, so a global middleware can read `remaining()` and
+// `scratch[T]()`, and so the concurrency limit bounds the whole chain, including a
+// middleware that answers without calling `next`.
+//
+// The slot and the lease are returned in a `defer`, so a short-circuit or an unwind
+// still releases them. A request that finds every slot taken is a 503 returned here,
+// before user middleware: the load shedder must not run the work it is shedding.
+fn (a &App) core_setup() Middleware {
+	return fn [a] (next Handler) Handler {
+		return fn [a, next] (mut c Ctx) ! {
+			limits := a.limits
+			if !a.acquire(limits.max_concurrent) {
+				return limits.busy_error()
+			}
+			defer {
+				a.release()
+			}
+			c.req.deadline = time.sys_mono_now() + u64(limits.request_timeout)
+			mut pool := &a.pool
+			// The release is registered before the lease, so a slot factory that panics
+			// still returns the slot the pool may have taken. A nil pointer is the no-key
+			// case.
+			defer {
+				pool.release(c.req.scratch_ptr)
+				c.req.scratch_ptr = unsafe { nil }
+			}
+			c.req.scratch_ptr = pool.lease()
+			next(mut c)!
+		}
+	}
+}
+
 // serve_into is `serve` for a caller that owns the context: it resets `c`, points
 // it at `raw`, resolves the method, runs the global chain and marks the context
 // expired once the response is built, so a retained `&Ctx` cannot read request data
@@ -401,8 +436,10 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 //
 // The global chain wraps the terminal that enforces the limits and dispatches, so a
 // middleware installed with `Router.use` sees every request: a 404, a 405, the
-// automatic `OPTIONS`, a limit rejection and a shutdown 503 included. The route
-// chain still runs only on a match, and `on_status` runs after everything else.
+// automatic `OPTIONS`, a limit rejection and a shutdown 503 included. The deadline,
+// the concurrency slot and the scratch lease are set up before the user middleware,
+// so a middleware can read `remaining()` and `scratch[T]()`. The route chain still
+// runs only on a match, and `on_status` runs after everything else.
 //
 // A request whose method the router does not know is rendered before the chain and
 // enters no middleware, because the method is what a middleware inspects.
@@ -436,9 +473,9 @@ fn (a &App) finish(mut c Ctx) {
 }
 
 // serve_terminal is the end of the global chain: it refuses a request during a
-// shutdown, enforces the limits, takes the concurrency slot, leases the scratch slot
-// and dispatches. Both slots are returned in a `defer`, because an inner recover
-// middleware may swallow the unwind that a panic used to stop here.
+// shutdown, enforces the limits and dispatches. The concurrency slot, the deadline
+// and the scratch lease are already set up by `core_setup`, before the user
+// middleware.
 fn (a &App) serve_terminal(mut c Ctx) ! {
 	if stdatomic.load_u64(&a.stopping) != 0 {
 		return fail(
@@ -462,21 +499,6 @@ fn (a &App) serve_terminal(mut c Ctx) ! {
 	if err := limits.body_error(i64(raw.body.len)) {
 		return err
 	}
-	if !a.acquire(limits.max_concurrent) {
-		return limits.busy_error()
-	}
-	defer {
-		a.release()
-	}
-	c.req.deadline = time.sys_mono_now() + u64(limits.request_timeout)
-	mut pool := &a.pool
-	// The release is registered before the lease, so a slot factory that panics still
-	// returns the slot the pool may have taken. A nil pointer is the no-key case.
-	defer {
-		pool.release(c.req.scratch_ptr)
-		c.req.scratch_ptr = unsafe { nil }
-	}
-	c.req.scratch_ptr = pool.lease()
 	a.dispatch_into(mut c) or {
 		if c.req.timed_out() {
 			return a.limits.timeout_error()
