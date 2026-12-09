@@ -29,13 +29,16 @@ pub enum Env {
 // HttpError is a failure a handler returns to be rendered: an HTTP status, a
 // machine-readable code, the status class and a human message. It implements
 // `IError` through `msg()` and `code()`, so it propagates with `!` like any
-// other error and is recoverable with `err is HttpError`.
+// other error and is recoverable with `err is HttpError`. `allow` is the `Allow`
+// value a 405 carries; the renderer writes it after it trims the response, so the
+// header survives without committing the block.
 pub struct HttpError implements IError {
 pub:
 	status  int
 	code    string
 	kind    string
 	message string
+	allow   string
 }
 
 // msg returns the human message; it is the `IError` method.
@@ -57,6 +60,7 @@ pub:
 	status  int = 500
 	code    string
 	message string
+	allow   string
 }
 
 // fail builds an error for a handler to return. `kind` is derived from the
@@ -68,6 +72,7 @@ pub fn fail(opts FailOpts) HttpError {
 		code:    opts.code
 		kind:    status_kind(opts.status)
 		message: opts.message
+		allow:   opts.allow
 	}
 }
 
@@ -107,6 +112,7 @@ fn render(err IError, opts RenderOpts) Reply {
 			code:    'internal'
 			kind:    status_kind(500)
 			message: err.msg()
+			allow:   ''
 		}
 	}
 	message := if opts.env == .dev { e.message } else { '' }
@@ -131,9 +137,13 @@ fn render(err IError, opts RenderOpts) Reply {
 //
 // A header written through `Response.keep_header` or marked by
 // `Response.commit` survives, because it belongs to the answer and not to the
-// failed handler.
+// failed handler. The `Allow` of a 405 is written from `HttpError.allow` after the
+// trim, so it survives without committing the block.
 pub fn (mut c Ctx) render_error(err IError) {
 	c.resp.headers.trim(c.resp.committed)
+	if err is HttpError && err.allow != '' {
+		c.resp.append_header(.allow, err.allow) or {}
+	}
 	c.resp.content_type_set = false
 	env := if isnil(c.req.app_ptr) { Env.dev } else { c.req.app_ptr.env }
 	out := render(err, accept: c.req.header(.accept), env: env)

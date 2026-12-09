@@ -646,13 +646,14 @@ fn (a &App) dispatch_into(mut c Ctx) ! {
 				c.resp.append_header(.allow, allow)!
 				return
 			}
-			// The header is committed, because the renderer runs after the chain and trims
-			// the block back to the mark.
-			c.resp.keep_header(.allow, allow)!
+			// The renderer writes `Allow` from the error after it trims the block, so
+			// the header survives without committing what a middleware wrote before
+			// `next`.
 			return fail(
 				status:  405
 				code:    'method_not_allowed'
 				message: 'route does not accept ${method.str()}'
+				allow:   allow
 			)
 		}
 		.not_found {

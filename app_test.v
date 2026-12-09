@@ -611,3 +611,23 @@ fn test_a_short_circuit_releases_the_concurrency_slot() {
 	resp := app.serve(raw_request('GET', '/x'))
 	assert resp.status == 200, 'the short-circuit must release the slot, got ${resp.status}'
 }
+
+fn test_a_405_carries_allow_without_committing_the_block() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.use(fn (next Handler) Handler {
+			return fn [next] (mut c Ctx) ! {
+				c.resp.append_header_custom('X-Mw', '1') or {}
+				next(mut c)!
+			}
+		})
+		r.get('/x', app_ok_handler)!
+	})!
+	mut c := Ctx{}
+	app.serve_into(mut c, raw_request('POST', '/x'))
+	assert c.resp.status == 405, 'expected 405, got ${c.resp.status}'
+	assert c.resp.header(.allow) == 'GET, OPTIONS', 'expected Allow, got ${c.resp.header(.allow)}'
+	assert c.resp.header_custom('X-Mw') == '', 'an uncommitted middleware header must not survive a 405'
+}
