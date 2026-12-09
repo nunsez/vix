@@ -65,19 +65,20 @@ pub:
 	request_id_header string = 'X-Request-Id'
 }
 
-// new returns a middleware that reports every request that reaches the chain: the
-// method, the concrete path, the matched route pattern, the request id, the status of
-// the answer, the duration of the chain, the length of a text body and the error
-// message, if any.
+// new returns a middleware that reports every request that enters the chain it is
+// installed in: the method, the concrete path, the matched route pattern, the request
+// id, the status of the answer, the duration of the chain, the length of a text body
+// and the error message, if any.
 //
 // The id is the response header first and the request header second, so a middleware
 // or a handler that generates an id and writes it to the response is reported with
 // the id it advertised, while a request from a proxy that already set the header is
 // reported with the proxy's id. The logger never generates one.
 //
-// A request that never enters a chain — a 404, a 405, a limit rejection, a request
-// refused during shutdown — is not logged: the middleware runs only for a matched
-// route. `App.on_status` is the hook that sees every response.
+// Installed with `Router.use`, the chain wraps the whole dispatch, so the logger also
+// reports a 404, a 405, the automatic `OPTIONS`, a limit rejection and a request
+// refused during shutdown. Installed on a group, it sees only the matched routes of
+// that group. `App.on_status` is the hook that sees every response in either case.
 //
 // A panic is logged as a 500 with the panic message and then re-panicked, so the
 // framework still renders its own 500 and reports the panic where it always did. The
@@ -104,7 +105,6 @@ pub fn new(opts LogOpts) vix.Middleware {
 			mut entry := LogEntry{
 				method: c.req.method().str()
 				path:   c.req.path()
-				route:  c.req.route()
 			}
 			// A panic unwinds past a middleware, so without this frame the request that
 			// failed hardest would be the one the log never mentions. The frame costs a
@@ -156,8 +156,10 @@ fn log_body_bytes(c &vix.Ctx) int {
 }
 
 // log_finish fills the fields that are read after the chain returns, so the success
-// path and the error path report the same thing.
+// path and the error path report the same thing. The route pattern is one of them: a
+// global logger runs before the match, so it reads the pattern only after `next`.
 fn log_finish(mut entry LogEntry, c &vix.Ctx, header string, start u64) {
+	entry.route = c.req.route()
 	entry.duration = time.Duration(time.sys_mono_now() - start)
 	entry.request_id = log_request_id(c, header)
 }

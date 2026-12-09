@@ -124,12 +124,13 @@ fn test_the_header_name_is_configurable() {
 	assert r.header_custom('X-Request-Id') == '', 'expected no default header, got "${r.header_custom('X-Request-Id')}"'
 }
 
-fn test_a_request_that_matches_no_route_has_no_id() {
+fn test_a_request_that_matches_no_route_still_gets_an_id() {
 	app := id_app(RequestIdOpts{})!
 	mut client := test.new(app)
 	r := client.get('/missing')
 	assert r.status() == 404, 'expected 404, got ${r.status()}'
-	assert r.header_custom('X-Request-Id') == '', 'expected no id outside the chain, got "${r.header_custom('X-Request-Id')}"'
+	id := r.header_custom('X-Request-Id')
+	assert id.len == 36, 'expected an id on a 404, got "${id}"'
 }
 
 fn test_a_bad_header_name_is_rejected() {

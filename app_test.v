@@ -355,3 +355,186 @@ fn test_new_sets_the_keepalive_anchor() {
 	// scans the `App.user_state_ptr` pointer conservatively.
 	assert !isnil(app.keepalive), 'new must anchor the user app'
 }
+
+// AppRecorder keeps the path of every request the global middleware saw, so a test
+// proves a request that matches no route still enters the chain.
+struct AppRecorder {
+mut:
+	paths []string
+}
+
+fn (mut r AppRecorder) record(path string) {
+	r.paths << path
+}
+
+fn app_recording_middleware(rec &AppRecorder) Middleware {
+	return fn [rec] (next Handler) Handler {
+		return fn [rec, next] (mut c Ctx) ! {
+			rec.record(c.req.path())
+			next(mut c)!
+		}
+	}
+}
+
+fn app_with_recorder(rec &AppRecorder) !&App {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn [rec] (mut r Router) ! {
+		r.use(app_recording_middleware(rec))
+		r.get('/x', app_ok_handler)!
+	})!
+	return app
+}
+
+fn test_a_global_middleware_sees_a_404() {
+	rec := &AppRecorder{}
+	app := app_with_recorder(rec)!
+	resp := app.serve(raw_request('GET', '/missing'))
+	assert resp.status == 404, 'expected 404, got ${resp.status}'
+	assert rec.paths == ['/missing'], 'expected the 404 in the chain, got ${rec.paths}'
+}
+
+fn test_a_global_middleware_sees_a_405() {
+	rec := &AppRecorder{}
+	app := app_with_recorder(rec)!
+	resp := app.serve(raw_request('POST', '/x'))
+	assert resp.status == 405, 'expected 405, got ${resp.status}'
+	assert rec.paths == ['/x'], 'expected the 405 in the chain, got ${rec.paths}'
+}
+
+fn test_a_global_middleware_sees_the_automatic_options() {
+	rec := &AppRecorder{}
+	app := app_with_recorder(rec)!
+	resp := app.serve(raw_request('OPTIONS', '/x'))
+	assert resp.status == 204, 'expected 204, got ${resp.status}'
+	assert rec.paths == ['/x'], 'expected the OPTIONS in the chain, got ${rec.paths}'
+}
+
+fn test_a_global_middleware_sees_a_limit_rejection() {
+	rec := &AppRecorder{}
+	app := app_with_recorder(rec)!
+	app.configure(
+		limits: Limits{
+			max_body_size: 4
+		}
+	)
+	mut raw := raw_request('POST', '/x')
+	raw.body = []u8{len: 8}
+	resp := app.serve(raw)
+	assert resp.status == 413, 'expected 413, got ${resp.status}'
+	assert rec.paths == ['/x'], 'expected the 413 in the chain, got ${rec.paths}'
+}
+
+fn test_a_global_middleware_sees_a_shutdown_refusal() {
+	rec := &AppRecorder{}
+	app := app_with_recorder(rec)!
+	app.stop()!
+	resp := app.serve(raw_request('GET', '/x'))
+	assert resp.status == 503, 'expected 503, got ${resp.status}'
+	assert rec.paths == ['/x'], 'expected the 503 in the chain, got ${rec.paths}'
+}
+
+// AppPanicLog counts the panics a user recover middleware caught.
+struct AppPanicLog {
+mut:
+	count int
+}
+
+fn (mut p AppPanicLog) hit() {
+	p.count++
+}
+
+fn app_recover_middleware(log &AppPanicLog) Middleware {
+	return fn [log] (next Handler) Handler {
+		return fn [log, next] (mut c Ctx) ! {
+			defer {
+				if msg := recover() {
+					log.hit()
+					c.render_error(fail(
+						status:  500
+						code:    'internal'
+						message: msg
+					))
+				}
+			}
+			next(mut c)!
+		}
+	}
+}
+
+fn test_a_global_recover_middleware_sees_a_chain_panic() {
+	log := &AppPanicLog{}
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn [log] (mut r Router) ! {
+		r.use(app_recover_middleware(log))
+		r.get('/panic', fn (mut _ Ctx) ! {
+			panic('boom from the route chain')
+		})!
+	})!
+	resp := app.serve(raw_request('GET', '/panic'))
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+	assert log.count == 1, 'expected the middleware to catch the panic, got ${log.count}'
+}
+
+fn test_the_default_frame_still_answers_a_panic() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/panic', fn (mut _ Ctx) ! {
+			panic('boom without a recover middleware')
+		})!
+	})!
+	resp := app.serve(raw_request('GET', '/panic'))
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+}
+
+fn test_use_after_a_route_reaches_that_route() {
+	rec := &AppRecorder{}
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn [rec] (mut r Router) ! {
+		r.get('/x', app_ok_handler)!
+		r.use(app_recording_middleware(rec))
+	})!
+	assert app.serve(raw_request('GET', '/x')).status == 200
+	assert rec.paths == ['/x'], 'expected a later use to wrap the route, got ${rec.paths}'
+}
+
+// AppComposeCounter counts how often a middleware factory ran, which is how many
+// times the chain was composed.
+struct AppComposeCounter {
+mut:
+	count int
+}
+
+fn (mut c AppComposeCounter) inc() {
+	c.count++
+}
+
+fn app_counting_middleware(counter &AppComposeCounter) Middleware {
+	counter.inc()
+	return fn (next Handler) Handler {
+		return next
+	}
+}
+
+fn test_the_global_chain_is_composed_once() {
+	counter := &AppComposeCounter{}
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn [counter] (mut r Router) ! {
+		r.use(app_counting_middleware(counter))
+		r.get('/x', app_ok_handler)!
+	})!
+	assert counter.count == 1, 'expected one composition, got ${counter.count}'
+	for _ in 0 .. 100 {
+		app.serve(raw_request('GET', '/x'))
+	}
+	assert counter.count == 1, 'the chain must be composed once, got ${counter.count}'
+}

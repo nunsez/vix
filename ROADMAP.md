@@ -57,7 +57,7 @@ Global rules:
 | 3 | M2 | groups, pipelines, controllers, middleware order | 4 | 3 middleware layers ≈ 9 ns | chain composed twice |
 | 4 | M3 | App, options, Server, test client, limits | 9 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
 | 5 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
-| 6 | M4 | middleware (static, logger, cors, ...) | 4 | `v test .` | scope (R4) |
+| 6 | M4 | global chain, middleware (static, logger, cors, ...) | 5 | `v test .` | scope (R4) |
 | 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
 | 8 | M4 | release 0.1.0 | 3 | API review, tag | — |
 
@@ -1121,7 +1121,9 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   and `fasthttp` recovers nothing, so a forgotten middleware would take the process down. The
   other half of the task, a logged stack trace, is not available at all: `recover()` returns
   only the message (E107). A group that wants its own answer installs ten lines of user code,
-  shown in `README.md`.
+  shown in `README.md`. 6.4b revisits the coverage half: with the global chain the core frame
+  becomes the head of that chain, so a recover policy sits inside it, catches first and still
+  loses no path. The package stays removed until a decision reinstates it.
 
 - [x] **6.4a `request_id/`**
   A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
@@ -1142,13 +1144,55 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
   **Public API:** `new`, `RequestIdOpts`, `Response.commit`, `Response.keep_header`,
   `Response.keep_header_custom`, and `vix.uuidv7` (`Generator`, `new`, `next`).
 
-- [ ] **6.4b `cors/`**
+- [x] **6.4b Global chain**
+  `Router.use` middleware run **around the dispatcher** instead of being baked into every route
+  chain, so a request that matches no route still enters them: a 404, a 405, the automatic
+  `OPTIONS`, a limit rejection and a shutdown 503. This is the change `cors` (6.4c) needs, because
+  the dispatcher answers `OPTIONS` for a known path without entering a chain (D88).
+
+  - `compose` runs once, after registration: `compose([core_recover] + r.global, terminal)`.
+    `compose_route` no longer prepends `r.global`, so a global middleware does not run twice and
+    the chain is still assembled at registration (D43, E64).
+  - The terminal is the current body of `serve_into` — the shutdown check, the limits, the
+    concurrency slot and `dispatch_guarded` — so a middleware that short-circuits before it takes
+    no slot. `on_status` and the expiry mark stay outside the chain.
+  - `method_from(raw.method)` moves **before** the chain: `c.req.method` is set in `dispatch_into`
+    today, so a middleware would otherwise see `.get` on an `OPTIONS` request. A method the router
+    does not know is rendered before the chain and enters no middleware.
+  - The core recover frame moves from `dispatch_guarded` to the head of the composed chain, so a
+    user recover middleware installed globally catches first while the default frame stays the
+    last resort — `fasthttp` recovers nothing. The scratch and concurrency slots are released in a
+    `defer` in the terminal, because an inner recover can now swallow the unwind.
+  - `Router.use` after a route was registered now reaches that route too. The current rule ("add
+    middleware before routes") is replaced and the doc comment says so.
+
+  Adds a decision that supersedes the `r.global` half of D43, the `OPTIONS` clause of D88, the
+  frame placement of D113 and the "never enters a chain" clauses of D106 and D114.
+
+  **Done when:** a 404, a 405, an automatic `OPTIONS` and a limit rejection each enter a global
+  middleware; the chain is still composed once; a recover middleware sees a panic from a route
+  chain and the default frame still answers when none is installed; the in-process request
+  benchmark shows no regression beyond the noise.
+
+  **Public API:** unchanged (the behaviour of `Router.use` changes).
+
+  Delivered as `App.chain` and `compose_chain` in `app.v`: `compose_route` lost `r.global`, the
+  terminal returns the error and `serve_into` renders it once, and the core recover frame is the
+  head of the chain. `method_from` runs before the chain, the 405 commits `Allow`, and both slots
+  are released in a `defer` because an inner recover can swallow the unwind. `app_test.v` covers
+  a 404, a 405, the automatic `OPTIONS`, a 413, a 503, a user recover middleware, the default
+  frame and one composition; the logger and `request_id` tests now assert that a 404 is seen.
+  The in-process request is 184 ns against 192 ns (E145).
+
+- [ ] **6.4c `cors/`** — blocked by 6.4b.
   A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
-  `pub fn new(opts CorsOpts) vix.Middleware`, called as `cors.new(...)`.
+  `pub fn new(opts CorsOpts) vix.Middleware`, called as `cors.new(...)`. A preflight reaches the
+  chain only once global middleware wraps the dispatcher, so this lands after 6.4b and the test
+  needs no `OPTIONS` route.
 
   **Done when:** it has a test that covers a preflight `OPTIONS`.
 
-- [ ] **6.4c `timeout/`**
+- [ ] **6.4d `timeout/`**
   A factory returning `vix.Middleware`, configured through an `@[params]` struct (E63):
   `pub fn new(opts TimeoutOpts) vix.Middleware`, called as `timeout.new(...)`.
 
@@ -1246,9 +1290,10 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
 ```
 v test .
+v -prod run benchmarks/middleware.v
 ```
 
-**Size:** ~600 lines + ~500 lines of tests.
+**Size:** ~700 lines + ~600 lines of tests.
 
 ---
 
@@ -1424,7 +1469,7 @@ gap; a phase with no decision is scope creep.
 | D39 partial naming, route_id | 6.2 |
 | D40 per-module enums | 2.4 |
 | D41 relative enum paths | 2.4 |
-| D42 third-party middleware | 6.4a–c, 7.1 |
+| D42 third-party middleware | 6.4a, 6.4c–d, 7.1 |
 | D43 chain composed once | 1.9, 3.2 |
 | D44 coupling to vix types | 1.9 |
 | D45 one core module | 1–3 |
@@ -1458,6 +1503,7 @@ gap; a phase with no decision is scope creep.
 | D91 header spellings come from HeaderName, request_header is public | 5.7 |
 | D113 panic recovery stays in the dispatcher, no `recover` middleware | 4.9, 6.3 (removed) |
 | D114 request id middleware, durable response headers, `vix.uuidv7` | 6.4a |
+| D115 global middleware wraps the dispatcher | 6.4b |
 
 ## Deferred design note — OpenAPI (v0.2)
 

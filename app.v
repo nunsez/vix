@@ -22,6 +22,7 @@ const drain_poll_interval = 1 * time.millisecond
 pub struct App {
 mut:
 	router         Router
+	chain          Handler = unsafe { nil }
 	user_state_ptr voidptr
 	keepalive      fn () = unsafe { nil }
 	opts           Options
@@ -46,12 +47,14 @@ mut:
 // closure, so the garbage collector keeps the struct alive even when the caller
 // holds only the `App`; the struct itself must be `@[heap]`.
 pub fn new[A](app &A) &App {
-	return &App{
+	mut a := &App{
 		user_state_ptr: voidptr(app)
 		router:         new_router()
 		keepalive:      fn [app] [A]() {}
 		limits:         Limits{}.resolved()
 	}
+	a.compose_chain()
+	return a
 }
 
 // routes registers the routes of the application. The closure returns an error,
@@ -64,6 +67,36 @@ pub fn new[A](app &A) &App {
 //	})!
 pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 	f(mut a.router)!
+	a.compose_chain()
+}
+
+// compose_chain builds the global chain once, after registration: the core recover
+// frame, then every middleware `Router.use` added, around the terminal that enforces
+// the limits and dispatches. It runs once per registration phase, never per request,
+// and a second `routes` call rebuilds it so a later `use` reaches the routes that were
+// already registered.
+fn (mut a App) compose_chain() {
+	mut chain := []Middleware{cap: a.router.global.len + 1}
+	chain << a.core_recover()
+	chain << a.router.global
+	a.chain = compose(chain, a.serve_terminal)
+}
+
+// core_recover is the default panic frame, at the head of the global chain so a user
+// recover middleware installed through `Router.use` catches first and this one remains
+// the last resort: `fasthttp` recovers nothing, so a request must never take the
+// process down when no middleware is installed.
+fn (a &App) core_recover() Middleware {
+	return fn [a] (next Handler) Handler {
+		return fn [a, next] (mut c Ctx) ! {
+			defer {
+				if msg := recover() {
+					a.panic_response(mut c, msg)
+				}
+			}
+			next(mut c)!
+		}
+	}
 }
 
 // path_for returns the absolute path of a named route, with every `{param}` and
@@ -362,93 +395,96 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 }
 
 // serve_into is `serve` for a caller that owns the context: it resets `c`, points
-// it at `raw`, enforces the request limits and marks it expired once the response
-// is built, so a retained `&Ctx` cannot read request data that the adapter has
-// already reused.
+// it at `raw`, resolves the method, runs the global chain and marks the context
+// expired once the response is built, so a retained `&Ctx` cannot read request data
+// that the adapter has already reused.
 //
-// A request that violates a limit never reaches the chain: an oversized body is a
-// 413, an oversized header block or too many headers is a 431, a request that
-// finds every concurrency slot taken a 503 and a request that outlives its
-// deadline a 504. Every limit is checked here, before the match, and the error is
-// rendered by the same renderer as any other failure.
+// The global chain wraps the terminal that enforces the limits and dispatches, so a
+// middleware installed with `Router.use` sees every request: a 404, a 405, the
+// automatic `OPTIONS`, a limit rejection and a shutdown 503 included. The route
+// chain still runs only on a match, and `on_status` runs after everything else.
 //
-// A request that reaches the chain also leases one scratch slot for the handler
-// and returns it before the response hooks run, so `ctx.scratch` is valid
-// exactly where the handler runs. The lease and the call are one guarded region,
-// so a panicking slot factory is a 500 like any other failure.
+// A request whose method the router does not know is rendered before the chain and
+// enters no middleware, because the method is what a middleware inspects.
 //
-// A request that arrives after `stop` started is refused with a 503 without
-// touching the chain, and a panic anywhere below this point is rendered as a 500
-// instead of reaching the adapter. Every response, on every path, passes through
-// the `on_status` hook once.
 pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.reset()
 	c.req.app_ptr = a
 	c.req.raw = raw
-	if stdatomic.load_u64(&a.stopping) != 0 {
+	method := method_from(raw.method.bytestr()) or {
 		a.fail_response(mut c, fail(
-			status:  503
-			code:    'shutting_down'
-			message: 'server is shutting down'
+			status:  405
+			code:    'method_not_allowed'
+			message: err.msg()
 		))
-	} else {
-		limits := a.limits
-		count := if raw.header_count > 0 {
-			raw.header_count
-		} else if headers_cannot_exceed(raw.headers.len, limits.max_header_count) {
-			0
-		} else {
-			header_count_upto(raw.headers, limits.max_header_count)
-		}
-		if err := limits.headers_error(count, raw.headers.len) {
-			a.fail_response(mut c, err)
-		} else if err := limits.body_error(i64(raw.body.len)) {
-			a.fail_response(mut c, err)
-		} else if !a.acquire(limits.max_concurrent) {
-			a.fail_response(mut c, limits.busy_error())
-		} else {
-			c.req.deadline = time.sys_mono_now() + u64(limits.request_timeout)
-			a.dispatch_guarded(mut c, raw)
-			// The slot is returned in a straight line, next to the concurrency slot and
-			// for the same reason: the panic guard above never lets an unwind past it. A
-			// lease that panicked before assigning leaves `scratch_ptr` nil, so the release
-			// is a no-op and the concurrency slot is still returned.
-			mut pool := &a.pool
-			pool.release(c.req.scratch_ptr)
-			c.req.scratch_ptr = unsafe { nil }
-			a.release()
-		}
+		a.finish(mut c)
+		return
 	}
+	c.req.method = method
+	a.chain(mut c) or { a.fail_response(mut c, err) }
+	a.finish(mut c)
+}
+
+// finish runs the response hook and sets the expiry mark on the single path out of a
+// request. The hook has its own recover frame, so a panicking hook cannot skip the
+// mark.
+fn (a &App) finish(mut c Ctx) {
 	if a.status_fn != unsafe { nil } {
 		a.status_guarded(mut c)
 	}
-	// The expiry mark is set on the single path out of the function, after the
-	// hooks, so a retained `&Ctx` can never read reused request data. Every call
-	// below this point is under its own recover frame, so no panic skips it.
 	c.req.expired = true
 }
 
-// dispatch_guarded leases the scratch slot, then runs the match and the chain,
-// under the one recover frame of a request. A panic that reaches here is logged
-// with the request identity and rendered as a 500 into the context: the adapter
-// sees a normal response, and the concurrency slot is still released by the
-// caller.
-//
-// The lease is inside the frame because it allocates the slot, and the slot's
-// factory and reset run inside the chain: a panic in either must not escape to the
-// adapter, which does not recover, and must not cost the request its concurrency
-// slot.
-fn (a &App) dispatch_guarded(mut c Ctx, raw &RawRequest) {
-	defer {
-		if msg := recover() {
-			a.panic_response(mut c, msg)
-		}
+// serve_terminal is the end of the global chain: it refuses a request during a
+// shutdown, enforces the limits, takes the concurrency slot, leases the scratch slot
+// and dispatches. Both slots are returned in a `defer`, because an inner recover
+// middleware may swallow the unwind that a panic used to stop here.
+fn (a &App) serve_terminal(mut c Ctx) ! {
+	if stdatomic.load_u64(&a.stopping) != 0 {
+		return fail(
+			status:  503
+			code:    'shutting_down'
+			message: 'server is shutting down'
+		)
 	}
+	limits := a.limits
+	raw := c.req.raw
+	count := if raw.header_count > 0 {
+		raw.header_count
+	} else if headers_cannot_exceed(raw.headers.len, limits.max_header_count) {
+		0
+	} else {
+		header_count_upto(raw.headers, limits.max_header_count)
+	}
+	if err := limits.headers_error(count, raw.headers.len) {
+		return err
+	}
+	if err := limits.body_error(i64(raw.body.len)) {
+		return err
+	}
+	if !a.acquire(limits.max_concurrent) {
+		return limits.busy_error()
+	}
+	defer {
+		a.release()
+	}
+	c.req.deadline = time.sys_mono_now() + u64(limits.request_timeout)
 	mut pool := &a.pool
+	// The release is registered before the lease, so a slot factory that panics still
+	// returns the slot the pool may have taken. A nil pointer is the no-key case.
+	defer {
+		pool.release(c.req.scratch_ptr)
+		c.req.scratch_ptr = unsafe { nil }
+	}
 	c.req.scratch_ptr = pool.lease()
-	a.dispatch_into(mut c, raw)
+	a.dispatch_into(mut c) or {
+		if c.req.timed_out() {
+			return a.limits.timeout_error()
+		}
+		return err
+	}
 	if c.req.timed_out() {
-		a.fail_response(mut c, a.limits.timeout_error())
+		return a.limits.timeout_error()
 	}
 }
 
@@ -560,29 +596,21 @@ fn allow_value(allowed []string) string {
 	return joined + ', OPTIONS'
 }
 
-// dispatch_into is the match-and-render half of `serve_into`. The request limits
-// are already applied by the caller, so this function only resolves the method,
-// matches the path and runs the chain of the route that matched.
-fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) {
-	method := method_from(raw.method.bytestr()) or {
-		a.fail_response(mut c, fail(
-			status:  405
-			code:    'method_not_allowed'
-			message: err.msg()
-		))
-		return
-	}
-	c.req.method = method
+// dispatch_into is the match-and-render half of a request. The global chain has
+// already run, the limits are already applied and the method is already resolved, so
+// this function only matches the path and runs the chain of the route that matched.
+fn (a &App) dispatch_into(mut c Ctx) ! {
+	method := c.req.method
 	c.req.params.clear()
-	result := a.router.trie.match(method, raw.path)
+	result := a.router.trie.match(method, c.req.raw.path)
 	match result.kind {
 		.hit {
 			entry := a.router.routes[result.handler]
 			c.req.route = entry.path
 			if entry.has_params {
-				extract_params(entry.segments, raw.path, mut c.req.params)
+				extract_params(entry.segments, c.req.raw.path, mut c.req.params)
 			}
-			entry.handler(mut c) or { a.fail_response(mut c, err) }
+			entry.handler(mut c)!
 			return
 		}
 		.method_not_allowed {
@@ -591,22 +619,24 @@ fn (a &App) dispatch_into(mut c Ctx, raw &RawRequest) {
 			// has to register a handler that only repeats `Allow`.
 			if method == .options {
 				c.resp.status = 204
-				c.resp.append_header(.allow, allow) or {}
+				c.resp.append_header(.allow, allow)!
 				return
 			}
-			a.fail_response(mut c, fail(
+			// The header is committed, because the renderer runs after the chain and trims
+			// the block back to the mark.
+			c.resp.keep_header(.allow, allow)!
+			return fail(
 				status:  405
 				code:    'method_not_allowed'
 				message: 'route does not accept ${method.str()}'
-			))
-			c.resp.append_header(.allow, allow) or {}
+			)
 		}
 		.not_found {
-			a.fail_response(mut c, fail(
+			return fail(
 				status:  404
 				code:    'not_found'
-				message: 'no route for ${raw.path.bytestr()}'
-			))
+				message: 'no route for ${c.req.raw.path.bytestr()}'
+			)
 		}
 	}
 }

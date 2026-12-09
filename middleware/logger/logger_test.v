@@ -122,13 +122,16 @@ fn test_a_failing_handler_is_reported_with_its_rendered_status() {
 	assert rec.entries[1].status == 500, 'expected 500 for a plain error, got ${rec.entries[1].status}'
 }
 
-fn test_a_request_that_never_matches_is_not_reported() {
+fn test_a_404_is_reported_with_its_status() {
 	rec := &LogRecorder{}
 	app := logger_app(rec, 'X-Request-Id')!
 	mut client := test.new(app)
 	r := client.get('/missing')
 	assert r.status() == 404, 'expected 404, got ${r.status()}'
-	assert rec.entries.len == 0, 'expected no entry for a 404, got ${rec.entries.len}'
+	assert rec.entries.len == 1, 'expected one entry for a 404, got ${rec.entries.len}'
+	assert rec.entries[0].status == 404, 'expected 404, got ${rec.entries[0].status}'
+	assert rec.entries[0].route == '', 'expected no pattern for a 404, got "${rec.entries[0].route}"'
+	assert rec.entries[0].error.contains('no route'), 'expected the renderer message, got "${rec.entries[0].error}"'
 }
 
 // LogLine is the decoded form of `log_json_line`, so a test proves the output is valid

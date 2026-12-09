@@ -60,8 +60,8 @@ r.use(request_id.new())
 An id that a proxy or an upstream service already set is reused, unless `force: true`; a value
 that is not 1 to 128 printable ASCII bytes is replaced. The middleware writes the header before
 `next`, so a handler reads it through `c.resp.header_custom('X-Request-Id')`, and it survives an
-error response. Install it before the routes it covers: a request that matches no route never
-enters the chain and gets no id. `header:` names another header, and `vix.uuidv7` is the
+error response. Installed with `r.use`, it covers every request, a 404 included; installed on a
+group, only the group's matched routes. `header:` names another header, and `vix.uuidv7` is the
 generator the middleware uses if you need ids of your own.
 
 ## Panic recovery
@@ -88,9 +88,10 @@ fn group_recover(next vix.Handler) vix.Handler {
 }
 ```
 
-Install it with `g.use(group_recover)` on the group, or `r.use` for the whole application.
-`render_error` clears the response, negotiates the body on `Accept` and hides the message
-outside `VIX_ENV=dev`, so the group answers like the framework does.
+Install it with `g.use(group_recover)` on the group, or `r.use` for the whole application. A
+frame installed with `r.use` also sees a 404, a 405 and a limit rejection, because the global
+chain wraps the dispatcher. `render_error` clears the response, negotiates the body on `Accept`
+and hides the message outside `VIX_ENV=dev`, so the group answers like the framework does.
 
 ## Status
 

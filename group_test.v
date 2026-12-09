@@ -112,7 +112,7 @@ fn test_middleware_order_is_global_pipeline_group_route_handler() {
 		})!
 	})!
 
-	h := r.routes[0].handler
+	h := compose(r.global, r.routes[0].handler)
 	h(mut Ctx{})!
 	expected := [
 		'global-in',
@@ -142,8 +142,9 @@ fn test_the_chain_is_composed_once_for_many_requests() {
 		g.pipe('api')!
 		g.get('/x', group_ok_handler, middleware: [group_counting_middleware(log)])!
 	})!
-	assert log.entries.len == 4, 'expected 4 factories, got ${log.entries.len}'
-	h := r.routes[0].handler
+	assert log.entries.len == 3, 'expected 3 route-chain factories, got ${log.entries.len}'
+	h := compose(r.global, r.routes[0].handler)
+	assert log.entries.len == 4, 'expected the global factory, got ${log.entries.len}'
 	for _ in 0 .. 1000 {
 		h(mut Ctx{})!
 	}
@@ -206,13 +207,14 @@ fn test_an_empty_pipeline_name_is_an_error() {
 	assert false, 'an empty pipeline name must be an error'
 }
 
-fn test_a_global_middleware_reaches_routes_registered_after_it() {
+fn test_a_global_middleware_wraps_a_route() {
 	log := &GroupLog{}
 	mut r := new_router()
 	r.use(group_tracing_middleware(log, 'global'))
 	r.get('/x', group_ok_handler)!
-	r.routes[0].handler(mut Ctx{})!
-	assert log.entries.len == 2, 'a global middleware must wrap a later route, got ${log.entries}'
+	h := compose(r.global, r.routes[0].handler)
+	h(mut Ctx{})!
+	assert log.entries.len == 2, 'a global middleware must wrap the route, got ${log.entries}'
 }
 
 fn test_a_group_route_path_must_start_with_a_slash() {

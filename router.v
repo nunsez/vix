@@ -64,9 +64,11 @@ pub fn new_router() Router {
 	}
 }
 
-// use adds `mw` to every route registered after the call, outermost in the chain.
-// The chain is composed at registration, so a middleware added after a route was
-// registered does not reach that route: add middleware before routes.
+// use adds `mw` to the global chain, which runs around the whole dispatch: every
+// request enters it, including a 404, a 405, the automatic `OPTIONS` and a limit
+// rejection. The chain is composed once, when `App.routes` returns, so the order of
+// `use` calls inside one registration does not matter. A `Router` that no `App` serves
+// has no dispatcher to wrap, so `use` on it has no effect.
 pub fn (mut r Router) use(mw Middleware) {
 	r.global << mw
 }
