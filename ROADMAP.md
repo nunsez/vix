@@ -1068,13 +1068,25 @@ to cut if time runs short (R4), and the easiest to write against a frozen API.
 
 **Files:** one file per concern in `middleware/`.
 
-- [ ] **6.1 `static.v`**
+- [x] **6.1 `static.v`**
   Mime by extension, `ETag` (size + mtime), `Last-Modified`, `If-None-Match` → 304, `Range` →
   206, traversal guard (reject `..` after decoding, resolve symlinks), gzip (and zstd only if
   a dependency already exists), `max_age` (D15).
 
   **Done when:** tests cover a normal file, 304, 206 with a byte range, a traversal attempt
   (`../../etc/passwd`), and an unknown extension.
+
+  Delivered as `serve_static(opts StaticOpts) !vix.Plug` (the name `static` is a V keyword),
+  which is `vix.middleware.serve_static` at the call site. zstd is not implemented: the only
+  stdlib binding links a C library, which a dependency-free framework cannot require, so the
+  condition in this task is unmet by design. The plug answers only `GET`/`HEAD` and falls
+  through for everything else, so a mount needs a catch-all route registered for both methods.
+  A whole file stays a `vix.File` body; the plug writes the validators, the cache header and the
+  `304`, and **leaves `Range` to the adapter** — the `206`, the `416`, `Accept-Ranges` and the
+  `HEAD` head stay in one place, `write_file` (D90, D101), which now also honours `If-Range`
+  (D102). The byte-range half of *Done when* is therefore covered where that code lives,
+  `adapter/fast/fast_test.v`; the middleware test asserts the delegation (a `File` body and no
+  status of the plug's own) instead of re-parsing the wire.
 
 - [ ] **6.2 `logger.v`**
   Method, path, status, duration, request id; pluggable sink (a function, not an interface).
@@ -1197,6 +1209,8 @@ and covered by a test. Remove what
 | `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
 | per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
 | green threads (M:N): arena and `worker_state` become per-task, `worker_state` a leased slot | D65, R9 |
+| ranged `File` body — a slice a handler chooses, with `Content-Length` and sendfile (see below) | D90, E133 |
+| arena helpers in the core, so a second adapter does not re-implement the `-prealloc` lifecycle | D87, adapter #2 |
 
 ## Risk checkpoints
 
@@ -1368,3 +1382,56 @@ Two verified traps:
 **Gate when implemented:** `v test .`; a test that `check` fails on an undocumented route and on
 a documented route that does not exist; a test that `pattern_for` survives a group prefix; a
 `-prod` build of an example that serves the document.
+
+## Deferred design note — ranged file body and a shared arena (v0.2)
+
+**Status: proposal.** D90, D101 and D102 stand until the author supersedes them. This note records
+the two things a second adapter cannot get from the core today, so neither is rediscovered; it adds
+no task to v0.1.
+
+### A file slice the handler chooses
+
+`Body.File` carries a path, so the only slice a `File` can express is the one the *request* asked
+for: the adapter reads `Range` and computes the offset itself (D90, D102). A handler that must send
+bytes `[a, b)` of a file for its own reason — a video segment, a member of an archive, a range it
+derived from its own data — has no way to say so. It falls back to `Text` (a copy of the slice) or
+to `Stream` (chunked, `Connection: close`, one worker held for the whole body, D85).
+
+The shape that would fix it:
+
+```v
+pub struct File {
+pub:
+	path   string
+	offset i64
+	length i64 // -1 is the whole file from `offset`
+}
+```
+
+- Cost: +16 B in `File`, `Body`, `Response` and `Ctx` (E133), which breaks the pinned
+  `sizeof(Response) == 120` and `sizeof(Ctx) <= 384`. Raising the budget is a decision with a new
+  `E*`, not a side effect of a feature.
+- `File{path}` must keep meaning the whole file, so `length` needs a sentinel and a zero-length body
+  must stay expressible.
+- The adapter needs `sendfile` with an offset. The `fasthttp` deferred file streams from 0, so only a
+  new adapter can honour it; `net.http` cannot, because it buffers (D24).
+- Open questions: two `i64` fields, or an `@[params] FileRange` the caller names? Does an `offset`
+  with no length mean "to the end" for a file whose size the handler does not know?
+
+### Arena helpers a second adapter can share
+
+`arena_begin`, `arena_leave`, `arena_free_after`, `arena_end` and `stable_path` are private to
+`adapter/fast` (~60 lines), so a second adapter re-implements the `-prealloc` lifecycle D87
+describes: one scope per request, leave it before serializing, copy an arena-owned file path into a
+per-worker buffer, free it after the write, abandon it on a panic.
+
+The shape that would fix it: the four scope helpers in the core under `$if prealloc`, with the same
+contract, and `stable_path` left to the adapter, because the buffer it copies into is the adapter's
+per-worker scratch.
+
+- Open questions: does the core own the scope, or hand out a `RequestArena` value the adapter opens
+  and closes? Does the in-process test client share it, so a handler test exercises the same arena
+  as the transport?
+
+**Gate when implemented:** `v test .` and `v -prod test .`; a `-prealloc` build of the second
+adapter; `sizeof(Ctx)` recorded as a new `E*` if a ranged body is added.

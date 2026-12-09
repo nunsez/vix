@@ -60,5 +60,10 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`vix.middleware.serve_static` serves a directory as files.** `serve_static(root: ..., prefix: ...,
+  index: ..., max_age: ..., gzip: ...)` answers `GET` and `HEAD` with the media type, `ETag`,
+  `Last-Modified`, `Cache-Control`, a conditional `304` and an opt-in gzip body, refuses a path that
+  leaves the root, and falls through for everything else, so a mount needs a catch-all route. A byte
+  range is answered by the adapter, which now honours `If-Range`.
 - `benchmarks/compare/` — a cross-framework comparison (vix GC/prealloc, veb GC/prealloc,
   Go `net/http`, Go `fasthttp`) with a pipelining load generator and a Linux runner.
