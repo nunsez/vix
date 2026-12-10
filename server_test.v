@@ -299,8 +299,9 @@ fn test_stop_waits_for_the_inflight_request() {
 	spawn stop_async(app, stopped)
 	released <- true
 	_ := <-stopped
+	reply := <-served
 	assert state.hits == 1, 'the shutdown must wait for the in-flight request'
-	assert server_body_text(<-served) == 'slow'
+	assert server_body_text(reply) == 'slow'
 }
 
 fn test_stop_times_out_with_a_stuck_request() {
