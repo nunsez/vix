@@ -234,8 +234,8 @@ pub fn (mut a App) listen(addr string) &App {
 // every response, errors included, is `on_status`'s job.
 //
 // The context is mutable, so the hook reads the request the way a middleware does —
-// `c.req.header(.accept)`, `c.req.param('id')` — and a header lookup materializes the
-// header slice only if the hook asks for it. A hook that wants the status an
+// `c.req.header(.accept)`, `c.req.param('id')` — and a header lookup copies only the
+// value the hook asks for. A hook that wants the status an
 // `HttpError` carries recovers it with `err is vix.HttpError`.
 pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
 	a.check_open('App.error_handler')

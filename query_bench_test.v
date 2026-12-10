@@ -193,6 +193,101 @@ fn bench_run(name string, f fn (mut Ctx) int) int {
 	return sink
 }
 
+// bench_headers_block builds the 20-header block the header rows use: the
+// short lines a browser sends, so a lookup that walks the block has real work.
+fn bench_headers_block() []u8 {
+	mut out := []u8{}
+	for i in 0 .. 20 {
+		out << 'X-Probe-${i}: value-${i}\r\n'.bytes()
+	}
+	return out
+}
+
+// bench_header_row prices one lookup on a 20-header block and reports both the
+// time and the heap delta: the point of the borrowed lookup is the second
+// number, because the materialized form copies every key and value.
+fn bench_header_row(name string, key string) int {
+	n := 100_000
+	raw := &RawRequest{
+		method:  'GET'.bytes()
+		path:    '/probe'.bytes()
+		headers: bench_headers_block()
+	}
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	gc_collect()
+	before := gc_heap_usage().total_bytes
+	sw := time.new_stopwatch()
+	mut sink := 0
+	for _ in 0 .. n {
+		sink += c.req.header_custom(key).len
+	}
+	elapsed := sw.elapsed().nanoseconds()
+	after := gc_heap_usage().total_bytes
+	println('${name}: ${f64(elapsed) / f64(n):.1f} ns/op, ${f64(after - before) / f64(n):.1f} B/op')
+	return sink
+}
+
+// bench_headers_first prices the one call that builds the full list, which is
+// the cost the borrowed lookup avoids on a request that reads one header.
+fn bench_headers_first() int {
+	raw := &RawRequest{
+		method:  'GET'.bytes()
+		path:    '/probe'.bytes()
+		headers: bench_headers_block()
+	}
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	gc_collect()
+	before := gc_heap_usage().total_bytes
+	n := c.req.headers().len
+	after := gc_heap_usage().total_bytes
+	println('headers first materialization (${n} headers): ${after - before} B')
+	return n
+}
+
+// bench_headers_materialized_row is the rejected design: split the whole block
+// into []HeaderKV on every request and look the name up there. It is the shape
+// the borrowed lookup replaced, kept so the trade is measured, not argued.
+fn bench_headers_materialized_row(name string, key string) int {
+	n := 100_000
+	raw := &RawRequest{
+		method:  'GET'.bytes()
+		path:    '/probe'.bytes()
+		headers: bench_headers_block()
+	}
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	gc_collect()
+	before := gc_heap_usage().total_bytes
+	sw := time.new_stopwatch()
+	mut sink := 0
+	for _ in 0 .. n {
+		c.req.headers.clear()
+		c.req.headers_ready = false
+		c.req.materialize_headers()
+		for h in c.req.headers {
+			if h.key == key {
+				sink += h.value.len
+				break
+			}
+		}
+	}
+	elapsed := sw.elapsed().nanoseconds()
+	after := gc_heap_usage().total_bytes
+	println('${name}: ${f64(elapsed) / f64(n):.1f} ns/op, ${f64(after - before) / f64(n):.1f} B/op')
+	return sink
+}
+
 // bench_materialize is the rejected design: split the whole query into
 // []ParamKV on every request.
 fn bench_materialize(raw []u8) []ParamKV {
@@ -235,9 +330,25 @@ fn test_query_bench() {
 	checksum += bench_run('query_string', fn (mut c Ctx) int {
 		return c.req.query_string().len
 	})
-	checksum += bench_run('header hit (materialized)', fn (mut c Ctx) int {
+	checksum += bench_run('header hit (borrowed)', fn (mut c Ctx) int {
 		return c.req.header_custom('x-token').len
 	})
+	checksum += bench_run('header miss (borrowed)', fn (mut c Ctx) int {
+		return c.req.header_custom('x-missing').len
+	})
+	checksum += bench_run('headers (materialized)', fn (mut c Ctx) int {
+		return c.req.headers().len
+	})
+	checksum += bench_run('header hit (materialized list)', fn (mut c Ctx) int {
+		c.req.headers()
+		return c.req.header_custom('x-token').len
+	})
+	checksum += bench_header_row('header borrowed, 20-header block, 1st', 'X-Probe-0')
+	checksum += bench_header_row('header borrowed, 20-header block, 16th', 'X-Probe-15')
+	checksum += bench_header_row('header borrowed, 20-header block, miss', 'X-Missing')
+	checksum += bench_headers_first()
+	checksum += bench_headers_materialized_row('REJECTED materialize headers, 20-header block, 16th',
+		'X-Probe-15')
 	checksum += bench_run('path cached', fn (mut c Ctx) int {
 		return c.req.path().len
 	})

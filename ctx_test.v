@@ -238,13 +238,22 @@ fn test_header_enum_matches_custom() {
 	assert c.req.header(.host) == '', 'an absent header is an empty string, not an error'
 }
 
-fn test_header_materialized_once() {
+fn test_header_lookup_does_not_materialize() {
 	mut c := fixture(path: '/x', headers: 'A: 1\r\nB: 2\r\n')
 	assert c.req.headers.len == 0
 	assert c.req.header_custom('a') == '1'
-	assert c.req.headers.len == 2
+	assert c.req.headers.len == 0, 'header_custom() must copy one value, not the block'
 	assert c.req.header_custom('b') == '2'
-	assert c.req.headers.len == 2
+	assert c.req.headers.len == 0
+}
+
+fn test_headers_materialized_once() {
+	mut c := fixture(path: '/x', headers: 'A: 1\r\nB: 2\r\n')
+	assert c.req.headers.len == 0
+	assert c.req.headers().len == 2
+	assert c.req.header_custom('b') == '2', 'a materialized list must not stop the lookup'
+	assert c.req.headers.len == 2, 'header() must not drop a materialized list'
+	assert c.req.headers().len == 2
 }
 
 fn test_cookie() {
@@ -392,7 +401,8 @@ fn test_reset_drops_request_data() {
 	assert c.req.app_ptr == app, 'app_ptr is per-process and survives a reset'
 	assert c.req.param('id') == ''
 	assert c.req.header_custom('x-a') == '1', 'headers are rebuilt from the raw block, which the adapter owns'
-	assert c.req.headers.len == 1
+	assert c.req.headers.len == 0, 'the lookup borrows and does not fill the backing slice'
+	assert c.req.headers().len == 1
 }
 
 // test_reset_reuses_backing_arrays proves "clear, never reallocate" the way the

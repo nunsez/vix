@@ -1672,13 +1672,28 @@ copies were).
   before the buffer is read and still enters the chain as `Method.unknown`; registration copies
   the string once at startup with `method.bytes()`.
 
-- [ ] **7b.2 `header()` borrows before it copies** (D140)
+- [x] **7b.2 `header()` borrows before it copies** (D140)
   `header_custom` scans the raw block with `find_raw_header` and copies only the matched value;
   the full `[]HeaderKV` is materialized only when `c.req.headers` is read. The signature and the
   "first value wins" rule do not change.
 
   **Done when:** a 20-header request that reads one header allocates one string instead of 40,
-  and a test pins that `c.req.headers` is still the full list after a `header()` call.
+  and a test pins that `c.req.headers` is still the full list after a `header()` call. — met by
+  `ctx_test.v` and `query_bench_test.v`.
+
+  Delivered as the borrowed lookup plus the accessor that builds the list: `header_custom`
+  returns `find_raw_header(...).bytestr()`, so a hit copies one value and a miss copies nothing,
+  while `Request.headers()` fills the backing slice on its first call and reuses it afterwards.
+  The field and the accessor share the name `headers`: an adapter seeds the field (7b.3), and the
+  method is the lazy reader. The 20-header rows are **16 B/op** for a hit and **0 B/op** for a
+  miss against **640 B/op** for the split form, which is also slower (390 against 760 ns for the
+  16th header), so the borrow wins on both numbers (E156). On a realistic 12-line block the
+  borrow wins for one or two reads, is level at three and loses from four, so `header_custom`
+  reads the list once `headers()` has built it: the default stays the borrow and a multi-read
+  caller opts into the split with one call.
+
+  **Public API:** `Request.headers()` (the backing field keeps the name for an adapter to seed
+  it, as 7b.3 needs).
 
 - [ ] **7b.3 The adapter may pre-seed the request slices** (D139)
   An adapter (and the test client) hands the `Ctx` per-worker arrays before `serve_into`:

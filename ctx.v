@@ -49,7 +49,10 @@ mut:
 // side it touches.
 pub struct Request {
 pub mut:
-	params  []ParamKV
+	params []ParamKV
+	// headers is the backing slice of the full request header list. Read it
+	// through `headers()`: the accessor materializes the list on the first call,
+	// while a direct field read shows whatever an adapter or a test has seeded.
 	headers []HeaderKV
 	state   []StateKV
 mut:
@@ -275,19 +278,32 @@ pub fn (mut c Request) header(name HeaderName) string {
 
 // header_custom returns the value of a request header for a name that has no
 // `HeaderName`, matched case-insensitively, or `''` when the header is absent.
-// A repeated header yields the first value. The raw header block is split into
-// `[]HeaderKV` on the first call and reused afterwards.
+// A repeated header yields the first value. The lookup scans the raw block and
+// copies only the matched value, so it does not materialize the full list; once
+// `headers()` has built the list, it reads that instead of scanning again.
 pub fn (mut c Request) header_custom(name string) string {
 	if isnil(c.raw) {
 		return ''
 	}
-	c.materialize_headers()
-	for h in c.headers {
-		if strings.equal_fold(h.key, name) {
-			return h.value
+	if c.headers_ready {
+		for h in c.headers {
+			if strings.equal_fold(h.key, name) {
+				return h.value
+			}
 		}
+		return ''
 	}
-	return ''
+	value := find_raw_header(c.raw.headers, name) or { return '' }
+	return value.bytestr()
+}
+
+// headers returns the full request header list, materialized on the first call
+// and reused afterwards. It is the only accessor that fills the backing slice;
+// until it runs, `header_custom` borrows a single value from the raw block.
+// Keys and values are copied, so the result outlives the request buffer.
+pub fn (mut c Request) headers() []HeaderKV {
+	c.materialize_headers()
+	return c.headers
 }
 
 // cookie returns the value of a request cookie, or `''` when the cookie is
