@@ -1038,9 +1038,34 @@ performance claims.
   request arena and is freed with it. The benchmark route therefore builds its body with a
   `strings.Builder`, and the defect is recorded as G10 instead of being hidden by the gate.
 
+- [x] **5.9 SSE event encoding**
+  `SSEEvent{id, event, data, retry}` and an encoder that writes one `data:` line per line of
+  the payload, so a value with a line break in it stays one event and cannot add a field;
+  `SSESender` writes one event per `write` from a buffer it reuses, and `Response.sse_events`
+  hands a handler that sender instead of a raw writer.
+
+  **Done when:** a multi-line payload is one event, `\r\n` and a lone `\r` are line endings
+  too, a line break or NUL in `id`/`event` cannot inject a field, an empty field is not
+  written, `retry: 0` is distinct from unset, a negative `retry` is an error, and the cost is
+  recorded as an `E*` fact.
+
+  Delivered as `sse.v` (D132): `SSEEvent` with `encode`/`encode_into`, `SSESender` with
+  `send` and `comment`, `sse_sender` to wrap the writer the adapter hands to a producer, and
+  `Response.sse_events` with `SSEProducer` as the builder a handler reaches for, so the raw
+  writer is the exception rather than the default. `comment` is the keep-alive a proxy needs
+  and costs 11 ns (E154). `retry` is `?int` because `0` means "reconnect at once" and cannot
+  share the zero value with "leave the delay alone"; veb sends `retry: -1` through vlib's
+  encoder, which the format does not allow, so a negative value is refused before anything is
+  written. The encoder is the framework's own: importing `net.http` for `SSEEvent` costs
+  67 584 B in every program that would reuse it
+  (E154). The wire format is pinned by a table test, and `sse_bench_test.v` prices the reused
+  buffer at 0 B/op against 608–720 B for the split form (E154).
+
+  **Public API:** `SSEEvent`, `SSESender`, `sse_sender`, `SSEProducer`, `Response.sse_events`.
+
 **Public API:** `adapter.fast.new`, `adapter.fast.Fast`, `vix.stream`, `vix.sse`,
-`vix.StreamWriter`, `vix.StreamProducer`, `vix.ScratchOpts`, `App.scratch`,
-`Ctx.scratch`, `vix.request_header`.
+`vix.SSEEvent`, `vix.SSESender`, `vix.sse_sender`, `vix.SSEProducer`, `vix.StreamProducer`,
+`vix.ScratchOpts`, `App.scratch`, `Ctx.scratch`, `vix.request_header`.
 
 **Gate**
 

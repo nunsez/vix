@@ -92,6 +92,12 @@ pub:
 // count `write` returns.
 pub type StreamProducer = fn (mut w io.Writer) !
 
+// SSEProducer writes the events of an event-stream response. It receives the
+// framing writer, so every event and every comment is one whole line block and a
+// payload cannot break the format. `Response.sse_events` is the builder that
+// hands it one; a producer that needs raw bytes uses `Response.sse`.
+pub type SSEProducer = fn (mut s SSESender) !
+
 // SameSite is the `SameSite` cookie attribute. `none` means the attribute value
 // `None` — the cookie is sent on cross-site requests and must be `Secure`. The
 // zero value is `lax`, which is also the default: vix writes the attribute
@@ -242,18 +248,50 @@ pub fn (mut c Response) redirect(url string) ! {
 }
 
 // sse answers with a server-sent-events stream: `text/event-stream` and
-// `Cache-Control: no-cache`. The producer writes whole events, each one a
-// `data:` line and a blank line:
+// `Cache-Control: no-cache`. The producer runs inside the handler, so the
+// connection holds one worker thread for the whole body: a long-lived stream is
+// bounded by the worker pool, not by `max_concurrent`.
+//
+// The producer writes the bytes itself, one whole event per `write`. A producer
+// that writes events uses `sse_events` instead, so the framing is done for it:
 //
 //	c.resp.sse(fn (mut w io.Writer) ! {
-//		w.write('data: hello\n\n'.bytes())!
+//		w.write('data: one\n\n'.bytes())!
 //	})!
 pub fn (mut c Response) sse(produce StreamProducer) ! {
-	c.append_header(.content_type, content_type_events)!
-	c.append_header(.cache_control, 'no-cache')!
+	c.sse_headers()!
 	c.body = Stream{
 		produce: produce
 	}
+}
+
+// sse_events answers with a server-sent-events stream and hands the producer a
+// framing writer, so every event is one `data:` block per line of its payload and
+// a value cannot inject a field. `comment` is the keep-alive a proxy needs:
+//
+//	c.resp.sse_events(fn (mut s vix.SSESender) ! {
+//		for i in 1 .. 4 {
+//			s.send(vix.SSEEvent{event: 'tick', data: '${i}'})!
+//		}
+//		s.comment('done')!
+//	})!
+//
+// The same worker-pool limit applies: the producer runs inside the handler.
+pub fn (mut c Response) sse_events(produce SSEProducer) ! {
+	c.sse_headers()!
+	c.body = Stream{
+		produce: fn [produce] (mut w io.Writer) ! {
+			mut events := sse_sender(mut w)
+			produce(mut events)!
+		}
+	}
+}
+
+// sse_headers writes the headers every event stream carries and clears the
+// content type, which the header block now owns.
+fn (mut c Response) sse_headers() ! {
+	c.append_header(.content_type, content_type_events)!
+	c.append_header(.cache_control, 'no-cache')!
 	c.content_type = ''
 }
 

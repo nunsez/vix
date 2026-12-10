@@ -162,6 +162,38 @@ so `body_reader` reads from that buffer and saves no memory yet. There is no str
 `body_str` is the accessor to use today. The spill path exists for one: with `fasthttp` a form
 is always buffered, so its parts are views and no temp file is created.
 
+## Streaming and server-sent events
+
+`c.resp.stream` writes a body after the headers are sent, and `c.resp.sse_events` answers an
+`EventSource` connection:
+
+```v
+import vix
+
+fn ticks(mut c vix.Ctx) ! {
+	c.resp.sse_events(fn (mut s vix.SSESender) ! {
+		for i in 1 .. 4 {
+			s.send(vix.SSEEvent{
+				event: 'tick'
+				data:  '${i}'
+			})!
+			s.comment('ping')!
+		}
+	})!
+}
+```
+
+`SSESender` frames each event: a payload with a line break in it is written as several `data:`
+lines, and a line break in `id` or `event` is removed, so a value cannot inject a field. `retry`
+is an optional number of milliseconds, `0` included; a negative one is an error. `comment` writes
+the `: ping` line a proxy needs to keep a quiet connection open. A producer that needs the raw
+bytes uses `c.resp.sse` and writes one whole event per `write`.
+
+**Limitation.** The producer runs inside the handler, so an open stream holds one worker thread
+for its whole life: the transport's pool is one thread per CPU, and a few long-lived streams can
+starve the rest of the application. Streams are for a finite body or a handful of subscribers
+until a connection takeover lands.
+
 ## Request ids
 
 `vix.middleware.request_id` gives every request an id and advertises it in the response, so a

@@ -12,6 +12,15 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **Server-sent events have an encoder.** `vix.SSEEvent{id, event, data, retry}` and
+  `vix.SSESender` (`vix.sse_sender(mut w)`, `send(event)`, `comment(text)`) write the
+  event-stream format from a buffer that is reused per event, so a stream allocates nothing
+  after its first event. `c.resp.sse_events` hands a handler the sender, so the framing is not
+  something a handler can get wrong; `c.resp.sse` stays for a producer that writes the bytes
+  itself. A multi-line payload becomes one `data:` line per line, and `\r`, `\n` and NUL are
+  removed from `id` and `event`, so a user-supplied value cannot inject a field. `retry` is
+  optional — `0` means "reconnect at once" — and a negative value is an error. `comment`
+  writes the keep-alive line a proxy needs.
 - **A request body can be a stream.** `RawRequest.source` is a `BodySource` — `Buffered` or
   `Streaming` — so a transport that delivers the body in chunks drives the same handler as
   one that buffers it. `Request.body_reader()` returns the body as an `io.Reader`, and
