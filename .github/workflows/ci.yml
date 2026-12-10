@@ -34,4 +34,4 @@ jobs:
           version: ${{ env.V_VERSION }}
           cache: true
       - run: v run make.vsh check
-      - run: v -o bin/hello build examples/hello
+      - run: for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
