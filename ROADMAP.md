@@ -1757,7 +1757,7 @@ the request body after it returns).
 **Files:** `conn.v` (new), `ctx.v`, `response.v`, `resp_head.v`, `app.v`,
 `adapter/fast/{fast.v,write.v}`, `test/{client.v,response.v}`, `rt/` (new), tests.
 
-- [ ] **8.1 `Conn`, `Takeover`, `Ctx.takeover`/`Ctx.detach`** (D133)
+- [x] **8.1 `Conn`, `Takeover`, `Ctx.takeover`/`Ctx.detach`** (D133)
   The core names the contract and never imports `net`: `pub interface Conn` with
   `read(mut []u8) !int`, `write([]u8) !int`, `close() !`, `set_read_timeout` and
   `set_write_timeout`. `&net.TcpConn` satisfies it, and an adapter may return a wrapper that
@@ -1779,13 +1779,23 @@ the request body after it returns).
   nothing and `on_status` does not run; a handler on the in-process client gets the documented
   error.
 
+  Delivered as `conn.v` (D133): the `Conn` interface in a `mut:` block, so `&net.TcpConn`
+  satisfies it unchanged, `Takeover`, and `Ctx.takeover`/`detach`/`conn`. The mark is a field of
+  `Response` in the padding after `content_type_set` and is read through
+  `Response.takeover_mode()`; the connection is `RawRequest.conn` with a nil default, so neither
+  half grows and no `RawRequest` literal has to name it. `App.finish` skips the `on_status` hooks
+  when the mark is set, and a second claim is an error rather than an overwrite, so a `detach`
+  that a later `takeover` would turn into a close cannot happen. "The adapter writes nothing" is
+  8.2's half: here the proof is that the core marks the response, hands the connection over and
+  skips the hooks. Sizes and the unchanged 178 ns/op dispatch are E159.
+
   **Public API:** `Conn`, `Takeover`, `Ctx.takeover`, `Ctx.detach`, `Ctx.conn`,
-  `RawRequest.conn`.
+  `RawRequest.conn`, `Response.takeover_mode`.
 
 - [ ] **8.2 The fast adapter hands the connection over** (D134)
   `map_request` fills `raw.conn` with the adapter's wrapper over `client_conn_fd`
   (non-blocking, read and write timeouts set, `close` doing `shutdown` then `close`);
-  `handle_request` checks `resp.takeover` **before** it looks at the body, so a panic after a
+  `handle_request` checks `resp.takeover_mode()` **before** it looks at the body, so a panic after a
   takeover closes the connection instead of writing a 500 over a half-written response.
   `takeover` sets `ctl.takeover_mode = .manual` and closes the connection when the handler
   returns; `detach` does the same and does not close it. The request arena is freed after the

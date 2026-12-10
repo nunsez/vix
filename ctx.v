@@ -24,6 +24,12 @@ pub mut:
 	// from its own parse. Zero means "not supplied" and the dispatcher counts the
 	// lines itself, so a hand-built request is still checked.
 	header_count int
+	// conn is the connection the handler may take away from the adapter, or no
+	// connection at all. The adapter owns it and overwrites it per request, so a
+	// reused `RawRequest` carries it across requests the way it carries the rest
+	// of the borrowed data. The interface value costs 16 bytes per worker and
+	// nothing per request.
+	conn Conn = Conn(unsafe { nil })
 	// body_taken records that the body has been handed to the handler. The body
 	// is read once, and the flag is what turns a second read into an error instead
 	// of an empty one.

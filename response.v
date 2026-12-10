@@ -21,6 +21,10 @@ mut:
 	// content_type_set is true once a handler wrote a `Content-Type` header, so
 	// the adapter can tell an explicit header from the body's default.
 	content_type_set bool
+	// takeover records that the handler took the connection away from the
+	// adapter. The enum fills the padding next to `content_type_set`, so the
+	// response keeps its 128 bytes.
+	takeover Takeover
 	// committed is the length of `headers` that survives an error render: the
 	// renderer trims the block back to it, so a header written before the last
 	// `commit()` is kept while everything the failed handler wrote is dropped.
@@ -36,6 +40,7 @@ fn (mut c Response) reset() {
 	c.content_type = ''
 	c.body = Text{}
 	c.content_type_set = false
+	c.takeover = .none
 	c.committed = 0
 }
 

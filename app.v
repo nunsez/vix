@@ -256,7 +256,8 @@ pub fn (mut a App) error_handler(f fn (mut c Ctx, err IError)) &App {
 //	})
 //
 // Like `error_handler`, the context is mutable: a response header derived from the
-// request is the reason the hook exists.
+// request is the reason the hook exists. A handler that took the connection away
+// with `takeover` or `detach` built no response, so the hooks are skipped for it.
 pub fn (mut a App) on_status(f fn (mut c Ctx)) &App {
 	a.check_open('App.on_status')
 	a.status_fns << f
@@ -529,9 +530,10 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 // finish runs the response hook and sets the expiry mark on the single path out of a
 // request. `serve_into` defers it, so the mark is set even when a panic escapes the
 // core frame; the hook has its own recover frame, so a panicking hook cannot skip
-// the mark.
+// the mark. A handler that took the connection away produced no response, so the
+// hook is skipped: there is nothing on the wire for it to rewrite.
 fn (a &App) finish(mut c Ctx) {
-	if a.status_fns.len > 0 {
+	if a.status_fns.len > 0 && c.resp.takeover == .none {
 		a.status_guarded(mut c)
 	}
 	// A spilled form owns temp files until the request ends, so they are removed
