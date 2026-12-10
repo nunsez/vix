@@ -11,6 +11,10 @@ $if macos {
 	#include <libproc.h>
 }
 
+$if !windows {
+	#include <sys/resource.h>
+}
+
 // The soak runs the shape phase 9 exists for: `--connections` long-lived hub
 // connections, all subscribed to one topic, and a broadcast at a fixed rate for
 // `--seconds`. It records the resident set, the publish latency, the delivery
@@ -160,6 +164,7 @@ fn parse_count(flag string, value string) !int {
 }
 
 fn run(args Args) ! {
+	ensure_descriptors(args.connections)!
 	mut server_hub := hub.new(hub.HubOpts{})!
 	mut drain_hub := hub.new(hub.HubOpts{})!
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
@@ -173,8 +178,12 @@ fn run(args Args) ! {
 	mut server_conns := []&net.TcpConn{cap: args.connections}
 	mut peer_conns := []&net.TcpConn{cap: args.connections}
 	for _ in 0 .. args.connections {
-		mut peer := net.dial_tcp(addr.str())!
-		mut server := listener.accept()!
+		mut peer := net.dial_tcp(addr.str()) or {
+			return error('dial failed after ${peer_conns.len} of ${args.connections} connections: ${err}')
+		}
+		mut server := listener.accept() or {
+			return error('accept failed after ${server_conns.len} of ${args.connections} connections: ${err}')
+		}
 		peer_conns << peer
 		server_conns << server
 	}
@@ -430,6 +439,57 @@ fn wait_delivered(counters &Counters, target u64, deadline u64) bool {
 		}
 		time.sleep(10 * time.millisecond)
 	}
+}
+
+// C.rlimit is the `struct rlimit` of `<sys/resource.h>`, declared field for field
+// so the kernel can fill it in place.
+struct C.rlimit {
+mut:
+	rlim_cur u64
+	rlim_max u64
+}
+
+fn C.getrlimit(resource i32, limit &C.rlimit) i32
+fn C.setrlimit(resource i32, limit &C.rlimit) i32
+
+// rlim_infinity is `RLIM_INFINITY`, which is the hard limit on both gate
+// platforms, so a hard limit equal to it is no bound.
+const rlim_infinity = u64(0xffff_ffff_ffff_ffff)
+
+// rlimit_nofile is `RLIMIT_NOFILE`: 8 on macOS and the BSDs, 7 on Linux. The
+// constant is not the same, so the platform picks it.
+fn rlimit_nofile() i32 {
+	$if linux {
+		return 7
+	} $else {
+		return 8
+	}
+}
+
+// ensure_descriptors raises the soft descriptor limit to what the run needs. A
+// soak holds two descriptors per connection, a default shell allows 256, and the
+// failure that follows is an `EMFILE` from whichever of the dial and the accept
+// hits the limit first, which says nothing about the cause.
+fn ensure_descriptors(connections int) ! {
+	needed := u64(2 * connections + 64)
+	mut limit := C.rlimit{}
+	if C.getrlimit(rlimit_nofile(), &limit) != 0 {
+		return error('could not read the descriptor limit')
+	}
+	if limit.rlim_cur >= needed {
+		return
+	}
+	if limit.rlim_max != rlim_infinity && limit.rlim_max < needed {
+		return error('${connections} connections need ${needed} descriptors and the hard limit is ${limit.rlim_max}; run with --connections below ${(limit.rlim_max - 64) / 2}')
+	}
+	raised := C.rlimit{
+		rlim_cur: needed
+		rlim_max: limit.rlim_max
+	}
+	if C.setrlimit(rlimit_nofile(), &raised) != 0 {
+		return error('${connections} connections need ${needed} descriptors and the soft limit is ${limit.rlim_cur}; raise it with `ulimit -n ${needed}`')
+	}
+	println('fds:         raised the soft limit ${limit.rlim_cur} -> ${needed} (hard ${limit.rlim_max})')
 }
 
 fn C.clock_gettime(clk_id i32, tp voidptr) i32
