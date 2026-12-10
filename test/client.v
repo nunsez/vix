@@ -33,6 +33,10 @@ mut:
 	// sent as a stream. Zero sends the body buffered, which is what an adapter
 	// that buffers the whole request does.
 	stream_chunk int
+	// conn is the connection attached to the next request, or no connection at
+	// all. The client drops it after the response, which keeps it for
+	// `TestResponse.conn`.
+	conn vix.Conn = vix.Conn(unsafe { nil })
 }
 
 // new returns a client bound to `app`. The application must have its routes
@@ -109,6 +113,16 @@ pub fn (mut c Client) body(data []u8) &Client {
 	return c
 }
 
+// attach_conn puts `conn` on the next request, so a handler that takes its
+// connection over is tested by comparing bytes instead of opening a socket. The
+// connection travels with one request; the response keeps it for
+// `TestResponse.conn`. A request sent without one has no connection, and a handler
+// that takes over is the documented error of `Ctx.takeover`.
+pub fn (mut c Client) attach_conn(conn vix.Conn) &Client {
+	c.conn = conn
+	return c
+}
+
 // stream_body delivers the body in pieces of `chunk` bytes instead of one buffer,
 // so a handler is checked against a transport that streams: the same body, the
 // same dispatch, a different `BodySource`. A non-positive size restores the
@@ -171,17 +185,21 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 		headers:      c.raw_headers()
 		source:       source
 		header_count: c.header_count()
+		conn:         c.conn
 	}
 	c.app.serve_into(mut c.ctx, raw)
 	response := c.ctx.resp.snapshot()
 	headers := c.ctx.resp.headers.clone()
+	conn := c.conn
 	c.headers.clear()
 	c.cookies.clear()
 	c.payload = []u8{}
 	c.stream_chunk = 0
+	c.conn = vix.Conn(unsafe { nil })
 	return &TestResponse{
 		response: response
 		headers:  headers
+		conn:     conn
 	}
 }
 

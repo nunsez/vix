@@ -1823,7 +1823,7 @@ the request body after it returns).
 
   **Public API:** none (the adapter implements the core contract).
 
-- [ ] **8.3 The test client can supply a connection** (D133)
+- [x] **8.3 The test client can supply a connection** (D133)
   `test.MemoryConn` implements `vix.Conn` over two buffers: writes are recorded, reads come from
   a queue the test fills, and `close` marks it closed. `Client.attach_conn(conn)` puts it on the
   request and `TestResponse.conn()` returns it, so a handler that takes over is tested by
@@ -1834,7 +1834,18 @@ the request body after it returns).
   byte-for-byte, a handler that reads from it sees the bytes the test queued, and a test that
   detaches proves the connection is not closed by the client.
 
-  **Public API:** `test.MemoryConn`, `test.Client.attach_conn`, `test.TestResponse.conn`.
+  Delivered as `test/conn.v` (the buffer-backed `Conn`, with `reads` as the queue
+  the test fills) plus the `Client.conn` field: `attach_conn` puts the connection
+  on the next request's `RawRequest.conn`, `send` hands it to `TestResponse` and
+  drops it from the client, so a connection travels with exactly one request.
+  `TestResponse.conn()` returns `?vix.Conn`, the same value the handler saw, and
+  `none` for a request sent without one. The tests assert the handshake bytes
+  byte-for-byte, a handler that reads what the test queued, a detached connection
+  the client leaves open, the documented 500 for a takeover without a connection,
+  and that the connection does not survive the response.
+
+  **Public API:** `test.MemoryConn`, `test.Client.attach_conn`,
+  `test.TestResponse.conn`.
 
 - [ ] **8.4 `vix/rt`: the spawn runtime** (D135)
   Until V has green threads, one OS thread per detached connection is the runtime. `rt.serve`

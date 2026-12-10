@@ -10,6 +10,18 @@ import vix
 pub struct TestResponse {
 	response vix.Reply
 	headers  []u8
+	conn     vix.Conn
+}
+
+// conn returns the connection the test attached with `Client.attach_conn`, the
+// same value the handler saw, or `none` for a request sent without one. It is how
+// a handler that took the connection over is inspected: compare `writes`, `closed`
+// and the bytes read from `reads`.
+pub fn (r &TestResponse) conn() ?vix.Conn {
+	if r.conn == vix.Conn(unsafe { nil }) {
+		return none
+	}
+	return r.conn
 }
 
 // status returns the response status code.
