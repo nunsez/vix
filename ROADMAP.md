@@ -1792,7 +1792,7 @@ the request body after it returns).
   **Public API:** `Conn`, `Takeover`, `Ctx.takeover`, `Ctx.detach`, `Ctx.conn`,
   `RawRequest.conn`, `Response.takeover_mode`.
 
-- [ ] **8.2 The fast adapter hands the connection over** (D134)
+- [x] **8.2 The fast adapter hands the connection over** (D134)
   `map_request` fills `raw.conn` with the adapter's wrapper over `client_conn_fd`
   (non-blocking, read and write timeouts set, `close` doing `shutdown` then `close`);
   `handle_request` checks `resp.takeover_mode()` **before** it looks at the body, so a panic after a
@@ -1808,6 +1808,18 @@ the request body after it returns).
   handler's return, a panic after the takeover that leaves the connection closed and no 500 on
   the wire, and a client that hangs up mid-echo; `benchmarks/e2e.v` records the hot-path cost of
   the added branch as a new `E*`, and a regression over 20% blocks the task.
+
+  Delivered as the worker-owned wrapper plus the branch before the body switch: `map_request`
+  attaches a `ConnWrap` over `client_conn_fd`, reused while the descriptor does not change and
+  rebuilt only when it does, so a keep-alive request allocates no connection. A `takeover` marks
+  the response control `.reusable` with `should_close`, so the reactor closes the descriptor it
+  still owns after the handler returns; a `detach` marks it `.manual`, and the worker drops its
+  wrapper so the next request cannot overwrite the descriptor under the detached writer. The
+  arena is left and freed in both modes. The four socket tests cover the echo through the `Conn`
+  and the adapter's close, the detached reply written after the handler returned, the panic
+  after a takeover that leaves no 500 on the wire, and the client that hangs up mid-echo while
+  the worker keeps serving. The e2e rows overlap the previous commit (79.3–80.2 us/op against
+  78.9–85.3), recorded as E160.
 
   **Public API:** none (the adapter implements the core contract).
 

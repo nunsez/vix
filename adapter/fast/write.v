@@ -347,7 +347,7 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 		return
 	}
 	mut writer := ConnWriter{
-		conn: conn
+		conn: &conn
 	}
 	if produce_guarded(mut writer, produce) {
 		conn.write(stream_terminator.bytes()) or {}
@@ -413,13 +413,15 @@ fn stream_frame(mut writer ConnWriter, produce vix.StreamProducer, completed &bo
 	}
 }
 
-// conn_from wraps the connection descriptor in a `net.TcpConn` so a stream can
-// write to it. The descriptor stays non-blocking: `TcpConn.write` applies its
-// write timeout only when `send` reports it would block, which never happens on a
-// blocking socket, so a stalled client would hold the worker forever.
-fn conn_from(fd int) &net.TcpConn {
+// conn_from builds the `net.TcpConn` of a taken connection from the descriptor
+// the transport owns. It is a value, so the adapter's wrapper and a stream writer
+// each hold their own copy and a normal request allocates no connection. The
+// descriptor stays non-blocking: `TcpConn.write` applies its write timeout only
+// when `send` reports it would block, which never happens on a blocking socket, so
+// a stalled client would hold the worker forever.
+fn conn_from(fd int) net.TcpConn {
 	net.set_blocking(fd, false) or {}
-	return &net.TcpConn{
+	return net.TcpConn{
 		sock:          net.TcpSocket{
 			Socket: net.Socket{
 				handle: fd

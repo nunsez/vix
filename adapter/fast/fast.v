@@ -64,6 +64,66 @@ mut:
 	header_kvs []vix.HeaderKV
 	param_kvs  []vix.ParamKV
 	state_kvs  []vix.StateKV
+	// conn is the wrapper the current request hands a handler that takes the
+	// connection away. It is reused across requests while the connection stays
+	// with the adapter; a request that takes the connection drops it, so the next
+	// request on this worker allocates a fresh one.
+	conn &ConnWrap = unsafe { nil }
+}
+
+// ConnWrap is the connection a handler takes away from the adapter. It wraps the
+// client descriptor in a `net.TcpConn` that stays non-blocking and carries the
+// read and write timeouts of a taken connection. Its `close` shuts the socket
+// down before it closes it, so a read blocked on another thread returns.
+@[heap]
+struct ConnWrap {
+mut:
+	conn net.TcpConn
+}
+
+fn (mut c ConnWrap) read(mut buf []u8) !int {
+	return c.conn.read(mut buf)
+}
+
+fn (mut c ConnWrap) write(data []u8) !int {
+	return c.conn.write(data)
+}
+
+fn (mut c ConnWrap) close() ! {
+	return c.conn.close()
+}
+
+fn (mut c ConnWrap) set_read_timeout(d time.Duration) {
+	c.conn.set_read_timeout(d)
+}
+
+fn (mut c ConnWrap) set_write_timeout(d time.Duration) {
+	c.conn.set_write_timeout(d)
+}
+
+// attach points the wrapper at the client descriptor of the request. The worker
+// reuses one wrapper for every request it serves, so a normal request allocates
+// nothing here; a request that takes the connection drops the wrapper and the next
+// request gets a fresh one. The `net.TcpConn` is rebuilt only when the descriptor
+// changes, so a keep-alive connection does not pay a syscall per request.
+fn (mut c ConnWrap) attach(fd int) {
+	if c.conn.handle != fd {
+		c.conn = conn_from(fd)
+	}
+}
+
+// conn_for returns the connection of the request, or no connection when the
+// request carries no socket: a decoded request in a test has descriptor 0. The
+// wrapper lives on the worker, so the mapping adds no allocation to the hot path.
+fn (mut w Worker) conn_for(fd int) vix.Conn {
+	if fd <= 0 {
+		return vix.Conn(unsafe { nil })
+	}
+	if isnil(w.conn) {
+		w.conn = &ConnWrap{}
+	}
+	w.conn.attach(fd)
+	return w.conn
 }
 
 // make_worker is the `make_state` hook of `fasthttp`: it runs once per worker
@@ -129,10 +189,11 @@ fn (mut f Fast) shutdown() ! {
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	endpoint := unsafe { &Endpoint(req.user_data) }
 	mut w := unsafe { &Worker(worker) }
+	conn := w.conn_for(req.client_conn_fd)
 	// The mapping allocates nothing — it borrows the transport's bytes and decodes a
 	// chunked body in place — so it runs before the arena opens, which keeps the
 	// rejection below on the normal heap.
-	map_request(mut w.raw, req) or {
+	map_request(mut w.raw, req, conn) or {
 		mut bad := vix.Ctx{}
 		bad.resp.status = 400
 		bad.resp.text('malformed chunked request body')
@@ -159,6 +220,25 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		w.state_kvs = ctx.req.state
 	}
 	served := &ctx
+	mode := served.resp.takeover_mode()
+	if mode != .none {
+		// The handler wrote the response itself, so the adapter writes nothing: the
+		// connection buffer stays empty and the serializer never runs. A takeover
+		// ends the connection, which the reactor closes once this handler returns; a
+		// detach hands it to whoever the handler chose, so the reactor gives the
+		// descriptor up and the worker must not reuse the wrapper. The arena is freed
+		// in both modes, so a detached handler has to copy anything it keeps.
+		arena_leave(arena)
+		ctl.takeover_mode = if mode == .detach { .manual } else { .reusable }
+		ctl.should_close = mode == .takeover
+		// The wrapper does not survive the request in either mode: a detached handler
+		// owns it, and a takeover leaves a descriptor the reactor closes and the OS may
+		// hand to a new connection, which must not inherit the wrapper's state.
+		w.conn = unsafe { nil }
+		w.raw.conn = vix.Conn(unsafe { nil })
+		arena_free_after(arena)
+		return .done
+	}
 	match served.resp.body {
 		vix.File {
 			// The reactor opens the file after this function returns, so a path that
@@ -253,9 +333,11 @@ fn stable_path(mut buf []u8, arena voidptr, s string) string {
 // the body the client sent. The chunked path is behind two cheap checks — the
 // body must end with the terminator's empty line and the header block must
 // declare the coding — so a request with a plain body pays four byte comparisons
-// and no scan.
-fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest) ! {
+// and no scan. The connection the handler may take is attached to the raw
+// request; `conn` is nil for a request that has no socket.
+fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest, conn vix.Conn) ! {
 	buf := req.buffer
+	raw.conn = conn
 	raw.method = borrowed(buf, req.method)
 	target := borrowed(buf, req.path)
 	at := index_byte(target, `?`)

@@ -90,8 +90,46 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 			time.sleep(100 * time.millisecond)
 			c.resp.text('done')
 		})!
+		r.get('/takeover-echo', fn (mut c vix.Ctx) ! {
+			mut taken := c.takeover()!
+			taken.write('HTTP/1.1 101 Switching Protocols\r\n\r\n'.bytes())!
+			mut buf := []u8{len: 64}
+			n := taken.read(mut buf)!
+			taken.write(buf[..n])!
+		})!
+		r.get('/takeover-loop', fn (mut c vix.Ctx) ! {
+			mut taken := c.takeover()!
+			taken.write('HTTP/1.1 101 Switching Protocols\r\n\r\n'.bytes())!
+			mut buf := []u8{len: 64}
+			for {
+				n := taken.read(mut buf) or { return }
+				if n == 0 {
+					return
+				}
+				taken.write(buf[..n]) or { return }
+			}
+		})!
+		r.get('/takeover-panic', fn (mut c vix.Ctx) ! {
+			mut taken := c.takeover()!
+			taken.write('HTTP/1.1 101 Switching Protocols\r\n\r\n'.bytes())!
+			panic('boom')
+		})!
+		r.get('/detach', fn (mut c vix.Ctx) ! {
+			taken := c.detach()!
+			spawn late_reply(taken)
+		})!
 	})!
 	return app
+}
+
+// late_reply writes a response through a connection whose request ended long
+// before: the handler detached it and returned, so the adapter must neither close
+// the connection nor reuse the wrapper the reply holds.
+fn late_reply(conn vix.Conn) {
+	time.sleep(50 * time.millisecond)
+	mut taken := conn
+	taken.write('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlate'.bytes()) or { return }
+	taken.close() or {}
 }
 
 // test_serving_does_not_grow_rss serves 10 000 requests through one keep-alive
@@ -569,6 +607,102 @@ fn read_responses(mut conn net.TcpConn, count int) !string {
 	}
 }
 
+// read_exact reads exactly `count` bytes from the connection, so a takeover test
+// compares the echo instead of whatever one read happened to return.
+fn read_exact(mut conn net.TcpConn, count int) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 4096}
+	for acc.len < count {
+		n := conn.read(mut buf)!
+		if n <= 0 {
+			return error('connection closed after ${acc.len} of ${count} bytes')
+		}
+		acc << buf[..n]
+	}
+	return acc[..count].bytestr()
+}
+
+// test_takeover_writes_through_the_connection_and_closes_it drives a handler that
+// takes the connection away, writes its own head and echoes one read. The adapter
+// writes no response of its own, and the connection ends when the handler returns.
+fn test_takeover_writes_through_the_connection_and_closes_it() {
+	app, addr, done := start(vix.Limits{})!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /takeover-echo HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 101 Switching Protocols'), 'expected the handler head, got "${head}"'
+	assert !head.contains('Content-Length'), 'the adapter must not frame a takeover, got "${head}"'
+	conn.write_string('ping')!
+	echo := read_exact(mut conn, 4)!
+	assert echo == 'ping', 'expected the echo, got "${echo}"'
+	rest := read_to_eof(mut conn)!
+	assert rest == '', 'the adapter must close a takeover connection, got "${rest}"'
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_panic_after_a_takeover_closes_without_a_500 proves the adapter reads the
+// takeover mark before it looks at the body: the core rendered a 500 into the
+// context, but the handler already owns the wire, so the connection closes with
+// the bytes the handler wrote and nothing else.
+fn test_a_panic_after_a_takeover_closes_without_a_500() {
+	app, addr, done := start(vix.Limits{})!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /takeover-panic HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 101 Switching Protocols'), 'expected the handler head, got "${head}"'
+	rest := read_to_eof(mut conn)!
+	assert !rest.contains('500'), 'a panic after a takeover must not write a 500, got "${rest}"'
+	assert rest == '', 'expected the connection to close with no response, got "${rest}"'
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_detached_connection_survives_the_handler returns from the handler before
+// the reply is written: the connection belongs to the spawned writer, so neither
+// the adapter's close nor the worker's reuse of its wrapper may touch it.
+fn test_a_detached_connection_survives_the_handler() {
+	app, addr, done := start(vix.Limits{})!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /detach HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	reply := read_response(mut conn)!
+	assert reply.contains('\r\n\r\nlate'), 'expected the detached reply, got "${reply}"'
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_client_that_hangs_up_mid_echo_does_not_kill_the_server closes the socket
+// under a handler that is blocked in `read`: the EOF ends the loop, the adapter
+// closes the connection and the worker serves the next request.
+fn test_a_client_that_hangs_up_mid_echo_does_not_kill_the_server() {
+	app, addr, done := start(vix.Limits{})!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /takeover-loop HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 101 Switching Protocols'), 'expected the handler head, got "${head}"'
+	conn.write_string('ping')!
+	echo := read_exact(mut conn, 4)!
+	assert echo == 'ping', 'expected the echo, got "${echo}"'
+	conn.close()!
+	mut probe := net.dial_tcp(addr)!
+	reply := exchange(mut probe, '/probe')!
+	assert reply.contains('no-copies'), 'the server must keep serving after a hang-up, got "${reply}"'
+	probe.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
 // read_to_eof reads until the server closes the connection, which is what a
 // stream does after its terminator.
 fn read_to_eof(mut conn net.TcpConn) !string {
@@ -697,7 +831,7 @@ fn wait_listening(addr string, done chan string) !bool {
 fn test_map_request_splits_the_target() {
 	req := fasthttp.decode_http_request('GET /users/42?page=2&x=%2F HTTP/1.1\r\nHost: example\r\n\r\n'.bytes())!
 	mut raw := vix.RawRequest{}
-	map_request(mut raw, req)!
+	map_request(mut raw, req, vix.Conn(unsafe { nil }))!
 	assert raw.method == 'GET'.bytes(), 'expected GET, got ${raw.method.bytestr()}'
 	assert raw.path == '/users/42'.bytes(), 'expected /users/42, got ${raw.path.bytestr()}'
 	assert raw.query == 'page=2&x=%2F'.bytes(), 'expected the bare query, got ${raw.query.bytestr()}'
@@ -707,7 +841,7 @@ fn test_map_request_splits_the_target() {
 fn test_map_request_without_a_query() {
 	req := fasthttp.decode_http_request('GET /health HTTP/1.1\r\n\r\n'.bytes())!
 	mut raw := vix.RawRequest{}
-	map_request(mut raw, req)!
+	map_request(mut raw, req, vix.Conn(unsafe { nil }))!
 	assert raw.path == '/health'.bytes(), 'expected /health, got ${raw.path.bytestr()}'
 	assert raw.query.len == 0, 'expected no query, got ${raw.query.bytestr()}'
 }
@@ -715,7 +849,7 @@ fn test_map_request_without_a_query() {
 fn test_map_request_borrows_the_body() {
 	req := fasthttp.decode_http_request('POST /upload HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello'.bytes())!
 	mut raw := vix.RawRequest{}
-	map_request(mut raw, req)!
+	map_request(mut raw, req, vix.Conn(unsafe { nil }))!
 	assert raw.body_length() == 5, 'expected the body, got ${raw.body_length()} bytes'
 	match raw.source {
 		vix.Buffered {
@@ -730,7 +864,7 @@ fn test_map_request_borrows_the_body() {
 fn test_map_request_decodes_a_chunked_body() {
 	req := fasthttp.decode_http_request('POST /upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n'.bytes())!
 	mut raw := vix.RawRequest{}
-	map_request(mut raw, req)!
+	map_request(mut raw, req, vix.Conn(unsafe { nil }))!
 	match raw.source {
 		vix.Buffered {
 			assert raw.source.data == 'Wikipedia'.bytes(), 'expected the decoded body'

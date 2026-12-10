@@ -50,7 +50,7 @@ fn test_map_request_bench() {
 		mut sink := 0
 		sw := time.new_stopwatch()
 		for _ in 0 .. map_bench_iters {
-			map_request(mut raw, req) or {}
+			map_request(mut raw, req, vix.Conn(unsafe { nil })) or {}
 			sink += raw.path.len + raw.query.len + raw.headers.len + int(raw.body_length())
 		}
 		ns := sw.elapsed().nanoseconds() / map_bench_iters
