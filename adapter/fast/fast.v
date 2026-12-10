@@ -93,6 +93,13 @@ fn (mut c ConnWrap) close() ! {
 	return c.conn.close()
 }
 
+// fd returns the descriptor the hub watches when a handler attaches the
+// connection to a reactor. The hub owns the socket from then on and closes it
+// through `close`, which keeps the shutdown-then-close semantics above.
+fn (c &ConnWrap) fd() int {
+	return c.conn.handle
+}
+
 fn (mut c ConnWrap) set_read_timeout(d time.Duration) {
 	c.conn.set_read_timeout(d)
 }

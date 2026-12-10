@@ -67,6 +67,28 @@ fn (mut b Backend) del(fd int) ! {
 	}
 }
 
+// set changes the directions a registered descriptor is watched for. A descriptor
+// that is not registered is added instead, so a caller can re-arm without
+// tracking which registration state the loop is in.
+fn (mut b Backend) set(fd int, read bool, write bool) ! {
+	mut events := u32(0)
+	if read {
+		events |= u32(C.EPOLLIN)
+	}
+	if write {
+		events |= u32(C.EPOLLOUT)
+	}
+	mut ev := C.epoll_event{}
+	ev.events = events
+	ev.data.fd = fd
+	if C.epoll_ctl(b.fd, C.EPOLL_CTL_MOD, fd, &ev) != 0 {
+		if C.errno == C.ENOENT {
+			return b.add(fd, read, write)
+		}
+		return error('hub: epoll_ctl(MOD) failed: ${C.errno}')
+	}
+}
+
 // wait fills `events` with the ready descriptors and returns how many it added.
 // The slice keeps its capacity between turns, so a steady loop allocates
 // nothing. A negative timeout blocks until one is ready; zero returns at once.

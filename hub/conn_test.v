@@ -1,0 +1,303 @@
+module hub
+
+#include <sys/socket.h>
+
+import io
+import net
+import time
+
+fn C.setsockopt(fd i32, level i32, opt i32, val voidptr, len u32) i32
+
+// set_send_buffer shrinks a socket's send buffer, so a test reaches the
+// backpressure limit after a few writes instead of a few megabytes.
+fn set_send_buffer(fd int, bytes int) {
+	mut size := bytes
+	C.setsockopt(fd, C.SOL_SOCKET, C.SO_SNDBUF, &size, u32(sizeof(int)))
+}
+
+// ConnPair is a connected TCP pair for a connection test: `server` is the side
+// the hub owns and `peer` is the side the test drives.
+struct ConnPair {
+mut:
+	listener &net.TcpListener
+	peer     &net.TcpConn
+	server   &net.TcpConn
+}
+
+fn conn_pair() !ConnPair {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	mut peer := net.dial_tcp(addr.str())!
+	mut server := listener.accept()!
+	return ConnPair{
+		listener: listener
+		peer:     peer
+		server:   server
+	}
+}
+
+fn (mut p ConnPair) close() {
+	p.peer.close() or {}
+	p.listener.close() or {}
+}
+
+// TestConn is the hub.Conn the tests attach: the server side of a socket pair,
+// with the adapter's shutdown-then-close.
+struct TestConn {
+mut:
+	conn &net.TcpConn
+}
+
+fn (c &TestConn) fd() int {
+	return c.conn.handle
+}
+
+fn (mut c TestConn) close() ! {
+	c.conn.close()!
+}
+
+fn (p &ConnPair) hub_conn() TestConn {
+	return TestConn{
+		conn: p.server
+	}
+}
+
+// ConnClock is a clock a test advances itself, so the close-handshake timeout is
+// driven without a real sleep.
+struct ConnClock {
+mut:
+	ms i64
+}
+
+fn test_write_from_another_thread_is_delivered() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	done := chan bool{cap: 1}
+	spawn fn [c, done] () {
+		c.write('hello from a thread'.bytes()) or {
+			done <- false
+			return
+		}
+		done <- true
+	}()
+	written := <-done
+	assert written, 'the writer thread failed'
+	h.poll_once(2 * time.second)!
+	pair.peer.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 64}
+	n := pair.peer.read(mut buf)!
+	assert buf[..n].bytestr() == 'hello from a thread', 'expected the queued bytes, got "${buf[..n].bytestr()}"'
+}
+
+fn test_partial_write_completes_on_writable_events() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	payload := []u8{len: 1 << 20, init: u8(97)}
+	payload_len := payload.len
+	peer := pair.peer
+	peer.set_read_timeout(5 * time.second)
+	mut received := chan []u8{cap: 1}
+	spawn fn [peer, payload_len, received] () {
+		mut buf := []u8{len: 16384}
+		mut out := []u8{cap: payload_len}
+		for out.len < payload_len {
+			n := peer.read(mut buf) or { break }
+			if n == 0 {
+				break
+			}
+			out << buf[..n]
+		}
+		received <- out
+	}()
+	c.write(payload)!
+	mut result := []u8{}
+	start := time.now()
+	for result.len < payload.len && time.now() - start < 10 * time.second {
+		h.poll_once(10 * time.millisecond)!
+		if received.try_pop(mut result) == .success {
+			break
+		}
+	}
+	assert result.len == payload.len, 'expected ${payload.len} bytes, got ${result.len}'
+	assert result[0] == 97 && result[result.len - 1] == 97, 'expected the payload bytes in order'
+}
+
+fn test_a_slow_reader_is_closed_at_the_limit() ! {
+	mut h := new(HubOpts{
+		max_pending_bytes: 32 * 1024
+		max_pending:       64
+	})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	set_send_buffer(pair.server.handle, 4096)
+	chunk := []u8{len: 8 * 1024, init: u8(120)}
+	mut refused := false
+	for _ in 0 .. 64 {
+		h.poll_once(1 * time.millisecond)!
+		c.write(chunk) or {
+			refused = true
+			break
+		}
+	}
+	assert refused, 'expected the output limit to refuse a write to a peer that never reads'
+	for _ in 0 .. 100 {
+		h.poll_once(10 * time.millisecond)!
+		if h.conns.len == 0 {
+			break
+		}
+	}
+	assert h.conns.len == 0, 'expected the over-limit connection to be closed'
+}
+
+fn test_the_item_limit_closes_a_connection() ! {
+	mut h := new(HubOpts{
+		max_pending_bytes: 1 << 20
+		max_pending:       2
+	})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	c.write('one'.bytes())!
+	c.write('two'.bytes())!
+	mut refused := false
+	c.write('three'.bytes()) or { refused = true }
+	assert refused, 'expected the item limit to refuse a third queued write'
+	assert c.state == .closed, 'expected the over-limit connection to be marked closed'
+}
+
+fn test_close_handshake_waits_for_the_peer() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	c.close()
+	h.poll_once(100 * time.millisecond)!
+	pair.peer.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 16}
+	pair.peer.read(mut buf) or {
+		assert err is io.Eof, 'expected the peer to see the shutdown, got "${err.msg()}"'
+	}
+	assert h.conns.len == 1, 'expected the connection to wait for the peer, got ${h.conns.len}'
+	pair.peer.close()!
+	for _ in 0 .. 100 {
+		h.poll_once(10 * time.millisecond)!
+		if h.conns.len == 0 {
+			break
+		}
+	}
+	assert h.conns.len == 0, 'expected the peer close to release the connection'
+}
+
+fn test_close_timeout_closes_without_the_peer() ! {
+	mut clock := &ConnClock{
+		ms: 1000
+	}
+	mut h := new(HubOpts{
+		now:           fn [clock] () i64 {
+			return clock.ms
+		}
+		close_timeout: 50 * time.millisecond
+	})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	c.close()
+	h.poll_once(10 * time.millisecond)!
+	assert h.conns.len == 1, 'expected the connection to wait for the peer, got ${h.conns.len}'
+	clock.ms = 1050
+	h.poll_once(0)!
+	assert h.conns.len == 0, 'expected the close timeout to release the connection'
+}
+
+fn test_a_peer_close_releases_the_buffer() ! {
+	mut h := new(HubOpts{
+		read_buffer: 1024
+	})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	h.add_conn(pair.hub_conn())!
+	pair.peer.close()!
+	h.poll_once(2 * time.second)!
+	assert h.conns.len == 0, 'expected the peer close to release the connection'
+	assert h.free_bufs.len == 1, 'expected the read buffer in the free list, got ${h.free_bufs.len}'
+	assert h.free_bufs[0].len == 1024, 'expected a 1024-byte buffer, got ${h.free_bufs[0].len}'
+}
+
+fn test_a_new_connection_reuses_a_freed_buffer() ! {
+	mut h := new(HubOpts{
+		read_buffer: 1024
+	})!
+	defer {
+		h.close()
+	}
+	mut one := conn_pair()!
+	defer {
+		one.close()
+	}
+	first := h.add_conn(one.hub_conn())!
+	first_buf := first.read_buf.data
+	one.peer.close()!
+	h.poll_once(2 * time.second)!
+	mut two := conn_pair()!
+	defer {
+		two.close()
+	}
+	second := h.add_conn(two.hub_conn())!
+	assert second.read_buf.data == first_buf, 'expected the freed buffer to be reused'
+}
+
+fn test_repeated_writes_collapse_into_one_wake() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	c.write('a'.bytes())!
+	c.write('b'.bytes())!
+	c.write('c'.bytes())!
+	assert h.wake_ids.len == 1, 'expected three writes to name the connection once, got ${h.wake_ids.len}'
+}

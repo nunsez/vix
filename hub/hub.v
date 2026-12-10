@@ -4,6 +4,7 @@ module hub
 #include <fcntl.h>
 
 import os
+import sync
 import sync.stdatomic
 import time
 
@@ -16,6 +17,17 @@ pub:
 	// since the Unix epoch. A test injects a clock it advances itself, so a
 	// timer fires without a real sleep. The default is the system clock.
 	now fn () i64 = default_now
+	// read_buffer is the size of the buffer each connection owns. It is the
+	// memory an idle connection costs, so it is a deployment choice.
+	read_buffer int = hub_default_read_buffer
+	// max_pending_bytes is the queued output a connection may hold before it is
+	// closed instead of allowed to grow the process.
+	max_pending_bytes int = hub_default_max_pending_bytes
+	// max_pending is how many queued writes a connection may hold. It bounds the
+	// number of items, where max_pending_bytes bounds their size.
+	max_pending int = hub_default_max_pending
+	// close_timeout bounds the wait for a peer to answer a close.
+	close_timeout time.Duration = hub_default_close_timeout
 }
 
 // Event is one readiness notification a backend returns: the descriptor and the
@@ -63,6 +75,12 @@ mut:
 	timers     TimerHeap
 	events     []Event
 	stopped    u64
+	conns      map[u64]&Client
+	free_bufs  [][]u8
+	next_id    u64 = 1
+	wake_lock  sync.Mutex
+	wake_ids   []u64
+	wake_taken []u64
 }
 
 // new creates a hub with its backend and the self-pipe a stop writes to. The
@@ -71,13 +89,20 @@ mut:
 // per operating system. Both pipe ends are non-blocking: a wake never blocks the
 // writer, and the loop drains until the pipe is empty.
 pub fn new(opts HubOpts) !&Hub {
+	resolved := HubOpts{
+		now:               opts.now
+		read_buffer:       int(above_zero(i64(opts.read_buffer), hub_default_read_buffer))
+		max_pending_bytes: int(above_zero(i64(opts.max_pending_bytes), hub_default_max_pending_bytes))
+		max_pending:       int(above_zero(i64(opts.max_pending), hub_default_max_pending))
+		close_timeout:     time.Duration(above_zero(i64(opts.close_timeout), hub_default_close_timeout))
+	}
 	mut backend := new_backend()!
 	pipe := os.pipe() or {
 		backend.close()
 		return err
 	}
 	mut h := &Hub{
-		opts:       opts
+		opts:       resolved
 		backend:    backend
 		wake_read:  pipe.read_fd
 		wake_write: pipe.write_fd
@@ -150,9 +175,11 @@ pub fn (mut h Hub) stop() {
 	if !stdatomic.compare_and_swap_u64(&h.stopped, 0, 1) {
 		return
 	}
+	h.wake_lock.lock()
 	if h.wake_write >= 0 {
 		os.fd_write(h.wake_write, 'x')
 	}
+	h.wake_lock.unlock()
 }
 
 // watch registers a descriptor with the loop. The descriptor and the
@@ -236,9 +263,9 @@ fn (h &Hub) now() i64 {
 	return clock()
 }
 
-// drain_wake consumes every wake-up byte. Both ends of the pipe are
-// non-blocking, so the loop reads until the pipe reports empty instead of
-// leaving a byte that would wake the next turn.
+// drain_wake consumes every wake-up byte and flushes the connections the wake
+// named. Both ends of the pipe are non-blocking, so the loop reads until the pipe
+// reports empty instead of leaving a byte that would wake the next turn.
 fn (mut h Hub) drain_wake() {
 	if h.wake_read < 0 {
 		return
@@ -249,6 +276,7 @@ fn (mut h Hub) drain_wake() {
 			break
 		}
 	}
+	h.flush_wakes()
 }
 
 // wake_nonblocking makes both ends of the self-pipe non-blocking, so a full pipe
@@ -257,6 +285,12 @@ fn (mut h Hub) drain_wake() {
 fn (mut h Hub) wake_nonblocking() ! {
 	set_nonblocking(h.wake_read)!
 	set_nonblocking(h.wake_write)!
+}
+
+// above_zero returns `value` when it is positive and `fallback` otherwise, so a
+// zero option means the default.
+fn above_zero(value i64, fallback i64) i64 {
+	return if value > 0 { value } else { fallback }
 }
 
 // set_nonblocking sets O_NONBLOCK on a descriptor.
@@ -270,18 +304,29 @@ fn set_nonblocking(fd int) ! {
 	}
 }
 
-// close releases the backend and the self-pipe. It is idempotent: run calls it
-// when it returns, and an embedder that drives poll_once calls it itself. It must
-// not run while another thread is inside poll_once or run, and a hub is not
-// usable after close.
+// close releases every connection, the backend and the self-pipe. It is
+// idempotent: run calls it when it returns, and an embedder that drives poll_once
+// calls it itself. It must not run while another thread is inside poll_once or
+// run, and a hub is not usable after close.
 pub fn (mut h Hub) close() {
+	for id, _ in h.conns {
+		mut c := h.conns[id] or { continue }
+		c.lock.lock()
+		c.state = .closed
+		c.lock.unlock()
+		c.conn.close() or {}
+	}
+	h.conns.clear()
+	h.free_bufs.clear()
 	h.backend.close()
 	if h.wake_read >= 0 {
 		os.fd_close(h.wake_read)
 		h.wake_read = -1
 	}
+	h.wake_lock.lock()
 	if h.wake_write >= 0 {
 		os.fd_close(h.wake_write)
 		h.wake_write = -1
 	}
+	h.wake_lock.unlock()
 }

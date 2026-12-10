@@ -56,6 +56,30 @@ fn (mut b Backend) del(fd int) ! {
 	b.remove(fd, C.EVFILT_WRITE)!
 }
 
+// set changes the directions a registered descriptor is watched for. Adding a
+// filter that is already registered updates it, so a re-arm is one kevent per
+// direction.
+fn (mut b Backend) set(fd int, read bool, write bool) ! {
+	b.set_filter(fd, C.EVFILT_READ, read)!
+	b.set_filter(fd, C.EVFILT_WRITE, write)!
+}
+
+// set_filter adds or removes one filter of a descriptor.
+fn (mut b Backend) set_filter(fd int, filter int, on bool) ! {
+	flags := if on { C.EV_ADD | C.EV_ENABLE } else { C.EV_DELETE }
+	mut ev := C.kevent{
+		ident:  uint(fd)
+		filter: i16(filter)
+		flags:  u16(flags)
+	}
+	if C.kevent(b.fd, &ev, 1, unsafe { nil }, 0, unsafe { nil }) != 0 {
+		if C.errno == C.ENOENT {
+			return
+		}
+		return error('hub: kevent change failed: ${C.errno}')
+	}
+}
+
 // remove deletes one filter from the kqueue.
 fn (mut b Backend) remove(fd int, filter int) ! {
 	mut ev := C.kevent{

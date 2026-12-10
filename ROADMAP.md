@@ -1969,7 +1969,7 @@ tests.
 
   **Public API:** `hub.new`, `hub.HubOpts`, `Hub.run`, `Hub.poll_once`, `Hub.stop`, `Hub.close`.
 
-- [ ] **9.2 Connection state and backpressure** (D137)
+- [x] **9.2 Connection state and backpressure** (D137)
   A connection owns a read buffer with a cap, a write queue of byte slices, a state
   (`open`/`closing`/`closed`) and a bounded amount of pending output. A read or a write is
   partial by nature: the loop reads what is there, writes what fits and re-arms the interest;
@@ -1988,12 +1988,34 @@ tests.
   **Public API:** `hub.Client`, `Client.write`, `Client.write_string`, `Client.close`,
   `Client.id`, `Client.data`.
 
+  Delivered as `hub/conn.v` plus the re-arm path in both backends. `hub.Conn` is the contract
+  the reactor needs — `fd() int` and `close() !` — and `Client` stores it, so the hub closes
+  through the adapter's shutdown-then-close instead of a raw `os.fd_close` that would leave a
+  stale `net.TcpConn`. `vix.Conn` is unchanged: `fast.ConnWrap` bridges it by adding `fd()`,
+  and the handler attaches a `vix.Conn` that also satisfies `hub.Conn`. `Client` owns a fixed
+  read buffer, a queue of owned output slices and the connection state, and `HubOpts` gained
+  `read_buffer`, `max_pending_bytes`, `max_pending` and `close_timeout`. The hub reads and
+  writes the descriptor with non-blocking `recv`/`send`, because `vix.Conn.write` is all-or-error
+  and a reactor needs the partial count; `add_conn` makes the descriptor non-blocking, so a peer
+  that stops reading returns `EAGAIN` and the rest stays at the head of the queue. `Client.write`
+  checks the limit before it copies, appends under a mutex and wakes the loop with one byte on
+  the self-pipe; a `queued` flag collapses repeated wakes of one connection. The loop flushes the
+  named connections, writes what the socket takes and re-arms the writable interest through the
+  new `Backend.set` (epoll MOD, kqueue add-or-delete per filter). The two limits close a
+  connection that would grow the process, and a close handshake shuts the writing side down and
+  waits for the peer's close under a timer, so a peer that never answers is closed at the
+  deadline. The read buffer comes from a bounded free list. The memory row is the `VIX_BENCH`-
+  gated `hub/hub_bench_test.v` rather than a `benchmarks/` program, because `add_conn` is
+  private until 9.3: 10 000 idle connections cost **8518 B** each against **4415 B** with a
+  2048-byte buffer and **932 B** with 512 (E162).
+
 - [ ] **9.3 The handler contract and pub/sub** (D137)
   The hub is byte-oriented and knows nothing about WebSocket or SSE: `Handler{on_open, on_data,
   on_close, on_tick}`, where `on_data` receives a borrowed slice valid for the call and `on_tick`
-  is the per-connection timer. `Hub.attach(conn, handler)` takes ownership of a `vix.Conn` (the
-  fd of a detached connection) and returns a `Client`; `Hub.publish(topic, bytes)` fans out to
-  the subscribers without a thread per subscriber, and `Client.subscribe`/`unsubscribe` change
+  is the per-connection timer. `Hub.attach(conn, handler)` takes ownership of a `hub.Conn` — a
+  `vix.Conn` that also exposes `fd()`, which `fast.ConnWrap` does — and returns a `Client`;
+  `Hub.publish(topic, bytes)` fans out to the subscribers without a thread per subscriber, and
+  `Client.subscribe`/`unsubscribe` change
   the set from a callback or from another thread. A callback runs on the loop thread and must
   not block; the docs say so and a test enforces it with a timer.
 
