@@ -71,7 +71,7 @@ pub fn new_router() Router {
 // The name is case-insensitive and must be one of the seven the router supports;
 // anything else is an error.
 pub fn (mut r Router) handle[T](method string, target T, h Handler, opts RouteOpts) !void {
-	return r.register(method_from(method)!, target, h, opts, RouteChain{})
+	return r.register(method_from(method.bytes())!, target, h, opts, RouteChain{})
 }
 
 // get registers a GET route. The target is either a path or a member of a

@@ -110,13 +110,19 @@ fn test_one_handler_per_method() {
 }
 
 fn test_method_from() {
-	assert method_from('GET')! == .get
-	assert method_from('post')! == .post
-	assert method_from('Options')! == .options
-	if _ := method_from('TRACE') {
+	assert method_from('GET'.bytes())! == .get
+	assert method_from('post'.bytes())! == .post
+	assert method_from('Options'.bytes())! == .options
+	if _ := method_from('TRACE'.bytes()) {
 		assert false, 'TRACE is not a registerable method'
 	} else {
 		assert err.msg().contains('TRACE')
+	}
+	if _ := method_from([]u8{}) {
+		assert false, 'an empty method is not registerable'
+	}
+	if _ := method_from('OPTIONSX'.bytes()) {
+		assert false, 'a name longer than OPTIONS is not registerable'
 	}
 }
 
@@ -385,7 +391,8 @@ fn test_matching_an_empty_trie() {
 }
 
 fn test_request_method_maps_an_unknown_name_to_unknown() {
-	assert request_method('get') == .get
-	assert request_method('Options') == .options
-	assert request_method('TRACE') == .unknown
+	assert request_method('get'.bytes()) == .get
+	assert request_method('Options'.bytes()) == .options
+	assert request_method('TRACE'.bytes()) == .unknown
+	assert request_method([]u8{}) == .unknown
 }

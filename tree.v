@@ -24,25 +24,32 @@ const method_count = 7
 const methods = [Method.get, .post, .put, .patch, .delete, .head, .options]!
 
 // method_from maps a wire method name to its slot. Only the seven methods the
-// router can register are accepted.
-fn method_from(name string) !Method {
-	match name.to_upper() {
-		'GET' { return .get }
-		'POST' { return .post }
-		'PUT' { return .put }
-		'PATCH' { return .patch }
-		'DELETE' { return .delete }
-		'HEAD' { return .head }
-		'OPTIONS' { return .options }
-		else {}
+// router can register are accepted. The name is folded into a stack buffer, so the
+// request path maps the adapter's bytes without building a string per request.
+fn method_from(name []u8) !Method {
+	mut buf := [7]u8{}
+	if name.len == 0 || name.len > buf.len {
+		return error('unsupported method `${name.bytestr()}`')
 	}
-	return error('unsupported method `${name}`')
+	for i, b in name {
+		buf[i] = if b >= `a` && b <= `z` { b - 32 } else { b }
+	}
+	return match unsafe { tos(&buf[0], name.len) } {
+		'GET' { .get }
+		'POST' { .post }
+		'PUT' { .put }
+		'PATCH' { .patch }
+		'DELETE' { .delete }
+		'HEAD' { .head }
+		'OPTIONS' { .options }
+		else { error('unsupported method `${name.bytestr()}`') }
+	}
 }
 
-// request_method maps a wire method name to its slot for the dispatcher. A name the
+// request_method maps the wire method bytes to a slot for the dispatcher. A name the
 // router cannot register becomes `.unknown`, so the request still enters the global
 // chain and a middleware sees it; the dispatcher answers 405 before the match.
-fn request_method(name string) Method {
+fn request_method(name []u8) Method {
 	return method_from(name) or { Method.unknown }
 }
 
@@ -111,9 +118,14 @@ fn new_trie() Trie {
 }
 
 // child returns the static child of `idx` matching `seg`, or -1. It is the only
-// access path to the static children.
+// access path to the static children. The key is a view of the path, not a copy:
+// a lookup only reads the bytes, so the match allocates nothing.
 fn (t &Trie) child(idx int, seg []u8) int {
-	return t.nodes[idx].static[seg.bytestr()] or { -1 }
+	if seg.len == 0 {
+		return t.nodes[idx].static[''] or { -1 }
+	}
+	key := unsafe { tos(seg.data, seg.len) }
+	return t.nodes[idx].static[key] or { -1 }
 }
 
 // MatchKind classifies the outcome of `match`: a route was found, no route

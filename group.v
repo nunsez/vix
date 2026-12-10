@@ -81,7 +81,7 @@ pub fn (mut g Group) pipe(name string) !void {
 // the verb methods. It exists for registration driven by a table or a config
 // file, where the method is a string.
 pub fn (mut g Group) handle[T](method string, target T, h Handler, opts RouteOpts) !void {
-	return g.router.register(method_from(method)!, target, h, opts, g.chain())
+	return g.router.register(method_from(method.bytes())!, target, h, opts, g.chain())
 }
 
 // get registers a GET route in the group. The target is either a path relative to

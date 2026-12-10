@@ -522,7 +522,7 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	defer {
 		a.finish(mut c)
 	}
-	c.req.method = request_method(raw.method.bytestr())
+	c.req.method = request_method(raw.method)
 	a.chain(mut c) or { a.fail_response(mut c, err) }
 }
 

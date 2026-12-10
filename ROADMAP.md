@@ -1656,13 +1656,21 @@ copies were).
 **Files:** `tree.v`, `ctx.v`, `header.v`, `app.v`, `adapter/fast/fast.v`, `test/client.v`,
 `benchmarks/dispatch.v`, tests.
 
-- [ ] **7b.1 The method is read from bytes** (D140)
+- [x] **7b.1 The method is read from bytes** (D140)
   `method_from`/`request_method` take `[]u8` and fold the name in place, so `serve_into` stops
   building a string per request (`app.v:525`). `Method.str()` keeps returning a string; the
   reverse direction is unchanged.
 
   **Done when:** a route that reads no headers, params or body reports 0 B/op in
-  `benchmarks/dispatch.v`; a malformed method still enters the chain as `Method.unknown` (D117).
+  `benchmarks/dispatch.v`; a malformed method still enters the chain as `Method.unknown` (D117). —
+  met by `benchmarks/dispatch.v` and `tree_test.v`.
+
+  Delivered with the second copy the row needed gone: `Trie.child` keys a static segment with a
+  view of the path instead of `seg.bytestr()`, so the no-read route reports **0 B/op** against
+  **48 B/op** and the param row **32 B/op** against 96, with the dispatcher at 178–185 ns/op
+  against 197–198 (E155). The fold goes into a `[7]u8`, so an empty or over-long name is rejected
+  before the buffer is read and still enters the chain as `Method.unknown`; registration copies
+  the string once at startup with `method.bytes()`.
 
 - [ ] **7b.2 `header()` borrows before it copies** (D140)
   `header_custom` scans the raw block with `find_raw_header` and copies only the matched value;
