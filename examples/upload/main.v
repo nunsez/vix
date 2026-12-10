@@ -54,5 +54,5 @@ fn main() {
 	dir := os.join_path(os.temp_dir(), 'vix-upload')
 	app := build(dir)!
 	app.listen('127.0.0.1:8080')
-	app.run(fast.new()) or { panic(err.msg()) }
+	app.run(fast.new())!
 }
