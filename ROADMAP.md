@@ -2071,13 +2071,26 @@ tests.
   the plan text in one place: the hub is closed next to the detached set, before the request drain,
   because both unblock a handler; the whole wait is still inside one `shutdown_timeout`.
 
-- [ ] **9.5 The soak and the numbers** (D136)
+- [x] **9.5 The soak and the numbers** (D136)
   10 000 idle connections and a fixed publish rate for a minute: RSS, p99 of the publish latency,
   events per second and the loop's CPU. The hub is the one place where a regression is invisible
   in a request benchmark, so the soak is the gate and its numbers are `E*` entries.
 
   **Done when:** the soak holds 10 000 connections without unbounded RSS growth, and its three
   numbers are in `SPECIFICATION.md`.
+
+  Delivered as `benchmarks/hub_soak.v`: `--connections`, `--seconds` and `--rate` shape the run,
+  the server ends subscribe to one topic and the peer ends go to a second hub whose handler counts
+  the bytes it reads, so the delivery rate is measured on the far end. Both loops run on their own
+  thread and record their own thread CPU time, and the publisher runs on the main thread, so the
+  CPU rows are the loops' and not the process's. The resident set is sampled twice a second with
+  `proc_pidinfo`/`/proc`, because a spawn cannot sample a process holding twenty thousand
+  descriptors. The gate is the second half of the run: the first half pays for the allocator's
+  arena, and a hub that kept its queues would still be climbing in the second, which grew by
+  nothing. The subscriber side is stopped first, so it sends the first FIN and the peer sockets
+  skip TIME_WAIT — otherwise a second run cannot dial. A warmup phase runs before the measured one
+  for the same reason. The measured row is E163: every event delivered, p99 148–176 us, 20 000
+  events/s, ~70 % of one core, and 9 138–9 140 B per connection over both ends.
 
   **Public API:** none.
 
