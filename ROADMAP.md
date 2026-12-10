@@ -1,13 +1,14 @@
 # vix — Roadmap
 
-Sequential plan from an empty repository to `v0.1.0`. The order is phases 0–7, then M5
-(phases 8–10) for long-lived connections, then the release (phase 11).
+Sequential plan from an empty repository to `v0.1.0`. The order is phases 0–7b, then M5
+(phases 8–10) for long-lived connections, then the release (phase 11); M6 (phases 12–13), the
+own transport, follows the release.
 
 Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFICATION.md`.
 
 ## Progress
 
-**71 tasks** across 5 milestones and the release. Ticking a box is the only status tracking
+**92 tasks** across 6 milestones and the release. Ticking a box is the only status tracking
 this project has: update it in the same commit that completes the work — a box ticked without
 a green gate is a lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or
 superseded (kept for history), `[ ]` is open.
@@ -20,10 +21,11 @@ describes the earlier shape, `SPECIFICATION.md` is normative.
 | --- | --- | --- | --- |
 | M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, middleware — everything compiles and is unit-tested |
 | M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
-| M3 Serving | 4–5 | 17 | `App`, limits, test client, real HTTP over fasthttp |
-| M4 Product | 6–7 | 12 | middleware, request body, examples, docs, benchmarks |
+| M3 Serving | 4–5 | 19 | `App`, limits, test client, real HTTP over fasthttp |
+| M4 Product | 6–7b | 27 | middleware, request body, examples, docs, benchmarks, hot-path allocations |
 | M5 Long-lived connections | 8–10 | 13 | WS, SSE without a worker, custom protocols, one reactor |
 | Release | 11 | 3 | API review, changelog, tag |
+| M6 Own transport | 12–13 | 7 | adapter kit, HTTP/1.1 server, N workers |
 
 ## How to read this file
 
@@ -58,20 +60,24 @@ Global rules:
 | 1 | M1 | core types (Ctx, Response, Body, Error, Middleware) | 11 | `sizeof(Ctx) <= 384` | R2 reuse contract |
 | 2 | M2 | router, typed route names | 7 | 1000 routes ≈ 10 routes | R6 |
 | 3 | M2 | groups, pipelines, controllers, middleware order | 4 | 3 middleware layers ≈ 9 ns | chain composed twice |
-| 4 | M3 | App, options, Server, test client, limits | 9 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
-| 5 | M3 | fasthttp adapter + GC soak | 8 | e2e benchmark + flat heap | A3 (GC), R2 |
-| 6 | M4 | global chain, middleware (static, logger, cors, ...) | 5 | `v test .` | scope (R4) |
-| 6b | M4 | request body: stream-ready source, `io.Writer`, multipart, JSON | 5 | `v test .` + `body_str` cost recorded | body path on the hot path |
+| 4 | M3 | App, options, Server, test client, limits | 10 | `v test .` + 10k requests, no leak | G1 shutdown semantics |
+| 5 | M3 | fasthttp adapter + GC soak | 9 | e2e benchmark + flat heap | A3 (GC), R2 |
+| 6 | M4 | global chain, middleware (static, logger, cors, ...) | 13 | `v test .` | scope (R4) |
+| 6b | M4 | request body: stream-ready source, `io.Writer`, multipart, JSON | 7 | `v test .` + `body_str` cost recorded | body path on the hot path |
 | 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
+| 7b | M4 | hot-path allocations: method, header lookup, pre-seeded slices | 3 | 0 B/op on the no-middleware row | another copy on the path |
 | 8 | M5 | ownership transfer: `Conn`, takeover/detach, spawn runtime | 5 | `Ctx` 384 B, 200-connection soak | hot-path branch |
 | 9 | M5 | `vix/hub`: own epoll + kqueue reactor | 5 | 10k idle conns, bounded RSS on both OS | loop correctness |
 | 10 | M5 | WS and SSE on the hub, custom protocols | 3 | WS conformance, SSE heartbeat | protocol scope |
 | 11 | Release | release 0.1.0 | 3 | API review, tag | — |
+| 12 | M6 | adapter kit: serializer, arena, worker buffers in `adapter/kit` | 2 | e2e within 2% | a refactor that moves a byte |
+| 13 | M6 | own HTTP/1.1 transport: parser, N workers, keep-alive, takeover | 5 | ≤ 0.25 µs/req, both transports compared | the parser |
 
 Total: roughly 4.4k lines of code and 3.6k lines of tests. No phase rewrites another: each
 one only adds files, except phase 3 (group API) and phase 5 (adapter registration). M5 runs
 before the release and adds roughly 2.2k lines of code and 1.7k of tests; it is the only
-milestone that brings a runtime of its own.
+milestone that brings a runtime of its own. M6 follows the release with roughly 1.4k lines of
+code and 1.1k of tests.
 
 ## Milestone M1 — Foundations (phases 0–1)
 
@@ -1091,7 +1097,7 @@ D49), A3 (GC pauses).
 
 ---
 
-## Milestone M4 — Product (phases 6–7)
+## Milestone M4 — Product (phases 6–7b)
 
 ### Phase 6 — Middleware
 
@@ -1637,11 +1643,62 @@ for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
 
 ---
 
+### Phase 7b — Hot-path allocations
+
+**Why now.** E146 measures **96 B/op** on an in-process request with no middleware, and none of
+that row is the handler: the method is copied on every request, `header()` copies every header
+in the block, and a fresh `Ctx` grows its slices from nil. Every phase after this one records
+numbers on the same path, so the floor is fixed before M5 builds on it.
+
+**Depends on:** phase 7 (the benchmarks exist) and phase 6b (the body path is where the last
+copies were).
+
+**Files:** `tree.v`, `ctx.v`, `header.v`, `app.v`, `adapter/fast/fast.v`, `test/client.v`,
+`benchmarks/dispatch.v`, tests.
+
+- [ ] **7b.1 The method is read from bytes** (D140)
+  `method_from`/`request_method` take `[]u8` and fold the name in place, so `serve_into` stops
+  building a string per request (`app.v:525`). `Method.str()` keeps returning a string; the
+  reverse direction is unchanged.
+
+  **Done when:** a route that reads no headers, params or body reports 0 B/op in
+  `benchmarks/dispatch.v`; a malformed method still enters the chain as `Method.unknown` (D117).
+
+- [ ] **7b.2 `header()` borrows before it copies** (D140)
+  `header_custom` scans the raw block with `find_raw_header` and copies only the matched value;
+  the full `[]HeaderKV` is materialized only when `c.req.headers` is read. The signature and the
+  "first value wins" rule do not change.
+
+  **Done when:** a 20-header request that reads one header allocates one string instead of 40,
+  and a test pins that `c.req.headers` is still the full list after a `header()` call.
+
+- [ ] **7b.3 The adapter may pre-seed the request slices** (D139)
+  An adapter (and the test client) hands the `Ctx` per-worker arrays before `serve_into`:
+  `c.req.headers = w.header_kvs[..0]`, the same for `params` and `state`. `reset()` already
+  clears without dropping the backing array, so the contract is "len 0, capacity N; the core
+  fills and clears it". `adapter/fast` seeds `resp.headers` today and nothing else (`fast.v:135`).
+
+  **Done when:** a request that reads headers, carries two route params and sets one `set[T]`
+  allocates 0 B for those slices, the contract is a doc comment on `Ctx`, and `v test .` is
+  green.
+
+**Gate**
+
+```
+v -prod run benchmarks/dispatch.v
+env VIX_BENCH=1 v -prod test .
+```
+
+**Size:** ~120 lines + tests. The B/op of the no-middleware row is recorded as an `E*`; a
+regression over 20% blocks the phase.
+
+---
+
 ## Milestone M5 — Long-lived connections (phases 8–10)
 
-*M5 runs before the release: phase 11 is the last step, and its API review covers everything
-M5 adds. The decision ids in parentheses are reserved by this plan — the normative text lands
-in `SPECIFICATION.md` with the task that implements it, as the global rules require.*
+*M5 runs before the release: phase 11 is the last step of v0.1.0, and its API review covers
+everything M5 adds. The decision ids in parentheses are reserved by this plan — the normative
+text lands in `SPECIFICATION.md` with the task that implements it, as the global rules require.*
 
 **Why.** D20 defers WebSocket and D85 documents that an SSE stream holds a worker for its whole
 body, because a `Stream` producer runs inside the handler. Both are the same missing primitive:
@@ -1947,6 +2004,128 @@ including the long-lived-connection surface M5 adds — and has been exercised b
 
 ---
 
+## Milestone M6 — Own transport (phases 12–13)
+
+*After v0.1.0. The release ships on `fasthttp`; M6 replaces it with a server the project owns,
+and the two are compared on the same host before the old one is dropped.*
+
+**Why.** `fasthttp` is the floor vix sits on: 0.226 µs/req bare against 0.340 for `vix_gc`
+(E121), and it is a C library with its own reactor, its own limitations (E111 thread-sanitizer
+warnings, no `101`) and no path to the hub of phase 9. A transport of our own is the only way to
+own the last 0.11 µs, to run keep-alive, pipelining and takeover on one loop, and to make the
+adapter boundary carry a second implementation instead of a promise (D2, D74).
+
+**Shape.** The transport is an adapter like any other: it imports `vix`, implements `Server` and
+calls `App.serve_into`; this milestone adds no core API, and a need that the core cannot meet is
+a decision before it is code. It reuses the loop substrate of phase 9 and the kit of phase 12.
+
+### Phase 12 — Adapter kit
+
+**Why now.** The serializer (43 ns, E112), the arena lifecycle (D87) and the per-worker buffers
+are private to `adapter/fast`; a second adapter would copy ~600 lines and drift. Moving them is
+behaviour-neutral and is the precondition for phase 13.
+
+**Depends on:** phase 11 (the release freezes the core; the kit moves code, it does not change
+it).
+
+**Files:** `adapter/kit/{write.v,arena.v,worker.v}` (new), `adapter/fast/*`,
+`benchmarks/{e2e.v,wire/wire.v}`.
+
+- [ ] **12.1 Move the serializer and the arena helpers** (D141)
+  `head_size`, `put_head`, `write_response` and `arena_begin`/`arena_leave`/`arena_free_after`/
+  `arena_end` move to `adapter/kit` as an exported API; `adapter/fast` keeps its `fasthttp` glue
+  and calls the kit. No behaviour change: the byte-level tests move with the code.
+
+  **Done when:** `v test .` is green, `benchmarks/e2e.v` lands within 2% of the pre-move row,
+  and `adapter/fast/write.v` is glue only.
+
+- [ ] **12.2 The worker-buffer contract** (D139)
+  The kit owns the per-worker scratch: the header block handed to `Ctx.resp.headers`, the
+  pre-seeded `req` slices of 7b.3, and `stable_path`. A second adapter gets the `-prealloc`
+  lifecycle from one struct instead of re-deriving it. This supersedes the proposal to put the
+  arena helpers in the core: a shared adapter package is smaller than a core API and does not
+  need a `$if prealloc` branch in `Ctx`.
+
+  **Done when:** a test adapter built on the kit serves one request in a unit test, and a
+  `-prealloc` build of `adapter/fast` still passes.
+
+**Gate**
+
+```
+v test .
+env VIX_BENCH=1 v -prod test .
+v -prod run benchmarks/e2e.v
+env VIX_BENCH=1 v -prealloc -prod test adapter/fast
+```
+
+**Size:** ~150 lines moved + tests.
+
+### Phase 13 — Own HTTP/1.1 transport
+
+**Why now.** The kit makes the writer and the buffers shared; the parser and the connection loop
+are the two pieces fasthttp still owns.
+
+**Depends on:** phase 12 (the kit) and phase 9 (the loop substrate and the takeover contract).
+
+**Files:** `adapter/own/{own.v,parse.v,serve.v,worker.v}` (new), `benchmarks/`, `examples/`.
+
+- [ ] **13.1 The parser writes into `RawRequest`** (D142)
+  A hand-written HTTP/1.1 request parser fills `method`, `path`, `query`, the raw header block
+  and the body source as subslices of the read buffer: no `net.http.parse_request` (E42: ~2 µs),
+  no intermediate struct. A chunked body is decoded in place, as `map_request` does (E110).
+  Every slice is bounds-checked first; a malformed request is a 400 on the connection, never a
+  panic.
+
+  **Done when:** a table test covers the request line, 40 headers, `Content-Length`, a chunked
+  body, two pipelined requests and five malformed shapes; the parser costs under 100 ns on a
+  500 B request, recorded as an `E*`.
+
+- [ ] **13.2 The connection loop** (D142)
+  One `accept` loop and `Options.workers` threads, each with the phase-9 loop and its own
+  read/write buffers: keep-alive, pipelining, `Connection: close`, idle and header timeouts. A
+  response goes through the kit serializer into the connection's output buffer; `Body.File` is
+  sendfile, `Body.Stream` is chunked and holds the connection, and `Takeover`/`detach` hands the
+  fd to the handler.
+
+  **Done when:** a socket test drives keep-alive, pipelining and a takeover on one connection;
+  10k requests over 64 connections recycle every buffer and leak no memory; `App.stop` drains
+  within the timeout.
+
+- [ ] **13.3 Limits, shutdown and transport selection** (D142)
+  `Limits` are enforced before the body is read and the concurrency slot is released on every
+  path. An application picks the transport by importing `vix.adapter.own` instead of
+  `vix.adapter.fast`, so the handler does not change and `Options` gains no field.
+  `-prealloc` stays opt-in and measured (E121: 0.589 against 0.340 under GC).
+
+  **Done when:** every limit trips with its status on the own adapter too, and the e2e
+  benchmark reports both transports side by side.
+
+- [ ] **13.4 The comparison** (D142)
+  `benchmarks/e2e.v` gains the own transport and the row is recorded against `vfast_bare`
+  (0.226), `vix_gc` (0.340) and `go_fasthttp` (0.313) of E121 on the same host.
+
+  **Done when:** the numbers are `E*` entries with the command and the flags, and a regression
+  over 20% against the `fasthttp` adapter blocks the phase.
+
+- [ ] **13.5 TLS and HTTP/2 stay out** (D142)
+  Recorded, not built: TLS would wrap the `Conn` and put the handshake on the loop, and HTTP/2
+  is a stream rather than a connection, so it is a separate adapter over the same `serve_into`.
+  Both go to the backlog.
+
+  **Done when:** the two rows are in `v0.2 backlog` and no field was added for them.
+
+**Gate**
+
+```
+v test .
+v -prod run benchmarks/e2e.v
+v -prod run benchmarks/soak.v -- --seconds 60
+```
+
+**Size:** ~1.2k lines + tests.
+
+---
+
 ## Order rationale
 
 - **Test client before the limits and the adapter** (4.4–4.6 before 4.7 and 5): the adapter is
@@ -1958,6 +2137,13 @@ including the long-lived-connection surface M5 adds — and has been exercised b
   (R4).
 - **Limits in phase 4, not phase 6**: a server without a body limit is a liability, not a
   feature.
+- **Allocations before M5** (7b before 8): the socket and dispatch rows M5 records would
+  otherwise measure the copies, and a three-line fix afterwards invalidates every `E*` in the
+  phase.
+- **Kit before the second adapter** (12 before 13): the serializer is 43 ns and the arena
+  lifecycle is D87; a copy drifts, a move does not.
+- **Own transport after the release** (13 after 11): it replaces a working adapter, so 0.1.0
+  ships on `fasthttp` and the own transport is compared against it on the same host.
 - **Ownership transfer after the adapter** (8 after 5): the fd belongs to the adapter, and a
   takeover is the adapter's second write mode; it cannot exist before there is a connection to
   hand over.
@@ -1985,7 +2171,8 @@ including the long-lived-connection surface M5 adds — and has been exercised b
 | per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
 | green threads (M:N): `rt` and `hub` swap their task implementation, arena and `scratch` become per-task | D65, R9, D135 |
 | ranged `File` body — a slice a handler chooses, with `Content-Length` and sendfile (see below) | D90, E133 |
-| arena helpers in the core, so a second adapter does not re-implement the `-prealloc` lifecycle | D87, adapter #2 |
+| own transport: TLS on the loop — the handshake would run on the reactor | D142, D24 |
+| own transport: HTTP/2 — streams, not connections, so a second adapter | D142, D24 |
 
 ## Risk checkpoints
 
@@ -2000,18 +2187,22 @@ including the long-lived-connection surface M5 adds — and has been exercised b
 | 5 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
 | 5 | `scratch` is leased per request, never thread-local (D65) |
 | 7 | every example builds with `-prod` on linux and macos |
+| 7b | the no-middleware in-process row is 0 B/op; no row regresses over 20% |
 | 8 | a detached connection is closed by `App.stop` within the timeout; the hot path regresses under 20% |
 | 8 | 200 spawned connections: RSS and thread count recorded as `E*` |
 | 9 | 10 000 idle connections with bounded RSS on linux and macos |
 | 9 | a slow peer is closed at the limit and never grows the process |
 | 10 | WS handshake and frames conform; SSE heartbeat fires on an injected clock |
+| 12 | e2e and the write benchmark stay within 2% of E112 and E121 |
+| 13 | the parser is under 100 ns on a 500 B request; e2e is 0.25 µs/req or better |
+| 13 | keep-alive, pipelining and takeover on one connection; 10k requests recycle every buffer |
 
 ## Appendix — decision coverage
 
 Every decision in `SPECIFICATION.md` and the phase that implements it. A decision with no phase is a
-gap; a phase with no decision is scope creep. D133–D138 are reserved by milestone M5: the
-normative text lands in `SPECIFICATION.md` with the task that implements it, and until then the
-row is a plan, not a decision.
+gap; a phase with no decision is scope creep. D133–D142 are reserved by milestones M5 and M6:
+the normative text lands in `SPECIFICATION.md` with the task that implements it, and until then
+the row is a plan, not a decision.
 
 | decision | phase |
 | --- | --- |
@@ -2117,6 +2308,10 @@ row is a plan, not a decision.
 | D136 `vix/hub`: one epoll + kqueue loop, self-pipe wake, timer heap, owned by `App` | 9.1, 9.4, 9.5 |
 | D137 the hub is byte-oriented; protocols are plugins; a slow peer is closed | 9.2, 9.3 |
 | D138 WS and SSE are built on the hub; the inline `sse`/`sse_events` stay | 8.5, 10.1, 10.2, 10.3 |
+| D139 the adapter may pre-seed the request slices; the core keeps capacity | 7b.3, 12.2 |
+| D140 the request path borrows before it copies — the method and a header lookup | 7b.1, 7b.2 |
+| D141 the serializer, the arena lifecycle and the worker buffers live in `adapter/kit` | 12.1, 12.2 |
+| D142 the own transport is an adapter over `serve_into` with N workers and no core API | 13.1–13.5 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
@@ -2219,6 +2414,9 @@ pub:
   with no length mean "to the end" for a file whose size the handler does not know?
 
 ### Arena helpers a second adapter can share
+
+*(Superseded by D141: the kit lives in `adapter/kit`, not in the core, so `Ctx` needs no
+`$if prealloc` branch. Kept for the reasoning.)*
 
 `arena_begin`, `arena_leave`, `arena_free_after`, `arena_end` and `stable_path` are private to
 `adapter/fast` (~60 lines), so a second adapter re-implements the `-prealloc` lifecycle D87
