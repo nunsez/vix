@@ -38,12 +38,25 @@ mut:
 	serving        u64 // 1 between `run` taking the adapter and releasing it
 	env            Env // resolved run mode, read by the error renderer
 	server         Server
-	on_signal      os.SignalHandler     = unsafe { nil }
-	prev_term      os.SignalHandler     = unsafe { nil }
-	prev_int       os.SignalHandler     = unsafe { nil }
-	error_fn       fn (mut Ctx, IError) = unsafe { nil }
-	status_fns     []fn (mut Ctx)
-	panic_fn       fn (mut Ctx, string) = unsafe { nil }
+	// hub_loop is the optional event loop of phase 9, opaque to the core: the
+	// platform glue in `app_hub_bsd.v`/`app_hub_linux.v` owns the `hub.Hub` and
+	// fills the three calls. It is nil until `hub` creates it, and `run` starts it
+	// before the adapter accepts.
+	hub_loop  voidptr        = unsafe { nil }
+	hub_run   fn (voidptr) ! = unsafe { nil }
+	hub_stop  fn (voidptr)   = unsafe { nil }
+	hub_close fn (voidptr)   = unsafe { nil }
+	// hub_keepalive anchors the loop: `hub_loop` is a `voidptr`, which the
+	// collector does not trace, so the closure that captures the real handle is
+	// what keeps it alive, the same way `keepalive` anchors the user state.
+	hub_keepalive fn () = unsafe { nil }
+	hub_running   u64 // 1 while the hub thread serves, changed with atomics
+	on_signal     os.SignalHandler     = unsafe { nil }
+	prev_term     os.SignalHandler     = unsafe { nil }
+	prev_int      os.SignalHandler     = unsafe { nil }
+	error_fn      fn (mut Ctx, IError) = unsafe { nil }
+	status_fns    []fn (mut Ctx)
+	panic_fn      fn (mut Ctx, string) = unsafe { nil }
 	// detached_mu guards detached_conns, which is touched only when a handler
 	// detaches a connection and when a shutdown closes the set.
 	detached_mu    sync.Mutex
@@ -341,7 +354,9 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 // `run` also handles `SIGTERM` and `SIGINT`: the signal raises a flag, a watcher
 // goroutine calls `stop`, and the adapter is told to stop accepting while the
 // in-flight requests finish. A shutdown that outlives `shutdown_timeout` is
-// logged, not fatal — the adapter has already been told to stop.
+// logged, not fatal — the adapter has already been told to stop. If `hub` created
+// an event loop, `run` starts it before the adapter accepts and `stop` closes it
+// after the adapter stops accepting.
 pub fn (mut a App) run(server Server) ! {
 	a.opts = a.opts.from_env()!
 	a.opts.base_url = trim_trailing_slashes(a.opts.base_url)
@@ -366,6 +381,15 @@ pub fn (mut a App) run(server Server) ! {
 	}
 	app := &a
 	spawn watch_signals(app)
+	if a.hub_loop != nil {
+		stdatomic.store_u64(&a.hub_running, 1)
+		handle := a.hub_loop
+		run := a.hub_run
+		spawn fn [handle, run, app] () {
+			run(handle) or { eprintln('${err_prefix}hub: ${err.msg()}') }
+			stdatomic.store_u64(&app.hub_running, 0)
+		}()
+	}
 	// The interface methods are mutable, and a mutable method cannot be called on
 	// an immutable binding.
 	mut adapter := server
@@ -375,10 +399,11 @@ pub fn (mut a App) run(server Server) ! {
 // stop starts a graceful shutdown and waits for the requests already running. New
 // requests are refused with a 503 from the moment it starts, the adapter is told
 // to stop accepting, and `run` returns once the adapter does. A connection a
-// handler detached is closed too, so a handler blocked in a read returns; the
-// whole wait is bounded by `shutdown_timeout`, and a second call only waits. A
-// call before `run` has no adapter to stop and returns after the in-flight
-// requests and the detached handlers finish.
+// handler detached is closed too, so a handler blocked in a read returns, and a
+// connection attached to the hub is closed by the loop's close handshake, bounded
+// by the hub's `close_timeout`; the whole wait is bounded by `shutdown_timeout`,
+// and a second call only waits. A call before `run` has no adapter to stop and
+// returns after the in-flight requests and the detached handlers finish.
 //
 // It is safe to call from any goroutine, and it is what a signal watcher and a
 // health endpoint use.
@@ -408,6 +433,7 @@ fn (mut a App) settle() ! {
 	mut failure := ?IError(none)
 	deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
 	a.close_detached()
+	a.stop_hub(deadline)
 	a.drain_until(deadline) or {
 		if failure == none {
 			failure = err
@@ -420,6 +446,31 @@ fn (mut a App) settle() ! {
 	}
 	if err := failure {
 		return err
+	}
+}
+
+// stop_hub asks the loop to close its connections with the close handshake and
+// waits for the loop thread, bounded by the shutdown deadline. A loop that was
+// never started is one branch; a loop that outlives the deadline is reported, not
+// waited for, because the process is about to exit either way.
+fn (mut a App) stop_hub(deadline u64) {
+	if a.hub_loop == nil {
+		return
+	}
+	stop := a.hub_stop
+	stop(a.hub_loop)
+	if stdatomic.load_u64(&a.hub_running) == 0 {
+		// The loop never ran, so nothing will drain the close: release it here.
+		release := a.hub_close
+		release(a.hub_loop)
+		return
+	}
+	for stdatomic.load_u64(&a.hub_running) != 0 {
+		if time.sys_mono_now() >= deadline {
+			eprintln('${err_prefix}shutdown: hub loop still running at the deadline')
+			return
+		}
+		time.sleep(drain_poll_interval)
 	}
 }
 

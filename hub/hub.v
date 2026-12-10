@@ -124,9 +124,9 @@ pub fn new(opts HubOpts) !&Hub {
 	return h
 }
 
-// run drives the loop until stop is called and then releases the loop's
-// descriptors. A request path never calls it; the application starts it on its
-// own thread.
+// run drives the loop until stop is called, closes the connections with the
+// close handshake and then releases the loop's descriptors. A request path never
+// calls it; the application starts it on its own thread.
 pub fn (mut h Hub) run() ! {
 	defer {
 		stdatomic.store_u64(&h.stopped, 1)
@@ -134,6 +134,28 @@ pub fn (mut h Hub) run() ! {
 	}
 	for stdatomic.load_u64(&h.stopped) == 0 {
 		h.poll_once(0)!
+	}
+	h.drain_close()!
+}
+
+// drain_close closes every connection with the handshake: it asks each client to
+// close, then keeps the loop turning until the connections are gone or
+// `close_timeout` passes. The handshake is what lets a peer see the end of the
+// stream; the deadline is the backstop for a peer that never answers. A peer
+// that closes its side ends the connection sooner, because the loop reads its
+// EOF.
+fn (mut h Hub) drain_close() ! {
+	for id, _ in h.conns {
+		mut c := h.conns[id] or { continue }
+		c.close()
+	}
+	deadline := h.now() + duration_ms(h.opts.close_timeout)
+	for h.conns.len > 0 {
+		left := deadline - h.now()
+		if left <= 0 {
+			break
+		}
+		h.poll_once(time.Duration(left) * time.millisecond)!
 	}
 }
 
@@ -174,8 +196,10 @@ pub fn (mut h Hub) poll_once(timeout time.Duration) !int {
 
 // stop asks the loop to return from run. It is safe to call from another thread,
 // it does nothing on a second call, and it never closes a descriptor the loop
-// thread may still be waiting on: the loop closes its own resources when run
-// returns.
+// thread may still be waiting on: run closes the connections with the close
+// handshake and releases its own resources when it returns. An embedder that
+// drives `poll_once` and calls stop must call `close` itself, because there is no
+// `run` to do the handshake.
 pub fn (mut h Hub) stop() {
 	if !stdatomic.compare_and_swap_u64(&h.stopped, 0, 1) {
 		return

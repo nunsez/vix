@@ -2041,12 +2041,12 @@ tests.
   injected clock, a panicking `on_data` closes only its connection, and a publish from another
   thread reaches the loop.
 
-- [ ] **9.4 Lifecycle: `App` owns the hub** (D136)
+- [x] **9.4 Lifecycle: `App` owns the hub** (D136, D141)
   `App.hub(HubOpts)` creates the loop; `App.run` starts it before the adapter accepts and
   `App.stop` stops it in the documented order — stop accepting, drain requests, `hub.stop`
   (a close handshake bounded by `close_timeout`), wait for the loop thread — and a detached
   connection is owned by exactly one of the hub and the phase-8 registry, never both. A process
-  that never calls `App.hub` compiles and runs the phase-9 runtime unchanged, so the hub is an
+  that never calls `App.hub` compiles and runs the phase-8 runtime unchanged, so the hub is an
   opt-in deployment shape, not a second mandatory subsystem.
 
   **Done when:** `App.stop` closes a hub connection and returns within the bound; a hub that was
@@ -2054,6 +2054,22 @@ tests.
   operating systems.
 
   **Public API:** `App.hub`.
+
+  Delivered as `App.hub` and the `run`/`stop` wiring in `app.v`, the platform glue in
+  `app_hub_bsd.v`/`app_hub_linux.v`, plus `Hub.run`'s close handshake in `hub/hub.v`.
+  `App.hub` creates the loop once and returns it, so a handler can attach; a second call
+  returns the same loop and the first options win. `App.run` spawns `hub.run()` before
+  the adapter and sets an atomic `hub_running`; the thread clears it when `run` returns. `settle`
+  closes the detached set, then stops the hub and waits for the loop thread inside the shared
+  `shutdown_timeout`, then drains the requests and waits for the detached handlers; a loop created
+  but never run is closed directly. On `stop`, `Hub.run` calls `Client.close` on every connection
+  and polls until `conns` is empty or `close_timeout` passes, then `close`. Ownership is by
+  construction: `Ctx.detach` does not register, `rt.serve` registers in the phase-8 set and
+  `hub.attach` registers in the hub. The socket test in `adapter/fast` detaches a connection,
+  attaches it to the hub, reads a publish through the loop and asserts `stop` closes it and returns
+  inside the bound; the rest of the suite is the process without `App.hub`. The order differs from
+  the plan text in one place: the hub is closed next to the detached set, before the request drain,
+  because both unblock a handler; the whole wait is still inside one `shutdown_timeout`.
 
 - [ ] **9.5 The soak and the numbers** (D136)
   10 000 idle connections and a fixed publish rate for a minute: RSS, p99 of the publish latency,

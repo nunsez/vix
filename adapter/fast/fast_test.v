@@ -9,6 +9,7 @@ import strings
 import sync.stdatomic
 import time
 import vix
+import vix.hub
 
 // State is the application struct of this file. The adapter tests exercise the
 // real dispatch, so the app needs a state pointer even when it holds nothing.
@@ -1490,4 +1491,57 @@ struct AddrCase {
 	host       string
 	port       int
 	want_error string
+}
+
+// test_app_stop_closes_a_hub_connection is the phase-9 lifecycle over a socket: a
+// handler detaches the connection and attaches it to the application's loop, and
+// `stop` closes it with the handshake inside the bound.
+fn test_app_stop_closes_a_hub_connection() {
+	mut app := vix.new(&State{})
+	hub_loop := app.hub(hub.HubOpts{
+		close_timeout: 100 * time.millisecond
+	})!
+	attached := chan bool{cap: 1}
+	app.routes(fn [hub_loop, attached] (mut r vix.Router) ! {
+		r.get('/hub', fn [hub_loop, attached] (mut c vix.Ctx) ! {
+			conn := c.detach()!
+			if conn is hub.Conn {
+				hub_loop.attach(conn, hub.Handler{
+					on_open: fn (mut cl hub.Client) {
+						cl.subscribe('room') or {}
+					}
+				}) or { return }
+				attached <- true
+			}
+		})!
+	})!
+	addr := free_addr()!
+	app.listen(addr)
+	mut done := chan string{}
+	spawn run_server(app, done)
+	assert wait_listening(addr, done)!
+	mut conn := net.dial_tcp(addr)!
+	conn.write_string('GET /hub HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	_ := <-attached
+	// A publish is delivered by the loop thread, so the echo proves `run` started
+	// the loop and not just that `stop` closed a queued connection.
+	hub_loop.publish('room', 'hi'.bytes())
+	conn.set_read_timeout(2 * time.second)
+	mut echo := []u8{cap: 2}
+	mut echo_buf := []u8{len: 2}
+	for echo.len < 2 {
+		n := conn.read(mut echo_buf)!
+		echo << echo_buf[..n]
+	}
+	assert echo.bytestr() == 'hi', 'expected the publish to reach the attached connection, got "${echo.bytestr()}"'
+	start := time.sys_mono_now()
+	app.stop()!
+	elapsed := time.sys_mono_now() - start
+	assert elapsed < 2_000_000_000, 'expected stop within the bound, took ${elapsed} ns'
+	conn.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 1}
+	conn.read(mut buf) or { assert err is io.Eof, 'expected the hub close, got "${err.msg()}"' }
+	conn.close()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
 }
