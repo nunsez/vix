@@ -1,6 +1,7 @@
 module vix
 
 import io
+import json2
 
 // Buffered is a request body the adapter already holds in memory: the whole body
 // is in `data`, borrowed from the transport buffer and valid only for the
@@ -194,6 +195,56 @@ pub fn (mut c Request) body_str() !string {
 	}
 	c.body_ready = true
 	return c.cached_body
+}
+
+// json decodes the request body as JSON into `T`. It is the accessor a JSON API
+// handler uses instead of `json2.decode[T](c.req.body_str()!)`: a buffered body
+// is decoded from a view of the adapter's slice, so its bytes are not copied
+// first, and a streamed one is read through the body reader, which already
+// enforces `max_body_size`.
+//
+// The body is consumed like every other accessor: a second `json`, `body_str`,
+// `body_reader` or `multipart` call is a `500 body_consumed`, whatever the
+// source. A body that is not JSON is a `400 invalid_json` of the framework's
+// own, with the decoder's message kept for the dev-mode problem body; passing
+// the decoder's error through would answer a client's mistake with a `500`.
+pub fn (mut c Request) json[T]() !T {
+	c.check_alive('json')
+	if isnil(c.raw) {
+		return json_error('the request has no body')
+	}
+	if c.raw.body_taken {
+		return body_consumed_error()
+	}
+	match c.raw.source {
+		Buffered {
+			if err := c.body_limit_error(i64(c.raw.source.data.len)) {
+				return err
+			}
+			c.raw.body_taken = true
+			if c.raw.source.data.len == 0 {
+				// `tos` panics on a nil pointer, and an empty slice has one, so the
+				// empty body is answered before the view is built.
+				return json_error('the request body is empty')
+			}
+			// The decoder reads the adapter's bytes in place; the view does not
+			// outlive the call and nothing retains it.
+			view := unsafe { tos(c.raw.source.data.data, c.raw.source.data.len) }
+			value := json2.decode[T](view) or { return json_error(err.msg()) }
+			return value
+		}
+		Streaming {
+			mut reader := c.body_reader()!
+			body := read_body_str(mut reader, c.raw.source.length)!
+			value := json2.decode[T](body) or { return json_error(err.msg()) }
+			return value
+		}
+	}
+}
+
+// json_error is the `400` a body that is not JSON is answered with.
+fn json_error(message string) IError {
+	return fail(status: 400, code: 'invalid_json', message: message)
 }
 
 // body_consumed_error is the failure of a second read of a body that was already

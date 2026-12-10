@@ -1438,7 +1438,7 @@ property: it can be written once, over a stream, or rewritten later.
 
   **Public API:** unchanged.
 
-- [ ] **6b.5 `Request.json` for a JSON body** (D128)
+- [x] **6b.5 `Request.json` for a JSON body** (D128)
   `user := c.req.json[User]()!` decodes the body as JSON without the copy a handler writes
   by hand today, `json2.decode[User](c.req.body_str()!)`: a buffered body is decoded from a
   view of the adapter's slice, a streamed one through `body_str`, which already reads under
@@ -1455,6 +1455,13 @@ property: it can be written once, over a stream, or rewritten later.
   **Done when:** a buffered and a streamed body of the same bytes decode to the same value,
   a malformed body is a `400 invalid_json` on both sources, the view path is measured as an
   `E*` fact against the hand-written form, and `sizeof(Ctx)` is unchanged.
+
+  Delivered as `Request.json[T]` in `body.v`: a buffered body is decoded from a view of the
+  adapter's slice and a streamed one through the body reader, so neither adds a field to
+  `Request` and `sizeof(Ctx)` stays 384 B. Both sources consume the body the same way, and a body
+  that is not JSON is the framework's `400 invalid_json`. `json_bench_test.v` prices the view
+  against `json2.decode[T](c.req.body_str()!)`: 519–534 against 622–638 ns/op and 528 against
+  624 B/op on a 96-byte body (E153).
 
   **Public API:** `Request.json`.
 

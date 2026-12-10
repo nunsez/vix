@@ -536,3 +536,187 @@ fn body_read_all(mut reader io.Reader) string {
 	}
 	return out.bytestr()
 }
+
+// JsonBodyUser is the decoded shape of the JSON body tests; the field names are
+// the wire names.
+struct JsonBodyUser {
+	name string
+	age  int
+}
+
+// json_body builds a context whose request carries `body` as JSON text.
+fn json_body(body string) Ctx {
+	return body_fixture(Buffered{
+		data: body.bytes()
+	})
+}
+
+// json_stream_body builds a context whose streamed request carries `body` in
+// `size`-byte pieces.
+fn json_stream_body(body string, size int) Ctx {
+	return body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: body.bytes()
+			size: size
+		}
+		length: -1
+	})
+}
+
+fn test_json_decodes_a_buffered_body() {
+	mut c := json_body('{"name":"ada","age":36}')
+	user := c.req.json[JsonBodyUser]()!
+	assert user.name == 'ada'
+	assert user.age == 36
+}
+
+fn test_json_decodes_a_streamed_body() {
+	mut c := json_stream_body('{"name":"ada","age":36}', 5)
+	user := c.req.json[JsonBodyUser]()!
+	assert user.name == 'ada'
+	assert user.age == 36
+}
+
+fn test_json_decodes_the_same_bytes_on_both_sources() {
+	mut buffered := json_body('{"name":"ada","age":36}')
+	mut streamed := json_stream_body('{"name":"ada","age":36}', 3)
+	assert buffered.req.json[JsonBodyUser]()! == streamed.req.json[JsonBodyUser]()!
+}
+
+fn test_json_rejects_a_malformed_buffered_body() {
+	mut c := json_body('{"name":')
+	mut failed := false
+	c.req.json[JsonBodyUser]() or {
+		failed = true
+		if err is HttpError {
+			assert err.status == 400
+			assert err.code == 'invalid_json'
+			assert err.message != ''
+		} else {
+			assert false, 'a decoder failure must be the framework 400'
+		}
+	}
+	assert failed, 'a malformed body must not decode'
+}
+
+fn test_json_rejects_a_malformed_streamed_body() {
+	mut c := json_stream_body('{"name":', 2)
+	mut failed := false
+	c.req.json[JsonBodyUser]() or {
+		failed = true
+		if err is HttpError {
+			assert err.status == 400
+			assert err.code == 'invalid_json'
+		} else {
+			assert false, 'a decoder failure must be the framework 400'
+		}
+	}
+	assert failed, 'a malformed body must not decode'
+}
+
+fn test_json_consumes_the_body_on_both_sources() {
+	mut buffered := json_body('{"name":"ada","age":36}')
+	buffered.req.json[JsonBodyUser]()!
+	assert body_status_of(fn [mut buffered] () ! {
+		buffered.req.body_str()!
+	}) == 500
+
+	mut streamed := json_stream_body('{"name":"ada","age":36}', 4)
+	streamed.req.json[JsonBodyUser]()!
+	assert body_status_of(fn [mut streamed] () ! {
+		streamed.req.body_str()!
+	}) == 500
+}
+
+fn test_json_after_another_reader_is_a_500() {
+	mut c := json_body('{"name":"ada","age":36}')
+	c.req.body_str()!
+	assert body_status_of(fn [mut c] () ! {
+		c.req.json[JsonBodyUser]()!
+	}) == 500
+}
+
+fn test_json_honours_the_body_limit() {
+	app := body_app(4, fn (mut c Ctx) ! {
+		user := c.req.json[JsonBodyUser]()!
+		c.resp.text(user.name)
+	})!
+	resp := app.serve(&RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Buffered{
+			data: '{"name":"ada","age":36}'.bytes()
+		}
+	})
+	assert resp.status == 413, 'expected 413, got ${resp.status}'
+}
+
+fn test_json_through_the_dispatcher() {
+	app := body_app(1 << 20, fn (mut c Ctx) ! {
+		user := c.req.json[JsonBodyUser]()!
+		c.resp.text('${user.name}:${user.age}')
+	})!
+	mut chunk := ChunkReader{
+		data: '{"name":"ada","age":36}'.bytes()
+		size: 3
+	}
+	raw := body_streaming_request(mut chunk, -1)
+	assert body_reply_text(app.serve(raw)) == 'ada:36'
+}
+
+fn test_json_malformed_through_the_dispatcher_is_a_400() {
+	app := body_app(1 << 20, fn (mut c Ctx) ! {
+		user := c.req.json[JsonBodyUser]()!
+		c.resp.text(user.name)
+	})!
+	raw := &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Buffered{
+			data: 'nope'.bytes()
+		}
+	}
+	resp := app.serve(raw)
+	assert resp.status == 400, 'expected 400, got ${resp.status}'
+}
+
+fn test_json_rejects_an_empty_body_on_both_sources() {
+	mut buffered := json_body('')
+	mut buffered_failed := false
+	buffered.req.json[JsonBodyUser]() or {
+		buffered_failed = true
+		if err is HttpError {
+			assert err.status == 400
+			assert err.code == 'invalid_json'
+		}
+	}
+	assert buffered_failed, 'an empty buffered body must not panic or decode'
+
+	mut streamed := json_stream_body('', 1)
+	mut streamed_failed := false
+	streamed.req.json[JsonBodyUser]() or {
+		streamed_failed = true
+		if err is HttpError {
+			assert err.status == 400
+			assert err.code == 'invalid_json'
+		}
+	}
+	assert streamed_failed, 'an empty streamed body must not decode'
+}
+
+fn test_json_accepts_a_body_exactly_at_the_limit() {
+	body := '{"name":"ada","age":36}'
+	app := body_app(i64(body.len), fn (mut c Ctx) ! {
+		user := c.req.json[JsonBodyUser]()!
+		c.resp.text(user.name)
+	})!
+	resp := app.serve(&RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Buffered{
+			data: body.bytes()
+		}
+	})
+	assert resp.status == 200, 'a body at the limit must decode, got ${resp.status}'
+	assert body_reply_text(resp) == 'ada'
+}
