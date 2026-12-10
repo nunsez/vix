@@ -1889,7 +1889,7 @@ the request body after it returns).
   **Public API:** `rt.serve`, `App.track_detached`, `App.release_detached`, `App.detached`
   (read-only count), `App.shutting_down`.
 
-- [ ] **8.5 `rt.sse_head`** (D138)
+- [x] **8.5 `rt.sse_head`** (D138)
   A full hijack means the handler writes the head, and an SSE head is the one head a handler
   must not hand-assemble: `text/event-stream`, `Cache-Control: no-cache`, `Connection: close`,
   no `Content-Length`, no chunked framing. `rt.sse_head(status int, headers []vix.HeaderKV) ![]u8`
@@ -1897,7 +1897,17 @@ the request body after it returns).
   `SSEEvent.encode_into` (D132) writes the body into the connection.
 
   **Done when:** the bytes are pinned by a table test, a header with `\r` or `\n` is an error,
-  and a `MemoryConn` test serves three events and closes.
+  and a `MemoryConn` test serves three events and closes. — met by `rt/sse_head_test.v`.
+
+  Delivered as `rt/sse_head.v`: the status line and the three fixed headers, written through
+  `vix.HeaderName` spellings, then the caller's headers in order, then the blank line. A name
+  or a value with a line break, an empty name, the four headers the head owns (`Content-Type`,
+  `Connection`, `Content-Length`, `Transfer-Encoding`) and a status outside 200–599 are errors,
+  so a caller cannot change the type or the framing of the stream. The status phrase is pinned
+  separately; an unknown code gets `Unknown`, which is advisory because a client reads the
+  number. A `test.MemoryConn` receives the head, three encoded events and the close. The
+  phrase table is a second copy of the adapter's private one — a submodule cannot reach the
+  serializer — and only the phrase is duplicated.
 
   **Public API:** `rt.sse_head`.
 
