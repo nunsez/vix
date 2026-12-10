@@ -69,6 +69,8 @@ pub mut:
 mut:
 	hub           &Hub = unsafe { nil }
 	conn          Conn
+	handler       Handler
+	topics        []string
 	state         ConnState = .open
 	read_buf      []u8
 	lock          sync.Mutex
@@ -181,33 +183,45 @@ fn (c &Client) fd() int {
 	return c.conn.fd()
 }
 
-// add_conn registers a connection with the loop and returns its client. The hub
-// owns the connection from here on: it reads and writes its descriptor and
-// closes it through `Conn.close`. The public attach builds on this.
-fn (mut h Hub) add_conn(conn Conn) !&Client {
+// new_client makes a client for a connection but does not register it, so
+// `attach` can run `on_open` before the loop can see the descriptor.
+fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 	fd := conn.fd()
 	set_nonblocking(fd)!
 	id := h.next_id
 	h.next_id++
-	buf := h.take_buffer()
-	mut c := &Client{
+	return &Client{
 		id:       id
 		hub:      h
 		conn:     conn
-		read_buf: buf
+		handler:  handler
+		read_buf: h.take_buffer()
 	}
-	h.conns[id] = c
+}
+
+// register adds a client to the loop. It is the point after which the descriptor
+// can produce events, so `on_open` has already run.
+fn (mut h Hub) register(mut c Client) ! {
+	h.conns[c.id] = c
 	h.watch(Watch{
-		id:       id
-		fd:       fd
+		id:       c.id
+		fd:       c.fd()
 		read:     true
 		on_read:  conn_on_read
 		on_write: conn_on_write
 	}) or {
-		h.conns.delete(id)
-		h.release_buffer(buf)
+		h.conns.delete(c.id)
+		h.release_buffer(c.read_buf)
 		return err
 	}
+}
+
+// add_conn registers a connection with the loop and returns its client. The hub
+// owns the connection from here on: it reads and writes its descriptor and
+// closes it through `Conn.close`.
+fn (mut h Hub) add_conn(conn Conn) !&Client {
+	mut c := h.new_client(conn, Handler{})!
+	h.register(mut c)!
 	return c
 }
 
@@ -292,14 +306,17 @@ fn conn_on_timeout(mut h Hub, id u64) {
 // finishes the connection, whatever its state.
 fn (mut h Hub) read_conn(mut c Client) {
 	c.lock.lock()
-	closed := c.state == .closed
+	state := c.state
 	c.lock.unlock()
-	if closed {
+	if state == .closed {
 		h.finish(mut c)
 		return
 	}
 	n := unsafe { C.recv(c.fd(), c.read_buf.data, uint(c.read_buf.len), 0) }
 	if n > 0 {
+		if state == .open && !h.call_data(mut c, c.read_buf[..n]) {
+			h.finish(mut c)
+		}
 		return
 	}
 	if n == 0 {
@@ -382,12 +399,16 @@ fn (mut h Hub) flush(mut c Client) {
 fn (mut h Hub) finish(mut c Client) {
 	c.lock.lock()
 	c.state = .closed
+	topics := c.topics
+	c.topics = []string{}
 	c.lock.unlock()
 	if c.id !in h.conns {
 		return
 	}
 	h.conns.delete(c.id)
 	h.unwatch(c.id) or {}
+	h.unsubscribe_all(c.id, topics)
+	h.call_close(mut c)
 	c.conn.close() or {}
 	h.release_buffer(c.read_buf)
 }

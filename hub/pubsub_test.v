@@ -1,0 +1,247 @@
+module hub
+
+import net
+import time
+
+// PubPair is a connected TCP pair for a pub/sub test: `server` is the side the
+// hub owns and `peer` is the side the test drives.
+struct PubPair {
+mut:
+	listener &net.TcpListener
+	peer     &net.TcpConn
+	server   &net.TcpConn
+}
+
+fn pub_pair() !PubPair {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	mut peer := net.dial_tcp(addr.str())!
+	mut server := listener.accept()!
+	return PubPair{
+		listener: listener
+		peer:     peer
+		server:   server
+	}
+}
+
+fn (mut p PubPair) close() {
+	p.peer.close() or {}
+	p.listener.close() or {}
+}
+
+// PubConn is the hub.Conn the tests attach: the server side of a socket pair,
+// with the adapter's shutdown-then-close.
+struct PubConn {
+mut:
+	conn &net.TcpConn
+}
+
+fn (c &PubConn) fd() int {
+	return c.conn.handle
+}
+
+fn (mut c PubConn) close() ! {
+	c.conn.close()!
+}
+
+fn (p &PubPair) pub_conn() PubConn {
+	return PubConn{
+		conn: p.server
+	}
+}
+
+// PubClock is a clock a test advances itself, so on_tick is driven without a real
+// sleep.
+struct PubClock {
+mut:
+	ms i64
+}
+
+// read_n reads exactly `n` bytes from a peer with a timeout, so a test fails on a
+// missing delivery instead of hanging.
+fn read_n(mut conn &net.TcpConn, n int) !string {
+	conn.set_read_timeout(2 * time.second)
+	mut out := []u8{cap: n}
+	mut buf := []u8{len: n}
+	for out.len < n {
+		got := conn.read(mut buf)!
+		if got == 0 {
+			break
+		}
+		out << buf[..got]
+	}
+	return out.bytestr()
+}
+
+fn test_publish_reaches_every_subscriber() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut one := pub_pair()!
+	defer {
+		one.close()
+	}
+	mut two := pub_pair()!
+	defer {
+		two.close()
+	}
+	a := h.attach(one.pub_conn(), Handler{})!
+	b := h.attach(two.pub_conn(), Handler{})!
+	a.subscribe('room')!
+	b.subscribe('room')!
+	h.publish('room', 'hello'.bytes())
+	h.poll_once(10 * time.millisecond)!
+	assert read_n(mut one.peer, 5)! == 'hello'
+	assert read_n(mut two.peer, 5)! == 'hello'
+}
+
+fn test_unsubscribe_stops_delivery() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut one := pub_pair()!
+	defer {
+		one.close()
+	}
+	mut two := pub_pair()!
+	defer {
+		two.close()
+	}
+	a := h.attach(one.pub_conn(), Handler{})!
+	b := h.attach(two.pub_conn(), Handler{})!
+	a.subscribe('room')!
+	b.subscribe('room')!
+	b.unsubscribe('room')
+	h.publish('room', 'x'.bytes())
+	h.poll_once(10 * time.millisecond)!
+	assert read_n(mut one.peer, 1)! == 'x'
+	ids := h.topics['room'] or { []u64{} }
+	assert ids.len == 1, 'expected one subscriber, got ${ids.len}'
+	assert ids[0] == a.id, 'expected the remaining subscriber to be the one that stayed'
+}
+
+fn test_on_open_writes_before_the_loop_watches() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	h.attach(pair.pub_conn(), Handler{
+		on_open: fn (mut c Client) {
+			c.write_string('welcome') or {}
+		}
+	})!
+	assert read_n(mut pair.peer, 7)! == 'welcome'
+}
+
+fn test_on_tick_fires_for_an_idle_connection() ! {
+	mut clock := &PubClock{
+		ms: 1000
+	}
+	mut h := new(HubOpts{
+		now: fn [clock] () i64 {
+			return clock.ms
+		}
+	})!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	h.attach(pair.pub_conn(), Handler{
+		tick:    100 * time.millisecond
+		on_tick: fn (mut c Client) {
+			c.write_string('tick') or {}
+		}
+	})!
+	clock.ms += 200
+	h.poll_once(0)!
+	h.poll_once(10 * time.millisecond)!
+	assert read_n(mut pair.peer, 4)! == 'tick'
+}
+
+fn test_a_panicking_callback_closes_only_its_connection() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut bad := pub_pair()!
+	defer {
+		bad.close()
+	}
+	mut good := pub_pair()!
+	defer {
+		good.close()
+	}
+	bad_c := h.attach(bad.pub_conn(), Handler{
+		on_data: fn (mut c Client, data []u8) {
+			panic('boom')
+		}
+	})!
+	good_c := h.attach(good.pub_conn(), Handler{
+		on_data: fn (mut c Client, data []u8) {
+			c.write(data) or {}
+		}
+	})!
+	bad.peer.write('x'.bytes())!
+	good.peer.write('y'.bytes())!
+	// The read of each peer and the echo it queues can land in different turns,
+	// because a write from a callback wakes the loop for the next one. A few
+	// turns are enough for both peers, and the timeout bounds the test.
+	for _ in 0 .. 5 {
+		h.poll_once(10 * time.millisecond)!
+	}
+	assert bad_c.id !in h.conns, 'expected the panicking connection to be closed'
+	assert good_c.id in h.conns, 'expected the other connection to stay'
+	assert read_n(mut good.peer, 1)! == 'y'
+}
+
+fn test_publish_from_another_thread_reaches_the_loop() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.attach(pair.pub_conn(), Handler{})!
+	c.subscribe('room')!
+	done := chan bool{cap: 1}
+	spawn fn [h, done] () {
+		h.publish('room', 'thread'.bytes())
+		done <- true
+	}()
+	_ := <-done
+	h.poll_once(2 * time.second)!
+	assert read_n(mut pair.peer, 6)! == 'thread'
+}
+
+fn test_on_close_runs_when_the_peer_closes() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	called := chan bool{cap: 1}
+	h.attach(pair.pub_conn(), Handler{
+		on_close: fn [called] (mut c Client) {
+			called <- true
+		}
+	})!
+	pair.peer.close()!
+	h.poll_once(2 * time.second)!
+	mut got := false
+	assert called.try_pop(mut got) == .success, 'expected on_close to run when the peer closed'
+	assert got, 'expected on_close to report the close'
+}

@@ -2006,18 +2006,18 @@ tests.
   waits for the peer's close under a timer, so a peer that never answers is closed at the
   deadline. The read buffer comes from a bounded free list. The memory row is the `VIX_BENCH`-
   gated `hub/hub_bench_test.v` rather than a `benchmarks/` program, because `add_conn` is
-  private until 9.3: 10 000 idle connections cost **8518 B** each against **4415 B** with a
-  2048-byte buffer and **932 B** with 512 (E162).
+  private until 9.3: 10 000 idle connections cost **8617 B** each against **4515 B** with a
+  2048-byte buffer and **1032 B** with 512 (E162).
 
-- [ ] **9.3 The handler contract and pub/sub** (D137)
+- [x] **9.3 The handler contract and pub/sub** (D137)
   The hub is byte-oriented and knows nothing about WebSocket or SSE: `Handler{on_open, on_data,
   on_close, on_tick}`, where `on_data` receives a borrowed slice valid for the call and `on_tick`
   is the per-connection timer. `Hub.attach(conn, handler)` takes ownership of a `hub.Conn` — a
   `vix.Conn` that also exposes `fd()`, which `fast.ConnWrap` does — and returns a `Client`;
   `Hub.publish(topic, bytes)` fans out to the subscribers without a thread per subscriber, and
-  `Client.subscribe`/`unsubscribe` change
-  the set from a callback or from another thread. A callback runs on the loop thread and must
-  not block; the docs say so and a test enforces it with a timer.
+  `Client.subscribe`/`unsubscribe` change the set from a callback or from another thread. A
+  callback runs on the loop thread and must not block; the docs say so and a test enforces it
+  with a timer.
 
   **Done when:** two clients subscribe to a topic and both receive a publish; an unsubscribe
   stops delivery; `on_tick` fires for an idle connection; a callback that panics is caught and
@@ -2025,6 +2025,21 @@ tests.
 
   **Public API:** `hub.Handler`, `Hub.attach`, `Hub.publish`, `Client.subscribe`,
   `Client.unsubscribe`.
+
+  Delivered as `hub/pubsub.v` plus the read and close paths in `hub/conn.v`. `Handler` carries
+  the four optional callbacks and `tick`; `attach` creates the client, runs `on_open` before the
+  descriptor is watched (so a greeting cannot race the first read), registers the watch, arms the
+  tick and flushes what `on_open` queued. `on_data` receives the read buffer's slice for the
+  call; each callback runs under its own recover frame, and a panic closes only that connection.
+  Subscriptions are a `map[string][]u64` under `sub_lock`; `publish` copies the bytes and queues
+  them under `wake_lock`, and the loop fans them out through `Client.write`, so a publish from a
+  callback or another thread is one call and no subscriber owns a thread. `finish` removes the
+  connection from every topic and runs `on_close` once; `Hub.close` runs `on_close` for the
+  connections that are still open. `test.MemoryConn` still cannot attach: it has no descriptor
+  for the loop to watch, and the tests use socket pairs. `hub/pubsub_test.v` covers the done-when:
+  a publish reaches two subscribers, an unsubscribe stops delivery, `on_tick` fires on the
+  injected clock, a panicking `on_data` closes only its connection, and a publish from another
+  thread reaches the loop.
 
 - [ ] **9.4 Lifecycle: `App` owns the hub** (D136)
   `App.hub(HubOpts)` creates the loop; `App.run` starts it before the adapter accepts and

@@ -67,20 +67,24 @@ mut:
 pub struct Hub {
 	opts HubOpts
 mut:
-	backend    Backend
-	wake_read  int = -1
-	wake_write int = -1
-	watches    map[int]Watch
-	ids        map[u64]int
-	timers     TimerHeap
-	events     []Event
-	stopped    u64
-	conns      map[u64]&Client
-	free_bufs  [][]u8
-	next_id    u64 = 1
-	wake_lock  sync.Mutex
-	wake_ids   []u64
-	wake_taken []u64
+	backend       Backend
+	wake_read     int = -1
+	wake_write    int = -1
+	watches       map[int]Watch
+	ids           map[u64]int
+	timers        TimerHeap
+	events        []Event
+	stopped       u64
+	conns         map[u64]&Client
+	free_bufs     [][]u8
+	next_id       u64 = 1
+	wake_lock     sync.Mutex
+	wake_ids      []u64
+	wake_taken    []u64
+	sub_lock      sync.Mutex
+	topics        map[string][]u64
+	publishes     []Publish
+	publish_taken []Publish
 }
 
 // new creates a hub with its backend and the self-pipe a stop writes to. The
@@ -276,6 +280,7 @@ fn (mut h Hub) drain_wake() {
 			break
 		}
 	}
+	h.flush_publishes()
 	h.flush_wakes()
 }
 
@@ -314,10 +319,18 @@ pub fn (mut h Hub) close() {
 		c.lock.lock()
 		c.state = .closed
 		c.lock.unlock()
+		h.call_close(mut c)
 		c.conn.close() or {}
 	}
 	h.conns.clear()
 	h.free_bufs.clear()
+	h.wake_lock.lock()
+	h.publishes.clear()
+	h.publish_taken.clear()
+	h.wake_lock.unlock()
+	h.sub_lock.lock()
+	h.topics.clear()
+	h.sub_lock.unlock()
 	h.backend.close()
 	if h.wake_read >= 0 {
 		os.fd_close(h.wake_read)
