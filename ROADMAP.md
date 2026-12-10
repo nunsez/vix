@@ -1567,11 +1567,20 @@ CI. This phase produces the artifacts an outside user actually sees.
   VPM until 8.3 publishes it. The panic-recovery section named `r.use`, which D119 removed; it
   names `app.use` now.
 
-- [ ] **7.3 Benchmarks**
+- [x] **7.3 Benchmarks**
   `benchmarks/` — ctx, dispatch, middleware, e2e, soak; the router bench stays a root-module
   `router_bench_test.v` because the matcher is private (2.7); a `make bench` script; numbers
   copied into `SPECIFICATION.md`. Which home a benchmark gets is decided by what it must
   reach, never by widening the API — see *Benchmarks* in `CONTRIBUTING.md`.
+
+  Delivered as the `bench` flow of `make.vsh`: the six `benchmarks/` programs (`ctx`,
+  `dispatch`, `middleware`, `links`, `scratch`, `e2e`) with `v -prod run`, then the twelve
+  `VIX_BENCH`-gated `*_bench_test.v` files with `v -prod -stats test` under the same `-path`
+  mapping the gate uses, because half of them live outside the root module. It stops at the
+  first failure. The soak is a separate `soak` flow with its own 60 s budget, so the benchmark
+  sweep is not a minute longer than it has to be. Every program's number was already in
+  `SPECIFICATION.md` when the flow landed; the run reproduces them (dispatch 197–203 ns,
+  `sizeof(Ctx)` 384 B, three middleware layers 9 ns).
 
 - [ ] **7.4 CI**
   linux + macos; `v fmt -verify`, `v vet -W`, `v check-md`, `-prod` build of every

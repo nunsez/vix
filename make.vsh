@@ -48,6 +48,16 @@ fn main() {
 		]
 		flow: fn (_ imp.Flow) ! {}
 	)
+	ctx.add_flow(
+		id:   'bench'
+		help: 'run every benchmark: the benchmarks/ programs and the gated tests'
+		flow: bench
+	)
+	ctx.add_flow(
+		id:   'soak'
+		help: 'run the 60 s fixed-rate soak, which gates the heap and the p99'
+		flow: cmd('v', '-prod', 'run', 'benchmarks/soak.v', '--', '--seconds', '60')
+	)
 	ctx.default(['check'])
 	ctx.flow()
 }
@@ -55,6 +65,42 @@ fn main() {
 fn cmd(args ...string) imp.FlowFn {
 	return fn [args] (_ imp.Flow) ! {
 		imp.system_args(args)!
+	}
+}
+
+// bench_programs are the benchmark programs under `benchmarks/`: `module main`, public API
+// only, each one the command an `E*` entry in `SPECIFICATION.md` cites. `soak` is not here:
+// it runs for a minute and is its own flow.
+const bench_programs = ['ctx', 'dispatch', 'middleware', 'links', 'scratch', 'e2e']
+
+// bench_tests are the benchmarks of private internals. Each file lives in the module that
+// owns the symbol it measures, so the `-path` mapping of the test flow is needed for the
+// ones outside the root, and `VIX_BENCH` makes a plain `v test .` return without measuring.
+const bench_tests = [
+	'router_bench_test.v',
+	'query_bench_test.v',
+	'error_bench_test.v',
+	'extract_bench_test.v',
+	'json_bench_test.v',
+	'multipart_bench_test.v',
+	'adapter/fast/map_bench_test.v',
+	'adapter/fast/write_bench_test.v',
+	'middleware/cors/cors_bench_test.v',
+	'middleware/logger/logger_bench_test.v',
+	'middleware/request_id/request_id_bench_test.v',
+	'middleware/staticfiles/static_bench_test.v',
+]
+
+// bench runs every benchmark in the tree and stops at the first failure. The programs
+// measure the public API; the gated tests measure a private symbol and print the heap
+// numbers of their own loop through `-stats`.
+fn bench(_ imp.Flow) ! {
+	for name in bench_programs {
+		imp.system_args(['v', '-prod', 'run', 'benchmarks/${name}.v'])!
+	}
+	os.setenv('VIX_BENCH', '1', true)
+	for file in bench_tests {
+		imp.system_args(['v', '-path', module_path, '-prod', '-stats', 'test', file])!
 	}
 }
 

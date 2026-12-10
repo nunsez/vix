@@ -181,6 +181,10 @@ A benchmark lives in one of two places, and which one is decided by what it need
 A benchmark measures its table twice and reports the second pass: the first pass pays for the
 CPU frequency ramp, which is worth 2x on a row that costs nanoseconds (E93).
 
+`v make.vsh bench` runs every benchmark in the tree — the `benchmarks/` programs, then the
+`VIX_BENCH`-gated tests — and stops at the first failure. The soak is its own flow, because it
+runs for a minute: `v make.vsh soak`.
+
 ## Tests
 
 - New behaviour needs a test; a test must assert something meaningful.
