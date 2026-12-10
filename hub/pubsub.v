@@ -39,12 +39,15 @@ struct Publish {
 // the peer or a limit ends it.
 pub fn (mut h Hub) attach(conn Conn, handler Handler) !&Client {
 	mut c := h.new_client(conn, handler)!
+	// The client is in `conns` before `on_open` so a publish cannot miss a
+	// subscriber that has already joined a topic, and the descriptor is watched
+	// only after `on_open`, so a read cannot race it.
+	h.conns[c.id] = c
 	if !h.call_open(mut c) {
-		c.conn.close() or {}
-		h.release_buffer(c.read_buf)
+		h.finish(mut c)
 		return error('hub: on_open panicked')
 	}
-	h.register(mut c)!
+	h.watch_client(mut c)!
 	if handler.tick > 0 {
 		h.arm_tick(mut c)
 	}
@@ -55,25 +58,26 @@ pub fn (mut h Hub) attach(conn Conn, handler Handler) !&Client {
 // subscribe adds the connection to `topic`. It is safe to call from a callback or
 // another thread, and a connection that is already subscribed is left unchanged.
 pub fn (mut c Client) subscribe(topic string) ! {
+	// The client lock is held across the map update, in the same order `finish`
+	// takes them, so a close cannot slip between the topic list and the map and
+	// leave a dead id behind.
 	c.lock.lock()
 	if c.state != .open {
 		state := c.state
 		c.lock.unlock()
 		return error('hub: subscribe on a ${state.str()} connection')
 	}
-	if topic in c.topics {
-		c.lock.unlock()
-		return
+	if topic !in c.topics {
+		c.topics << topic
+		c.hub.sub_lock.lock()
+		mut ids := c.hub.topics[topic] or { []u64{} }
+		if c.id !in ids {
+			ids << c.id
+		}
+		c.hub.topics[topic] = ids
+		c.hub.sub_lock.unlock()
 	}
-	c.topics << topic
 	c.lock.unlock()
-	c.hub.sub_lock.lock()
-	mut ids := c.hub.topics[topic] or { []u64{} }
-	if c.id !in ids {
-		ids << c.id
-	}
-	c.hub.topics[topic] = ids
-	c.hub.sub_lock.unlock()
 }
 
 // unsubscribe removes the connection from `topic`. It is idempotent and safe from
@@ -81,15 +85,13 @@ pub fn (mut c Client) subscribe(topic string) ! {
 pub fn (mut c Client) unsubscribe(topic string) {
 	c.lock.lock()
 	idx := c.topics.index(topic)
-	if idx < 0 {
-		c.lock.unlock()
-		return
+	if idx >= 0 {
+		c.topics.delete(idx)
+		c.hub.sub_lock.lock()
+		c.hub.remove_subscriber_locked(topic, c.id)
+		c.hub.sub_lock.unlock()
 	}
-	c.topics.delete(idx)
 	c.lock.unlock()
-	c.hub.sub_lock.lock()
-	c.hub.remove_subscriber_locked(topic, c.id)
-	c.hub.sub_lock.unlock()
 }
 
 // publish sends `data` to every connection subscribed to `topic`. It is safe to
@@ -120,9 +122,10 @@ fn (mut h Hub) flush_publishes() {
 	h.wake_lock.unlock()
 	for p in h.publish_taken {
 		h.sub_lock.lock()
-		ids := h.topics[p.topic].clone()
+		h.publish_ids.clear()
+		h.publish_ids << h.topics[p.topic]
 		h.sub_lock.unlock()
-		for id in ids {
+		for id in h.publish_ids {
 			mut c := h.conns[id] or { continue }
 			c.write(p.data) or {}
 		}

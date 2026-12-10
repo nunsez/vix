@@ -83,6 +83,7 @@ mut:
 	wake_taken    []u64
 	sub_lock      sync.Mutex
 	topics        map[string][]u64
+	publish_ids   []u64
 	publishes     []Publish
 	publish_taken []Publish
 }
@@ -267,10 +268,21 @@ fn (h &Hub) now() i64 {
 	return clock()
 }
 
-// drain_wake consumes every wake-up byte and flushes the connections the wake
-// named. Both ends of the pipe are non-blocking, so the loop reads until the pipe
-// reports empty instead of leaving a byte that would wake the next turn.
+// drain_wake consumes every wake-up byte, delivers the publishes the wake named
+// and flushes the connections whose queues changed.
 fn (mut h Hub) drain_wake() {
+	h.drain_pipe()
+	h.flush_publishes()
+	// A publish writes into the clients' queues through `write`, which wakes the
+	// pipe again; consuming that byte here keeps a broadcast in one turn.
+	h.drain_pipe()
+	h.flush_wakes()
+}
+
+// drain_pipe consumes every wake-up byte. Both ends of the pipe are
+// non-blocking, so the loop reads until the pipe reports empty instead of
+// leaving a byte that would wake the next turn.
+fn (mut h Hub) drain_pipe() {
 	if h.wake_read < 0 {
 		return
 	}
@@ -280,8 +292,6 @@ fn (mut h Hub) drain_wake() {
 			break
 		}
 	}
-	h.flush_publishes()
-	h.flush_wakes()
 }
 
 // wake_nonblocking makes both ends of the self-pipe non-blocking, so a full pipe

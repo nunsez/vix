@@ -1,5 +1,6 @@
 module hub
 
+import io
 import net
 import time
 
@@ -244,4 +245,26 @@ fn test_on_close_runs_when_the_peer_closes() ! {
 	mut got := false
 	assert called.try_pop(mut got) == .success, 'expected on_close to run when the peer closed'
 	assert got, 'expected on_close to report the close'
+}
+
+fn test_a_panicking_on_open_closes_the_connection() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	mut failed := false
+	h.attach(pair.pub_conn(), Handler{
+		on_open: fn (mut c Client) {
+			panic('open')
+		}
+	}) or { failed = true }
+	assert failed, 'expected attach to return the on_open panic'
+	assert h.conns.len == 0, 'expected the connection to be closed'
+	pair.peer.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 1}
+	pair.peer.read(mut buf) or { assert err is io.Eof, 'expected the peer to see the close, got "${err.msg()}"' }
 }

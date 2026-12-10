@@ -199,10 +199,16 @@ fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 	}
 }
 
-// register adds a client to the loop. It is the point after which the descriptor
-// can produce events, so `on_open` has already run.
-fn (mut h Hub) register(mut c Client) ! {
-	h.conns[c.id] = c
+// watch_client starts the loop watching a client that is already in `conns`. A
+// watch failure ends the client through the same path as a closed connection, so
+// the descriptor and the read buffer have one owner.
+fn (mut h Hub) watch_client(mut c Client) ! {
+	// The loop may have finished the client between `on_open` and here (a write
+	// that failed, a peer that closed); watching a released descriptor would
+	// register a descriptor number the process has already reused.
+	if c.id !in h.conns {
+		return error('hub: connection closed before it was watched')
+	}
 	h.watch(Watch{
 		id:       c.id
 		fd:       c.fd()
@@ -210,8 +216,7 @@ fn (mut h Hub) register(mut c Client) ! {
 		on_read:  conn_on_read
 		on_write: conn_on_write
 	}) or {
-		h.conns.delete(c.id)
-		h.release_buffer(c.read_buf)
+		h.finish(mut c)
 		return err
 	}
 }
@@ -221,7 +226,8 @@ fn (mut h Hub) register(mut c Client) ! {
 // closes it through `Conn.close`.
 fn (mut h Hub) add_conn(conn Conn) !&Client {
 	mut c := h.new_client(conn, Handler{})!
-	h.register(mut c)!
+	h.conns[c.id] = c
+	h.watch_client(mut c)!
 	return c
 }
 
