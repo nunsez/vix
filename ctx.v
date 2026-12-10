@@ -64,7 +64,7 @@ mut:
 	method      Method
 	// The flags follow the method so they fill its padding: `Request` is pinned at
 	// 256 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves
-	// are sized so `Ctx` stays at 376 bytes (E128).
+	// are sized so `Ctx` stays at 384 bytes (E143).
 	path_ready    bool
 	body_ready    bool
 	headers_ready bool
