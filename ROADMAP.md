@@ -1847,7 +1847,7 @@ the request body after it returns).
   **Public API:** `test.MemoryConn`, `test.Client.attach_conn`,
   `test.TestResponse.conn`.
 
-- [ ] **8.4 `vix/rt`: the spawn runtime** (D135)
+- [x] **8.4 `vix/rt`: the spawn runtime** (D135)
   Until V has green threads, one OS thread per detached connection is the runtime. `rt.serve`
   wraps the handler so every app does not hand-roll it: one recover frame (a panic in a WS loop
   must not take the process down), `close` in a `defer`, the error logged, and the connection
@@ -1863,7 +1863,31 @@ the request body after it returns).
   spawned connections records RSS and thread count as a new `E*`; `v test .` is green with the
   `no-thread-state` flow (the registry belongs to `App`, not to the process).
 
-  **Public API:** `rt.serve`, `App.detached` (read-only count).
+  Delivered as `rt/rt.v` plus the registry in `detached.v`: `rt.serve` registers the
+  connection, spawns one thread and returns; the thread runs the handler inside one recover
+  frame and releases the connection when the handler ends. The registry is a map keyed by the
+  registration id, so a release is a lookup and not a scan of every connection; the id and not
+  the connection is the identity, because an interface compares its value. The connection is
+  closed in exactly one place: a shutdown marks and closes every entry first, so the handler's
+  release closes nothing twice, and a release that wins the race closes the socket itself.
+  `track_detached` fails once the shutdown started, without taking or closing the connection,
+  so the handler still owns it and can write the 503 itself, and a shutdown never returns
+  before a handler it did not count. `serve` returns that error, and it stops logging a
+  handler error while the application is shutting down, because the shutdown's own close is
+  the expected end of the stream.
+  `settle` is the shutdown work: it closes the detached connections first, so a handler blocked
+  in a `read` returns while the requests drain, then waits for both inside one deadline, so the
+  whole shutdown is bounded by `shutdown_timeout`. `App.stop` adds the adapter to it, and
+  `run`'s defer uses it when the adapter returns without a stop, so a returning `run` leaves no
+  detached thread behind. The tests drive a real TCP pair: a blocked read is stopped by `stop`
+  in milliseconds, a panic is contained and the socket still closes, a connection handed over
+  after the shutdown is refused, a handler that ignores the close is reported at the deadline,
+  and a counting connection proves the shutdown-plus-release closes once.
+  `benchmarks/rt_soak.v` records 200 connections as one thread and ~36 KB of resident set each
+  (E161).
+
+  **Public API:** `rt.serve`, `App.track_detached`, `App.release_detached`, `App.detached`
+  (read-only count), `App.shutting_down`.
 
 - [ ] **8.5 `rt.sse_head`** (D138)
   A full hijack means the handler writes the head, and an SSE head is the one head a handler

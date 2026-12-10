@@ -66,6 +66,7 @@ Subdirectories are submodules and must declare their own module name:
 | `middleware/request_id/` | `module request_id` | `import vix.middleware.request_id` |
 | `middleware/staticfiles/` | `module staticfiles` | `import vix.middleware.staticfiles` |
 | `uuidv7/` | `module uuidv7` | `import vix.uuidv7` |
+| `rt/` | `module rt` | `import vix.rt` |
 | `test/` | `module test` | `import vix.test` |
 | `examples/hello/` | `module main` | — |
 

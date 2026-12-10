@@ -71,7 +71,7 @@ fn cmd(args ...string) imp.FlowFn {
 // bench_programs are the benchmark programs under `benchmarks/`: `module main`, public API
 // only, each one the command an `E*` entry in `SPECIFICATION.md` cites. `soak` is not here:
 // it runs for a minute and is its own flow.
-const bench_programs = ['ctx', 'dispatch', 'middleware', 'links', 'scratch', 'e2e']
+const bench_programs = ['ctx', 'dispatch', 'middleware', 'links', 'scratch', 'e2e', 'rt_soak']
 
 // bench_tests are the benchmarks of private internals. Each file lives in the module that
 // owns the symbol it measures, so the `-path` mapping of the test flow is needed for the

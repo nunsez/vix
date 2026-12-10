@@ -1,6 +1,7 @@
 module vix
 
 import os
+import sync
 import sync.stdatomic
 import time
 
@@ -9,8 +10,8 @@ import time
 // atomic store is safe, so it raises a flag and the watcher does the shutdown.
 const signal_poll_interval = 10 * time.millisecond
 
-// drain_poll_interval is how often the shutdown wait asks whether the last
-// in-flight request has finished.
+// drain_poll_interval is how often a shutdown wait asks whether the last request
+// or the last detached handler has finished.
 const drain_poll_interval = 1 * time.millisecond
 
 // App is one application: the router, the pointer to the user's own struct, the
@@ -43,6 +44,11 @@ mut:
 	error_fn       fn (mut Ctx, IError) = unsafe { nil }
 	status_fns     []fn (mut Ctx)
 	panic_fn       fn (mut Ctx, string) = unsafe { nil }
+	// detached_mu guards detached_conns, which is touched only when a handler
+	// detaches a connection and when a shutdown closes the set.
+	detached_mu    sync.Mutex
+	detached_conns map[u64]DetachedConn
+	next_detached  u64 // the id of the last registration, guarded by detached_mu
 }
 
 // new returns an application whose handler state is the user's struct, reachable
@@ -355,7 +361,7 @@ pub fn (mut a App) run(server Server) ! {
 		// A shutdown that already started has had its wait; a second one here would
 		// give a stuck request another full timeout.
 		if stdatomic.load_u64(&a.stopping) == 0 {
-			a.drain() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
+			a.settle() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
 		}
 	}
 	app := &a
@@ -368,9 +374,11 @@ pub fn (mut a App) run(server Server) ! {
 
 // stop starts a graceful shutdown and waits for the requests already running. New
 // requests are refused with a 503 from the moment it starts, the adapter is told
-// to stop accepting, and `run` returns once the adapter does. The wait is bounded
-// by `shutdown_timeout`; a second call only waits. A call before `run` has no
-// adapter to stop and returns after the in-flight requests finish.
+// to stop accepting, and `run` returns once the adapter does. A connection a
+// handler detached is closed too, so a handler blocked in a read returns; the
+// whole wait is bounded by `shutdown_timeout`, and a second call only waits. A
+// call before `run` has no adapter to stop and returns after the in-flight
+// requests and the detached handlers finish.
 //
 // It is safe to call from any goroutine, and it is what a signal watcher and a
 // health endpoint use.
@@ -380,10 +388,46 @@ pub fn (mut a App) stop() ! {
 		mut adapter := a.server
 		adapter.shutdown() or { failure = err }
 	}
-	a.drain()!
+	a.settle() or {
+		if failure == none {
+			failure = err
+		}
+	}
 	if err := failure {
 		return err
 	}
+}
+
+// settle finishes the connections a shutdown leaves behind: it closes every
+// detached connection first, so a handler blocked in a read returns while the
+// requests drain, then waits for the requests in flight and for the detached
+// handlers inside one `shutdown_timeout`, so a shutdown never waits twice the
+// timeout the option promises. A handler that outlives the deadline is reported,
+// not waited for.
+fn (mut a App) settle() ! {
+	mut failure := ?IError(none)
+	deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+	a.close_detached()
+	a.drain_until(deadline) or {
+		if failure == none {
+			failure = err
+		}
+	}
+	a.await_detached(deadline) or {
+		if failure == none {
+			failure = err
+		}
+	}
+	if err := failure {
+		return err
+	}
+}
+
+// shutting_down reports whether a shutdown has started. A handler that hands a
+// long-lived connection to `rt.serve` reads it to answer new work instead of
+// taking a connection the shutdown will not wait for.
+pub fn (a &App) shutting_down() bool {
+	return stdatomic.load_u64(&a.stopping) != 0
 }
 
 // install_signals registers the termination handlers. The handler only raises an
@@ -429,11 +473,10 @@ fn watch_signals(app &App) {
 	}
 }
 
-// drain waits until no request is in flight, bounded by `shutdown_timeout`. A
+// drain_until waits until no request is in flight, bounded by the deadline. A
 // request that is still running at the deadline is reported, not waited for: the
 // process is about to exit either way, and an unbounded wait would hang it.
-fn (a &App) drain() ! {
-	deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+fn (a &App) drain_until(deadline u64) ! {
 	for {
 		left := stdatomic.load_u64(&a.inflight)
 		if left == 0 {
