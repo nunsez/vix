@@ -1695,7 +1695,7 @@ copies were).
   **Public API:** `Request.headers()` (the backing field keeps the name for an adapter to seed
   it, as 7b.3 needs).
 
-- [ ] **7b.3 The adapter may pre-seed the request slices** (D139)
+- [x] **7b.3 The adapter may pre-seed the request slices** (D139)
   An adapter (and the test client) hands the `Ctx` per-worker arrays before `serve_into`:
   `c.req.headers = w.header_kvs[..0]`, the same for `params` and `state`. `reset()` already
   clears without dropping the backing array, so the contract is "len 0, capacity N; the core
@@ -1703,7 +1703,17 @@ copies were).
 
   **Done when:** a request that reads headers, carries two route params and sets one `set[T]`
   allocates 0 B for those slices, the contract is a doc comment on `Ctx`, and `v test .` is
-  green.
+  green. — met by `app_test.v` (the arrays keep their `data` pointer across two requests) and
+  `benchmarks/dispatch.v` (a fresh `Ctx` on a route that reads nothing is 0 B/op).
+
+  Delivered as three `Worker` fields next to the response header block: `handle_request` seeds
+  `req.params`, `req.headers` and `req.state` from them and stores the slices back after the
+  response, under `$if !prealloc`, because an array grown inside the request arena dies with it.
+  The contract lives in the `Ctx` doc comment: the length a caller hands over does not matter
+  (`serve_into` clears the slices first), the capacity does. The measurement is **544 B/op**
+  through a fresh `Ctx` against **144 B/op** seeded, so the three arrays cost **400 B/op**
+  (E157); the in-process test client needed no change, because it already serves every request
+  through one `Ctx` and so already keeps the capacity.
 
 **Gate**
 

@@ -56,6 +56,14 @@ mut:
 	// block is written by the chain and read by the serializer, both on this
 	// thread, and the capacity must survive the request.
 	headers []u8
+	// header_kvs, param_kvs and state_kvs are the request slices the adapter hands
+	// the fresh `Ctx` of every request, so the dispatcher and the header accessor
+	// append into an array that already has the capacity (D139). They live outside
+	// the arena for the same reason `headers` does: the capacity must survive the
+	// request, while under `-prealloc` an array grown inside the scope dies with it.
+	header_kvs []vix.HeaderKV
+	param_kvs  []vix.ParamKV
+	state_kvs  []vix.StateKV
 }
 
 // make_worker is the `make_state` hook of `fasthttp`: it runs once per worker
@@ -134,8 +142,22 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	arena := arena_begin()
 	mut ctx := vix.Ctx{}
 	ctx.resp.headers = w.headers
+	// The request slices come from the worker, so a request that reads a header,
+	// carries path values and stores state grows no array of its own. Under
+	// `-prealloc` they would point into the scope that is freed at the end of this
+	// request, so the seeding is a default-build optimisation only.
+	$if !prealloc {
+		ctx.req.headers = w.header_kvs
+		ctx.req.params = w.param_kvs
+		ctx.req.state = w.state_kvs
+	}
 	endpoint.app.serve_into(mut ctx, &w.raw)
 	w.headers = ctx.resp.headers
+	$if !prealloc {
+		w.header_kvs = ctx.req.headers
+		w.param_kvs = ctx.req.params
+		w.state_kvs = ctx.req.state
+	}
 	served := &ctx
 	match served.resp.body {
 		vix.File {

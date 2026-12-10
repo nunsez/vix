@@ -319,6 +319,45 @@ fn test_a_path_parameter_reaches_the_handler() {
 	assert app_body_text(decoded) == 'a/b', app_body_text(decoded)
 }
 
+// test_a_seeded_context_fills_the_arrays_it_was_given pins the pre-seed contract
+// documented on `Ctx`: the dispatcher and the header accessor append into the
+// arrays the caller handed over, so an adapter that keeps them allocates no
+// request slice per request.
+fn test_a_seeded_context_fills_the_arrays_it_was_given() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/users/{id}/posts/{post}', fn (mut c Ctx) ! {
+			headers := c.req.headers()
+			c.req.set[TestDB]('test.db', &TestDB{})
+			c.resp.text('${c.req.param('id')}/${c.req.param('post')}/${headers.len}')
+		})!
+	})!
+	params_buf := []ParamKV{cap: 2}
+	headers_buf := []HeaderKV{cap: 2}
+	state_buf := []StateKV{cap: 1}
+	mut c := Ctx{}
+	c.req.params = params_buf
+	c.req.headers = headers_buf
+	c.req.state = state_buf
+	raw := &RawRequest{
+		method:  'GET'.bytes()
+		path:    '/users/42/posts/7'.bytes()
+		headers: 'Accept: text/plain\r\nHost: example.com\r\n'.bytes()
+	}
+	for _ in 0 .. 2 {
+		app.serve_into(mut c, raw)
+		assert app_body_text(c.resp.snapshot()) == '42/7/2'
+		assert c.req.params.len == 2
+		assert c.req.headers.len == 2
+		assert c.req.state.len == 1
+		assert c.req.params.data == params_buf.data
+		assert c.req.headers.data == headers_buf.data
+		assert c.req.state.data == state_buf.data
+	}
+}
+
 fn test_a_handler_error_is_rendered() {
 	app := new(&TestApp{
 		db: &TestDB{}

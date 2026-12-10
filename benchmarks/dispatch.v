@@ -95,6 +95,66 @@ fn bench_bytes(label string, app &vix.App, raw &vix.RawRequest, mut ctx vix.Ctx)
 	println('${label:-25s} ${f64(after - before) / iters:4.0f} B/op')
 }
 
+// read_app builds an app whose route reads the header list, takes two path
+// values and stores one state value: the three request slices a request can grow.
+// It is the row the pre-seed contract is measured on.
+fn read_app(state &State) !&vix.App {
+	app := vix.new(state)
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/users/{id}/posts/{post}', fn (mut c vix.Ctx) ! {
+			headers := c.req.headers()
+			c.req.set[State]('bench.state', c.app[State]())
+			c.resp.text('${c.req.param('id')}/${c.req.param('post')}/${headers.len}')
+		})!
+	})!
+	return app
+}
+
+// SliceHolder stands in for the adapter's per-worker scratch: it keeps the three
+// request arrays between requests so the next one starts with the capacity.
+struct SliceHolder {
+mut:
+	params  []vix.ParamKV
+	headers []vix.HeaderKV
+	state   []vix.StateKV
+}
+
+// serve_fresh serves one request through a fresh `Ctx`, which is what a transport
+// adapter does. With `seeded` the three request slices are handed over from the
+// holder and taken back, so only the arrays the request outgrew are allocated.
+fn serve_fresh(app &vix.App, raw &vix.RawRequest, seeded bool, mut h SliceHolder) {
+	mut ctx := vix.Ctx{}
+	if seeded {
+		ctx.req.params = h.params
+		ctx.req.headers = h.headers
+		ctx.req.state = h.state
+	}
+	app.serve_into(mut ctx, raw)
+	if seeded {
+		h.params = ctx.req.params
+		h.headers = ctx.req.headers
+		h.state = ctx.req.state
+	}
+}
+
+// bench_bytes_fresh prints the bytes one fresh-`Ctx` request allocates. The
+// difference between the seeded and unseeded row is the request slices.
+fn bench_bytes_fresh(label string, app &vix.App, raw &vix.RawRequest, seeded bool, mut h SliceHolder) {
+	if gc_heap_usage().total_bytes == 0 {
+		println('${label:-34s} skipped: the heap is not accounted in this build')
+		return
+	}
+	for _ in 0 .. 20_000 {
+		serve_fresh(app, raw, seeded, mut h)
+	}
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. iters {
+		serve_fresh(app, raw, seeded, mut h)
+	}
+	after := gc_heap_usage().total_bytes
+	println('${label:-34s} ${f64(after - before) / iters:4.0f} B/op')
+}
+
 fn main() {
 	state := &State{}
 	app := dispatch_app(state)!
@@ -114,4 +174,14 @@ fn main() {
 	mut plain_ctx := vix.Ctx{}
 	bench_bytes('GET /ping (no reads)', plain, plain_raw, mut plain_ctx)
 	bench_bytes('GET /users/{id} (param)', app, raw, mut ctx)
+
+	read := read_app(state)!
+	read_raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		path:    '/users/42/posts/7'.bytes()
+		headers: 'Accept: text/plain\r\nHost: example.com\r\n'.bytes()
+	}
+	mut holder := SliceHolder{}
+	bench_bytes_fresh('read (fresh Ctx)', read, read_raw, false, mut holder)
+	bench_bytes_fresh('read (fresh Ctx, seeded)', read, read_raw, true, mut holder)
 }

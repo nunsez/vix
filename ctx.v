@@ -82,6 +82,15 @@ mut:
 // is what the handler reads and `resp` is what it writes. A handler receives
 // `mut c Ctx` and reaches the sides as `c.req.query(...)` and `c.resp.text(...)`,
 // so the direction of every access is visible at the call site.
+//
+// A caller that serves many requests — a transport adapter or the in-process test
+// client — may hand the context per-worker backing arrays before `serve_into`: set
+// `req.params`, `req.headers` and `req.state` to slices it keeps between requests.
+// The contract is capacity, not length: the core clears all three before filling
+// them, the dispatcher appends the path values and the header accessor appends the
+// split list, so a context that starts with grown arrays allocates none of them per
+// request. The arrays stay owned by the caller and must not be read while a request
+// is in flight.
 pub struct Ctx {
 pub mut:
 	req  Request
