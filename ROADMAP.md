@@ -1526,7 +1526,7 @@ CI. This phase produces the artifacts an outside user actually sees.
 
 **Depends on:** phase 6.
 
-- [ ] **7.1 Examples**
+- [x] **7.1 Examples**
   - `examples/hello` — 15 lines, one route, no enum, no controller.
   - `examples/api` — controllers, per-module route enums, pipelines, `path_for`/`url_for`,
     `ctx.app[App]()`, error rendering. It splits `build` from `main` and ships a `_test.v` that
@@ -1536,6 +1536,20 @@ CI. This phase produces the artifacts an outside user actually sees.
     at all four levels (D42).
 
   Each example is a separate `main.v` that builds with `-prod`.
+
+  Delivered as four programs. `hello` is the one-route program a reader starts from. `api` splits
+  `build` from `main`, keeps two controllers in their own modules (`users`, `posts`), each with
+  its own `Route` enum, mounts them under one group with an `api` pipeline, and its `main_test.v`
+  drives the same routes through `vix.test` — the index links, the group prefix, a 404 and a 400
+  problem document, a created post, an empty title, a malformed JSON body and the HTML error page.
+  `posts.Route` carries two names on one path (`index` for the list, `create` for the form),
+  because a route name indexes one route. `static` mounts `public` under `/assets` with `App.use`
+  and answers `/` with a `vix.File` body, so the adapter ranges it and the mount supplies the
+  validators; `@DIR` keeps the asset path independent of the working directory. `middleware`
+  exports `tag` and a `@[heap]` `Counter` from `acme/middleware`, installed as the global chain,
+  a pipeline, group middleware and route middleware: `GET /api/count` answers with four
+  `X-Trace` values in chain order and the counter's number, and the header is committed, so it
+  survives the error render of a 404.
 
 - [ ] **7.2 README**
   Pitch, install, 20-line quickstart (with the `build`/`main` split, so the first test a user
