@@ -1,6 +1,5 @@
 module logger
 
-import io
 import json2
 import os
 import strings
