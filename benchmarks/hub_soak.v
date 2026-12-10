@@ -68,6 +68,11 @@ const soak_warmup_seconds = 5
 // climbing in the second half.
 const soak_rss_growth_kb = 8 * 1024
 
+// soak_gate_seconds is the shortest run the resident-set gate applies to. The
+// arena needs about half a minute to stop growing, so a shorter run has no second
+// half that could be flat: it reports the samples and gates only the delivery.
+const soak_gate_seconds = 60
+
 // Args is the command line of the benchmark.
 struct Args {
 mut:
@@ -362,14 +367,21 @@ fn report(r Report) {
 		println('FAIL delivered: ${r.delivered} of ${r.expected} B reached the peers')
 		failed = true
 	}
-	if second_half > soak_rss_growth_kb {
+	gated := r.args.seconds >= soak_gate_seconds
+	if !gated {
+		println('rss gate:   not applied, a ${r.args.seconds} s run has not reached the plateau (${soak_gate_seconds} s or longer does)')
+	} else if second_half > soak_rss_growth_kb {
 		println('FAIL rss: the second half grew ${second_half} KB, limit ${soak_rss_growth_kb} KB')
 		failed = true
 	}
 	if failed {
 		exit(1)
 	}
-	println('ok: every event was delivered and the resident set stopped growing')
+	if gated {
+		println('ok: every event was delivered and the resident set stopped growing')
+	} else {
+		println('ok: every event was delivered')
+	}
 }
 
 // per_conn is the per-connection cost of a resident-set difference, rounded to
@@ -458,38 +470,36 @@ const rlim_infinity = u64(0xffff_ffff_ffff_ffff)
 
 // rlimit_nofile is `RLIMIT_NOFILE`: 8 on macOS and the BSDs, 7 on Linux. The
 // constant is not the same, so the platform picks it.
-fn rlimit_nofile() i32 {
-	$if linux {
-		return 7
-	} $else {
-		return 8
-	}
-}
+const rlimit_nofile = $if linux { 7 } $else { 8 }
 
 // ensure_descriptors raises the soft descriptor limit to what the run needs. A
 // soak holds two descriptors per connection, a default shell allows 256, and the
 // failure that follows is an `EMFILE` from whichever of the dial and the accept
 // hits the limit first, which says nothing about the cause.
 fn ensure_descriptors(connections int) ! {
-	needed := u64(2 * connections + 64)
-	mut limit := C.rlimit{}
-	if C.getrlimit(rlimit_nofile(), &limit) != 0 {
-		return error('could not read the descriptor limit')
-	}
-	if limit.rlim_cur >= needed {
+	$if windows {
 		return
+	} $else {
+		needed := u64(2 * connections + 64)
+		mut limit := C.rlimit{}
+		if C.getrlimit(rlimit_nofile, &limit) != 0 {
+			return error('could not read the descriptor limit')
+		}
+		if limit.rlim_cur >= needed {
+			return
+		}
+		if limit.rlim_max != rlim_infinity && limit.rlim_max < needed {
+			return error('${connections} connections need ${needed} descriptors and the hard limit is ${limit.rlim_max}; run with --connections below ${(limit.rlim_max - 64) / 2}')
+		}
+		raised := C.rlimit{
+			rlim_cur: needed
+			rlim_max: limit.rlim_max
+		}
+		if C.setrlimit(rlimit_nofile, &raised) != 0 {
+			return error('${connections} connections need ${needed} descriptors and the soft limit is ${limit.rlim_cur}; raise it with `ulimit -n ${needed}`')
+		}
+		println('fds:         raised the soft limit ${limit.rlim_cur} -> ${needed} (hard ${limit.rlim_max})')
 	}
-	if limit.rlim_max != rlim_infinity && limit.rlim_max < needed {
-		return error('${connections} connections need ${needed} descriptors and the hard limit is ${limit.rlim_max}; run with --connections below ${(limit.rlim_max - 64) / 2}')
-	}
-	raised := C.rlimit{
-		rlim_cur: needed
-		rlim_max: limit.rlim_max
-	}
-	if C.setrlimit(rlimit_nofile(), &raised) != 0 {
-		return error('${connections} connections need ${needed} descriptors and the soft limit is ${limit.rlim_cur}; raise it with `ulimit -n ${needed}`')
-	}
-	println('fds:         raised the soft limit ${limit.rlim_cur} -> ${needed} (hard ${limit.rlim_max})')
 }
 
 fn C.clock_gettime(clk_id i32, tp voidptr) i32
