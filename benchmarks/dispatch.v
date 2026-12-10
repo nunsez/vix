@@ -155,6 +155,29 @@ fn bench_bytes_fresh(label string, app &vix.App, raw &vix.RawRequest, seeded boo
 	println('${label:-34s} ${f64(after - before) / iters:4.0f} B/op')
 }
 
+// bench_ns_fresh is the timed twin of bench_bytes_fresh: the same fresh-`Ctx`
+// request, so the handover is priced in nanoseconds as well as in bytes. The
+// first pass pays for the CPU frequency ramp and is printed with the rest, but
+// only the best one is reported.
+fn bench_ns_fresh(label string, app &vix.App, raw &vix.RawRequest, seeded bool, mut h SliceHolder) {
+	for _ in 0 .. 20_000 {
+		serve_fresh(app, raw, seeded, mut h)
+	}
+	mut best := i64(0)
+	for _ in 0 .. passes {
+		sw := time.new_stopwatch()
+		for _ in 0 .. iters {
+			serve_fresh(app, raw, seeded, mut h)
+		}
+		ns := sw.elapsed().nanoseconds() / iters
+		println('${label:-34s} ${ns:4d} ns/op')
+		if best == 0 || ns < best {
+			best = ns
+		}
+	}
+	println('${label:-34s} ${best:4d} ns/op best')
+}
+
 fn main() {
 	state := &State{}
 	app := dispatch_app(state)!
@@ -184,4 +207,6 @@ fn main() {
 	mut holder := SliceHolder{}
 	bench_bytes_fresh('read (fresh Ctx)', read, read_raw, false, mut holder)
 	bench_bytes_fresh('read (fresh Ctx, seeded)', read, read_raw, true, mut holder)
+	bench_ns_fresh('read ns (fresh Ctx)', read, read_raw, false, mut holder)
+	bench_ns_fresh('read ns (fresh Ctx, seeded)', read, read_raw, true, mut holder)
 }

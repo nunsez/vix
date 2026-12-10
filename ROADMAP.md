@@ -1712,8 +1712,9 @@ copies were).
   The contract lives in the `Ctx` doc comment: the length a caller hands over does not matter
   (`serve_into` clears the slices first), the capacity does. The measurement is **544 B/op**
   through a fresh `Ctx` against **144 B/op** seeded, so the three arrays cost **400 B/op**
-  (E157); the in-process test client needed no change, because it already serves every request
-  through one `Ctx` and so already keeps the capacity.
+  (E157), and **45 ns/op** of the request's **508 ns** (E158); the in-process test client needed
+  no change, because it already serves every request through one `Ctx` and so already keeps the
+  capacity.
 
 **Gate**
 
