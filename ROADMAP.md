@@ -1551,7 +1551,7 @@ CI. This phase produces the artifacts an outside user actually sees.
   `X-Trace` values in chain order and the counter's number, and the header is committed, so it
   survives the error render of a 404.
 
-- [ ] **7.2 README**
+- [x] **7.2 README**
   Pitch, install, 20-line quickstart (with the `build`/`main` split, so the first test a user
   writes uses the routes the binary serves), then the three things that bite people:
 
@@ -1560,6 +1560,12 @@ CI. This phase produces the artifacts an outside user actually sees.
   3. no TLS in 0.1 — run behind a proxy (D54).
 
   Plus links to `SPECIFICATION.md` and `ROADMAP.md`.
+
+  Delivered as the *Install*, *Quickstart* and *Things that bite* sections. The quickstart is the
+  `hello` example with `build` split out, and the test snippet next to it was compiled and run
+  before it was written down. The install section names the checkout path only: vix is not on
+  VPM until 8.3 publishes it. The panic-recovery section named `r.use`, which D119 removed; it
+  names `app.use` now.
 
 - [ ] **7.3 Benchmarks**
   `benchmarks/` — ctx, dispatch, middleware, e2e, soak; the router bench stays a root-module

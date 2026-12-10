@@ -16,35 +16,88 @@ vix is designed around a few ideas:
 - **Measured, not guessed.** Performance claims live in `SPECIFICATION.md` as measured facts,
   each with the command that produced it.
 
+## Install
+
+V 0.5.3 or newer, and nothing else: the core imports only the V standard library, and the
+`fasthttp` adapter imports `fasthttp` and no other module.
+
+vix is not on VPM yet. Clone it into `~/.vmodules/vix` and `import vix` resolves. The import
+does not depend on the directory name, so a worktree or an extracted release tarball works too.
+
+## Quickstart
+
 ```v
 import vix
 import vix.adapter.fast
 
-fn hello(mut c vix.Ctx) ! {
-	c.resp.text('hello')
-}
-
-// A middleware is any function from a handler to a handler.
-fn traced(next vix.Handler) vix.Handler {
-	return fn [next] (mut c vix.Ctx) ! {
-		c.resp.append_header_custom('X-Trace-Id', 'abc123')!
-		next(mut c)!
-	}
-}
-
-@[heap]
 struct State {}
 
-fn main() {
+fn hello(mut c vix.Ctx) ! {
+	c.resp.text('hello from vix')
+}
+
+// build returns the whole application, so a test drives the routes the binary serves.
+fn build() !&vix.App {
 	app := vix.new(&State{})
-	app.use(traced)
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/', hello)!
 	})!
+	return app
+}
+
+fn main() {
+	app := build()!
 	app.listen('127.0.0.1:8080')
 	app.run(fast.new())!
 }
 ```
+
+`main` only adds the transport, so the first test you write exercises the same routes:
+
+```v
+import vix.test
+
+fn test_hello() {
+	mut c := test.new(build()!)
+	assert c.get('/').text() == 'hello from vix'
+}
+```
+
+`v run .` serves it on `http://127.0.0.1:8080/`; `v test .` runs the test. More programs are in
+[`examples/`](examples): a controller-and-group API with a test, a static mount, a third-party
+middleware, and an upload form.
+
+## Things that bite
+
+**1. A closure must list its captures.** V has no implicit capture, so a closure that uses a
+controller or a dependency writes `fn [users] (mut g vix.Group) !`. A captured pointer is listed
+without `mut`: `fn [users]` on `users &Users`. A `mut` capture stores the address of the
+variable that holds the pointer, and that frame is gone by the time the handler runs.
+
+**2. A controller needs `@[heap]`.** A bound method value escapes the function that built the
+controller, and V refuses that unless the receiver type is heap-allocated:
+
+```v
+@[heap]
+struct Users {
+mut:
+	db &Database
+}
+
+users := &Users{ db: db }
+r.get('/users', users.show)!
+```
+
+Without the attribute, register a closure that calls the method:
+
+```v
+r.get('/users', fn [users] (mut c vix.Ctx) ! {
+	users.show(mut c)!
+})!
+```
+
+**3. There is no TLS in 0.1.** The `fasthttp` adapter speaks plain HTTP/1.1 only. Terminate TLS
+in a reverse proxy or a load balancer and point it at the adapter's address.
 
 ## Reading a body
 
@@ -151,17 +204,19 @@ fn group_recover(next vix.Handler) vix.Handler {
 }
 ```
 
-Install it with `g.use(group_recover)` on the group, or `r.use` for the whole application. A
-frame installed with `r.use` also sees a 404, a 405 and a limit rejection, because the global
-chain wraps the dispatcher. `render_error` clears the response, negotiates the body on `Accept`
-and hides the message outside `VIX_ENV=dev`, so the group answers like the framework does.
+Install it with `g.use(group_recover)` on the group, or `app.use(group_recover)` for the whole
+application. A frame installed with `app.use` also sees a 404, a 405 and a limit rejection,
+because the global chain wraps the dispatcher. `render_error` clears the response, negotiates
+the body on `Accept` and hides the message outside `VIX_ENV=dev`, so the group answers like the
+framework does.
 
 ## Status
 
-Pre-release. The core (routing, middleware, pipelines, `Ctx`, responses, limits, shutdown and
-in-process test client) and the `fasthttp` adapter (serializer, file and stream responses,
-context reuse, the request arena) are implemented. Middleware, examples and the release are
-still open. The plan to `v0.1.0` is in `ROADMAP.md`.
+Pre-release. The core (routing, middleware, pipelines, `Ctx`, responses, the request body,
+limits, shutdown and the in-process test client), the `fasthttp` adapter (serializer, file and
+stream responses, the request arena) and the bundled middleware (static files, logger, request
+ids, CORS, timeout) are implemented, and every example builds. What is left for 0.1.0 is the
+API review, the changelog and the tag. The plan is in `ROADMAP.md`.
 
 ## Documentation
 
