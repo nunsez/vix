@@ -1,0 +1,287 @@
+module hub
+
+#include <errno.h>
+#include <fcntl.h>
+
+import os
+import sync.stdatomic
+import time
+
+fn C.fcntl(fd i32, cmd i32, arg ...voidptr) i32
+
+// HubOpts configures a hub.
+pub struct HubOpts {
+pub:
+	// now is the clock a timer deadline is compared against, in milliseconds
+	// since the Unix epoch. A test injects a clock it advances itself, so a
+	// timer fires without a real sleep. The default is the system clock.
+	now fn () i64 = default_now
+}
+
+// Event is one readiness notification a backend returns: the descriptor and the
+// directions that are ready.
+struct Event {
+	fd       int
+	readable bool
+	writable bool
+}
+
+// hub_max_events bounds one backend turn, so a busy loop cannot starve timers for
+// longer than the time it takes to handle this many descriptors. It is also the
+// capacity of the event slice the hub reuses.
+const hub_max_events = 256
+
+// EventFn is what a watched descriptor runs when one of its directions is ready.
+// It runs on the loop thread and receives the registration id of the watch.
+type EventFn = fn (mut h Hub, id u64)
+
+// Watch is one descriptor the loop watches and the callbacks it runs. The id is
+// the caller's registration identity and is not the descriptor, because a
+// closed descriptor can be reused by the next connection.
+struct Watch {
+mut:
+	id       u64
+	fd       int
+	read     bool
+	write    bool
+	on_read  EventFn = unsafe { nil }
+	on_write EventFn = unsafe { nil }
+}
+
+// Hub is one event loop: the backend descriptor, the descriptors it watches, a
+// self-pipe that wakes it from another thread and a heap of timers. It is
+// created with new and owned by the application that runs it; the zero value is
+// not usable.
+pub struct Hub {
+	opts HubOpts
+mut:
+	backend    Backend
+	wake_read  int = -1
+	wake_write int = -1
+	watches    map[int]Watch
+	ids        map[u64]int
+	timers     TimerHeap
+	events     []Event
+	stopped    u64
+}
+
+// new creates a hub with its backend and the self-pipe a stop writes to. The
+// self-pipe is watched by the same backend as every connection, so a wake-up
+// from another thread is one byte on a descriptor and not a second wait path
+// per operating system. Both pipe ends are non-blocking: a wake never blocks the
+// writer, and the loop drains until the pipe is empty.
+pub fn new(opts HubOpts) !&Hub {
+	mut backend := new_backend()!
+	pipe := os.pipe() or {
+		backend.close()
+		return err
+	}
+	mut h := &Hub{
+		opts:       opts
+		backend:    backend
+		wake_read:  pipe.read_fd
+		wake_write: pipe.write_fd
+		events:     []Event{cap: hub_max_events}
+	}
+	h.wake_nonblocking() or {
+		h.close()
+		return err
+	}
+	h.backend.add(h.wake_read, true, false) or {
+		h.close()
+		return err
+	}
+	return h
+}
+
+// run drives the loop until stop is called and then releases the loop's
+// descriptors. A request path never calls it; the application starts it on its
+// own thread.
+pub fn (mut h Hub) run() ! {
+	defer {
+		stdatomic.store_u64(&h.stopped, 1)
+		h.close()
+	}
+	for stdatomic.load_u64(&h.stopped) == 0 {
+		h.poll_once(0)!
+	}
+}
+
+// poll_once runs exactly one turn of the loop and returns how many readiness
+// notifications and timers it handled. It waits at most `timeout`; a
+// non-positive timeout waits until the nearest timer is due, or forever when
+// there is none. run calls it in a loop and releases the loop's resources when
+// it returns; a test drives one turn at a time with it.
+pub fn (mut h Hub) poll_once(timeout time.Duration) !int {
+	n := h.backend.wait(mut h.events, h.wait_ms(timeout))!
+	mut handled := 0
+	for i in 0 .. n {
+		ev := h.events[i]
+		if ev.fd == h.wake_read {
+			h.drain_wake()
+			continue
+		}
+		mut w := h.watches[ev.fd] or { continue }
+		if ev.readable && w.read {
+			if w.on_read != unsafe { nil } {
+				w.on_read(mut h, w.id)
+			}
+			handled++
+			// The read callback may have unwatched or replaced the registration;
+			// the writable branch must not run against the old one.
+			w = h.watches[ev.fd] or { continue }
+		}
+		if ev.writable && w.write {
+			if w.on_write != unsafe { nil } {
+				w.on_write(mut h, w.id)
+			}
+			handled++
+		}
+	}
+	handled += h.fire_timers()
+	return handled
+}
+
+// stop asks the loop to return from run. It is safe to call from another thread,
+// it does nothing on a second call, and it never closes a descriptor the loop
+// thread may still be waiting on: the loop closes its own resources when run
+// returns.
+pub fn (mut h Hub) stop() {
+	if !stdatomic.compare_and_swap_u64(&h.stopped, 0, 1) {
+		return
+	}
+	if h.wake_write >= 0 {
+		os.fd_write(h.wake_write, 'x')
+	}
+}
+
+// watch registers a descriptor with the loop. The descriptor and the
+// registration id must both be unused: a duplicate would leave the earlier
+// entry watched with no id to unwatch it by.
+fn (mut h Hub) watch(w Watch) ! {
+	if w.fd in h.watches {
+		return error('hub: descriptor ${w.fd} is already watched')
+	}
+	if w.id in h.ids {
+		return error('hub: registration ${w.id} is already used')
+	}
+	h.backend.add(w.fd, w.read, w.write)!
+	h.watches[w.fd] = w
+	h.ids[w.id] = w.fd
+}
+
+// unwatch removes a registration and its descriptor from the loop. An unknown id
+// is not an error, so a close path can unwatch unconditionally.
+fn (mut h Hub) unwatch(id u64) ! {
+	fd := h.ids[id] or { return }
+	h.backend.del(fd)!
+	h.watches.delete(fd)
+	h.ids.delete(id)
+}
+
+// add_timer schedules a callback for a deadline in milliseconds on the injected
+// clock. Several timers may share a deadline; the heap orders them by id.
+fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
+	h.timers.push(Timer{
+		deadline: deadline
+		id:       id
+		cb:       cb
+	})
+}
+
+// wait_ms is the backend timeout: the caller's bound, narrowed to the nearest
+// timer. -1 means no deadline at all and lets the backend block.
+fn (mut h Hub) wait_ms(timeout time.Duration) int {
+	mut ms := -1
+	if timeout > 0 {
+		ms = duration_ms(timeout)
+	}
+	if entry := h.timers.peek() {
+		left := entry.deadline - h.now()
+		due := if left <= 0 { 0 } else { int(left) }
+		if ms < 0 || due < ms {
+			ms = due
+		}
+	}
+	return ms
+}
+
+// fire_timers runs every timer whose deadline has passed and returns how many it
+// ran. A timer is removed before its callback runs, so a callback that adds a
+// timer is not fired in the same turn.
+fn (mut h Hub) fire_timers() int {
+	mut fired := 0
+	now := h.now()
+	for {
+		entry := h.timers.peek() or { break }
+		if entry.deadline > now {
+			break
+		}
+		due := h.timers.pop()
+		if due.cb != unsafe { nil } {
+			due.cb(mut h, due.id)
+		}
+		fired++
+	}
+	return fired
+}
+
+// now reads the injected clock, falling back to the system clock when a caller
+// cleared it.
+fn (h &Hub) now() i64 {
+	clock := h.opts.now
+	if clock == unsafe { nil } {
+		return default_now()
+	}
+	return clock()
+}
+
+// drain_wake consumes every wake-up byte. Both ends of the pipe are
+// non-blocking, so the loop reads until the pipe reports empty instead of
+// leaving a byte that would wake the next turn.
+fn (mut h Hub) drain_wake() {
+	if h.wake_read < 0 {
+		return
+	}
+	for {
+		_, n := os.fd_read(h.wake_read, 256)
+		if n <= 0 {
+			break
+		}
+	}
+}
+
+// wake_nonblocking makes both ends of the self-pipe non-blocking, so a full pipe
+// drops a wake byte instead of blocking the writer and the loop can drain to
+// empty.
+fn (mut h Hub) wake_nonblocking() ! {
+	set_nonblocking(h.wake_read)!
+	set_nonblocking(h.wake_write)!
+}
+
+// set_nonblocking sets O_NONBLOCK on a descriptor.
+fn set_nonblocking(fd int) ! {
+	flags := C.fcntl(fd, C.F_GETFL)
+	if flags == -1 {
+		return error('hub: fcntl(F_GETFL) failed: ${C.errno}')
+	}
+	if C.fcntl(fd, C.F_SETFL, flags | C.O_NONBLOCK) == -1 {
+		return error('hub: fcntl(F_SETFL) failed: ${C.errno}')
+	}
+}
+
+// close releases the backend and the self-pipe. It is idempotent: run calls it
+// when it returns, and an embedder that drives poll_once calls it itself. It must
+// not run while another thread is inside poll_once or run, and a hub is not
+// usable after close.
+pub fn (mut h Hub) close() {
+	h.backend.close()
+	if h.wake_read >= 0 {
+		os.fd_close(h.wake_read)
+		h.wake_read = -1
+	}
+	if h.wake_write >= 0 {
+		os.fd_close(h.wake_write)
+		h.wake_write = -1
+	}
+}

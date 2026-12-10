@@ -1933,10 +1933,10 @@ both gate operating systems.
 
 **Depends on:** phase 8.
 
-**Files:** `hub/{hub.v,loop_linux.c.v,loop_macos.c.v,loop_bsd.c.v,conn.v,timer.v,clock.v,pubsub.v}`,
+**Files:** `hub/{hub.v,loop_linux.c.v,loop_bsd.c.v,conn.v,timer.v,clock.v,pubsub.v}`,
 tests.
 
-- [ ] **9.1 The loop substrate** (D136)
+- [x] **9.1 The loop substrate** (D136)
   One thread per loop, `epoll` on Linux and `kqueue` on macOS/BSD, selected at compile time by
   file name (the `picoev/loop_*` shape). Wake-up from another thread is the self-pipe trick —
   a pipe pair that both backends watch — not `eventfd` or `EVFILT_USER`, so there is one
@@ -1947,9 +1947,27 @@ tests.
 
   **Done when:** the same test binary runs on linux and macos; a test attaches a socket pair,
   writes from the test thread and `poll_once` delivers the bytes; a timer fires on an injected
-  clock without a real sleep; a `poll_once` on an empty hub returns after the timeout.
+  clock without a real sleep; a `poll_once` on an empty hub returns after the timeout. — met by
+  `hub/hub_test.v`, which passed on macOS arm64; Linux is covered by the CI matrix, not by this
+  host.
 
-  **Public API:** `hub.new`, `hub.HubOpts`, `Hub.run`, `Hub.poll_once`, `Hub.stop`.
+  Delivered as `hub/hub.v`, `hub/loop_linux.c.v`, `hub/loop_bsd.c.v`, `hub/timer.v`,
+  `hub/clock.v` and `hub/hub_test.v`. The backend is one file per family, selected by the file
+  name: `loop_linux.c.v` is epoll and `loop_bsd.c.v` is kqueue. There is no `loop_macos.c.v`
+  because V's `_bsd` suffix already includes macOS, so a separate macOS file would compile
+  alongside it and define the same symbols twice; one kqueue file covers both. The self-pipe is
+  an `os.pipe()` pair whose read end is registered with the backend like any connection, so a
+  wake-up from another thread is one byte and the same code on both backends. `HubOpts.now` is
+  the injected clock in milliseconds since the Unix epoch; `poll_once` narrows the backend
+  timeout to the nearest timer and runs every due timer after the readiness pass. `run` is a loop
+  over `poll_once` and calls the public `Hub.close`, because closing a descriptor another thread
+  is blocked in `epoll_wait`/`kevent` on is not safe; `stop` only sets an atomic flag and writes
+  the pipe, so it is idempotent and safe from another thread. Both pipe ends are non-blocking and
+  `poll_once` drains to empty, and the backend fills a reused `[]Event`, so a steady turn allocates
+  nothing. Descriptor registration is the private `watch`/`unwatch`/`add_timer` that 9.2 builds
+  the connection state on.
+
+  **Public API:** `hub.new`, `hub.HubOpts`, `Hub.run`, `Hub.poll_once`, `Hub.stop`, `Hub.close`.
 
 - [ ] **9.2 Connection state and backpressure** (D137)
   A connection owns a read buffer with a cap, a write queue of byte slices, a state
