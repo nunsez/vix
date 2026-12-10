@@ -1,15 +1,16 @@
 # vix — Roadmap
 
-Sequential plan from an empty repository to `v0.1.0`.
+Sequential plan from an empty repository to `v0.1.0`. The order is phases 0–7, then M5
+(phases 8–10) for long-lived connections, then the release (phase 11).
 
 Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFICATION.md`.
 
 ## Progress
 
-**58 tasks** across 4 milestones. Ticking a box is the only status tracking this project has:
-update it in the same commit that completes the work — a box ticked without a green gate is a
-lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or superseded (kept for
-history), `[ ]` is open.
+**71 tasks** across 5 milestones and the release. Ticking a box is the only status tracking
+this project has: update it in the same commit that completes the work — a box ticked without
+a green gate is a lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or
+superseded (kept for history), `[ ]` is open.
 
 The public API was revised after phase 5: the response lives in `Ctx` and a handler returns
 `!` instead of a value (D92), and the `reuse_ctx` knob is gone (D93). Where a task below
@@ -20,7 +21,9 @@ describes the earlier shape, `SPECIFICATION.md` is normative.
 | M1 Foundations | 0–1 | 15 | types, `Ctx`, `Response`, middleware — everything compiles and is unit-tested |
 | M2 Routing | 2–3 | 11 | URLs, named routes, groups, controllers, pipelines |
 | M3 Serving | 4–5 | 17 | `App`, limits, test client, real HTTP over fasthttp |
-| M4 Product | 6–8 | 15 | middleware, request body, examples, docs, benchmarks, release |
+| M4 Product | 6–7 | 12 | middleware, request body, examples, docs, benchmarks |
+| M5 Long-lived connections | 8–10 | 13 | WS, SSE without a worker, custom protocols, one reactor |
+| Release | 11 | 3 | API review, changelog, tag |
 
 ## How to read this file
 
@@ -60,10 +63,15 @@ Global rules:
 | 6 | M4 | global chain, middleware (static, logger, cors, ...) | 5 | `v test .` | scope (R4) |
 | 6b | M4 | request body: stream-ready source, `io.Writer`, multipart, JSON | 5 | `v test .` + `body_str` cost recorded | body path on the hot path |
 | 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
-| 8 | M4 | release 0.1.0 | 3 | API review, tag | — |
+| 8 | M5 | ownership transfer: `Conn`, takeover/detach, spawn runtime | 5 | `Ctx` 384 B, 200-connection soak | hot-path branch |
+| 9 | M5 | `vix/hub`: own epoll + kqueue reactor | 5 | 10k idle conns, bounded RSS on both OS | loop correctness |
+| 10 | M5 | WS and SSE on the hub, custom protocols | 3 | WS conformance, SSE heartbeat | protocol scope |
+| 11 | Release | release 0.1.0 | 3 | API review, tag | — |
 
 Total: roughly 4.4k lines of code and 3.6k lines of tests. No phase rewrites another: each
-one only adds files, except phase 3 (group API) and phase 5 (adapter registration).
+one only adds files, except phase 3 (group API) and phase 5 (adapter registration). M5 runs
+before the release and adds roughly 2.2k lines of code and 1.7k of tests; it is the only
+milestone that brings a runtime of its own.
 
 ## Milestone M1 — Foundations (phases 0–1)
 
@@ -95,7 +103,7 @@ matter (D75).
 
 - [x] **0.2 `v.mod`**
 
-  `name: 'vix'`, `version: '0.0.0'` (the release bump is task 8.3), `license: 'Apache-2.0'`,
+  `name: 'vix'`, `version: '0.0.0'` (the release bump is task 11.3), `license: 'Apache-2.0'`,
   `description` filled in. Keep `dependencies: []` — the core has none. No `min_v_version`:
   V 0.5.3 has no such manifest field (`vlib/v/vmod/parser.v`), it would land in `unknown` and
   never be checked.
@@ -106,7 +114,7 @@ matter (D75).
 - [x] **0.3 Repo furniture**
 
   `README.md` (pitch, links to `SPECIFICATION.md`, `ROADMAP.md`, `CONTRIBUTING.md`), and a
-  `CHANGELOG.md` placeholder (header only; entries are written at release time, task 8.2).
+  `CHANGELOG.md` placeholder (header only; entries are written at release time, task 11.2).
   `LICENSE`, `CONTRIBUTING.md` and `AGENTS.md` already exist; they document the exact gate
   below, keep all three in sync.
 
@@ -1083,7 +1091,7 @@ D49), A3 (GC pauses).
 
 ---
 
-## Milestone M4 — Product (phases 6–8)
+## Milestone M4 — Product (phases 6–7)
 
 ### Phase 6 — Middleware
 
@@ -1589,7 +1597,7 @@ CI. This phase produces the artifacts an outside user actually sees.
   Delivered as the *Install*, *Quickstart* and *Things that bite* sections. The quickstart is the
   `hello` example with `build` split out, and the test snippet next to it was compiled and run
   before it was written down. The install section names the checkout path only: vix is not on
-  VPM until 8.3 publishes it. The panic-recovery section named `r.use`, which D119 removed; it
+  VPM until 11.3 publishes it. The panic-recovery section named `r.use`, which D119 removed; it
   names `app.use` now.
 
 - [x] **7.3 Benchmarks**
@@ -1629,21 +1637,312 @@ for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
 
 ---
 
-### Phase 8 — Release 0.1.0
+## Milestone M5 — Long-lived connections (phases 8–10)
 
-**Why now.** Freezing the API is a one-way door; it happens after the whole surface exists
-and has been exercised by examples.
+*M5 runs before the release: phase 11 is the last step, and its API review covers everything
+M5 adds. The decision ids in parentheses are reserved by this plan — the normative text lands
+in `SPECIFICATION.md` with the task that implements it, as the global rules require.*
 
-- [ ] **8.1 API review**
-  Every `pub` symbol in the root module and its submodules is intentional, documented
-and covered by a test. Remove what
-  leaked from the implementation (D5).
+**Why.** D20 defers WebSocket and D85 documents that an SSE stream holds a worker for its whole
+body, because a `Stream` producer runs inside the handler. Both are the same missing primitive:
+a handler must be able to take the connection away from the adapter, and the worker must be free
+before the protocol starts. No middleware can add that — the connection belongs to the adapter,
+which writes the response after the chain returns.
 
-- [ ] **8.2 Changelog and spec**
+**Runtime order.** The primitive is one API (`Ctx.takeover`/`Ctx.detach`); the runtime behind it
+is a separate choice. The order is `spawn` (phase 8), the framework's own reactor (phase 9),
+protocols on the reactor (phase 10). When V gains green threads (R9, D65), `vix/rt` swaps its
+implementation and no handler changes; the hub stays for connection counts where a task per
+connection is the wrong shape.
+
+### Phase 8 — Ownership transfer
+
+**Why now.** Everything else in M5 needs it: WS, SSE without a worker, custom protocols, and the
+test client's ability to exercise a takeover without a socket.
+
+**Depends on:** phase 5 (the adapter owns the fd) and phase 6b (a detached handler must not read
+the request body after it returns).
+
+**Files:** `conn.v` (new), `ctx.v`, `response.v`, `resp_head.v`, `app.v`,
+`adapter/fast/{fast.v,write.v}`, `test/{client.v,response.v}`, `rt/` (new), tests.
+
+- [ ] **8.1 `Conn`, `Takeover`, `Ctx.takeover`/`Ctx.detach`** (D133)
+  The core names the contract and never imports `net`: `pub interface Conn` with
+  `read(mut []u8) !int`, `write([]u8) !int`, `close() !`, `set_read_timeout` and
+  `set_write_timeout`. `&net.TcpConn` satisfies it, and an adapter may return a wrapper that
+  adds the `close` semantics. `close` is documented as safe from another thread and as
+  unblocking a pending read, which is what lets a shutdown stop a detached handler.
+  `pub enum Takeover { none, takeover, detach }` lives in the `Response` padding, so `Ctx` stays
+  at 384 B and `Response` at 128 B (E143); the adapter-owned connection lives in
+  `RawRequest.conn` (+16 B per worker, nothing per request). `Ctx.takeover() !Conn` marks the
+  response and returns the connection; `Ctx.detach() !Conn` marks it as outliving the handler;
+  `Ctx.conn() ?Conn` reads it without taking it. A request without a connection — the in-process
+  client, a second adapter — is an error, not a nil dereference. `on_status` is skipped for a
+  takeover: the chain produced no response, and a hook that rewrote it would write into
+  something nobody sends. Full hijack is the contract: the handler writes the status line, the
+  headers and the blank line itself, so the serializer gains no exception for `101`,
+  `Connection` or `Upgrade` (D83 stays intact).
+
+  **Done when:** a test asserts `sizeof(Ctx) == 384`, `sizeof(Response) == 128` and
+  `sizeof(RawRequest) == 336`; a handler that calls `takeover` gets a `Conn`, the adapter writes
+  nothing and `on_status` does not run; a handler on the in-process client gets the documented
+  error.
+
+  **Public API:** `Conn`, `Takeover`, `Ctx.takeover`, `Ctx.detach`, `Ctx.conn`,
+  `RawRequest.conn`.
+
+- [ ] **8.2 The fast adapter hands the connection over** (D134)
+  `map_request` fills `raw.conn` with the adapter's wrapper over `client_conn_fd`
+  (non-blocking, read and write timeouts set, `close` doing `shutdown` then `close`);
+  `handle_request` checks `resp.takeover` **before** it looks at the body, so a panic after a
+  takeover closes the connection instead of writing a 500 over a half-written response.
+  `takeover` sets `ctl.takeover_mode = .manual` and closes the connection when the handler
+  returns; `detach` does the same and does not close it. The request arena is freed after the
+  handler returns in both modes, so a detached handler must copy anything it keeps; the adapter
+  writes nothing into the connection buffer, which is what keeps the reactor from reordering a
+  takeover behind a pipelined response.
+
+  **Done when:** socket tests cover an echo handler that reads and writes through the `Conn`, a
+  takeover whose connection is closed by the adapter, a detached connection that survives the
+  handler's return, a panic after the takeover that leaves the connection closed and no 500 on
+  the wire, and a client that hangs up mid-echo; `benchmarks/e2e.v` records the hot-path cost of
+  the added branch as a new `E*`, and a regression over 20% blocks the task.
+
+  **Public API:** none (the adapter implements the core contract).
+
+- [ ] **8.3 The test client can supply a connection** (D133)
+  `test.MemoryConn` implements `vix.Conn` over two buffers: writes are recorded, reads come from
+  a queue the test fills, and `close` marks it closed. `Client.attach_conn(conn)` puts it on the
+  request and `TestResponse.conn()` returns it, so a handler that takes over is tested by
+  comparing bytes, not by opening a socket. A test that attaches no connection keeps the
+  documented error of 8.1.
+
+  **Done when:** a handler that writes a head and a body through `MemoryConn` is asserted
+  byte-for-byte, a handler that reads from it sees the bytes the test queued, and a test that
+  detaches proves the connection is not closed by the client.
+
+  **Public API:** `test.MemoryConn`, `test.Client.attach_conn`, `test.TestResponse.conn`.
+
+- [ ] **8.4 `vix/rt`: the spawn runtime** (D135)
+  Until V has green threads, one OS thread per detached connection is the runtime. `rt.serve`
+  wraps the handler so every app does not hand-roll it: one recover frame (a panic in a WS loop
+  must not take the process down), `close` in a `defer`, the error logged, and the connection
+  registered with the application before the handler runs and released after it. `App` gains a
+  tracked set, and `App.stop` closes every tracked connection (the `close` contract of 8.1
+  unblocks a pending read) and waits for the threads, bounded by `shutdown_timeout`; a
+  connection that outlives the bound is named in the log, like a request that outlives it
+  today. The registry is a mutex and a slice touched only on detach and on shutdown, so a
+  request that never detaches pays nothing.
+
+  **Done when:** a detached handler that blocks in `read` is stopped by `App.stop` within the
+  timeout; a panic in a detached handler is logged and does not kill the process; a soak of 200
+  spawned connections records RSS and thread count as a new `E*`; `v test .` is green with the
+  `no-thread-state` flow (the registry belongs to `App`, not to the process).
+
+  **Public API:** `rt.serve`, `App.detached` (read-only count).
+
+- [ ] **8.5 `rt.sse_head`** (D138)
+  A full hijack means the handler writes the head, and an SSE head is the one head a handler
+  must not hand-assemble: `text/event-stream`, `Cache-Control: no-cache`, `Connection: close`,
+  no `Content-Length`, no chunked framing. `rt.sse_head(status int, headers []vix.HeaderKV) ![]u8`
+  builds it through `vix.HeaderName` spellings and rejects a name or a value with a line break.
+  `SSEEvent.encode_into` (D132) writes the body into the connection.
+
+  **Done when:** the bytes are pinned by a table test, a header with `\r` or `\n` is an error,
+  and a `MemoryConn` test serves three events and closes.
+
+  **Public API:** `rt.sse_head`.
+
+**Gate**
+
+```
+v test .
+v -prod run benchmarks/e2e.v
+env VIX_BENCH=1 v -prod test .   # the adapter's hot path
+```
+
+**Size:** 8.1 ~150 lines + tests, 8.2 ~120 lines + socket tests, 8.3 ~80 lines + tests,
+8.4 ~150 lines + tests, 8.5 ~60 lines + tests.
+
+### Phase 9 — `vix/hub`, the framework's own reactor
+
+**Why now.** Phase 9 makes WS and SSE *work*, but a thread per connection is 8 MB of stack
+(measured: 500 threads → +4.15 GB virtual, +34 KB RSS each) and the GC's stop-the-world gets
+more expensive with every thread. V has no green threads yet (D65, R9), vlib's `net.websocket`
+reactor is Linux-only and WebSocket-only, and `picoev` is an HTTP server with a parser baked in,
+so the framework owns a loop. It is the only way to serve thousands of long-lived connections on
+both gate operating systems.
+
+**Depends on:** phase 8.
+
+**Files:** `hub/{hub.v,loop_linux.c.v,loop_macos.c.v,loop_bsd.c.v,conn.v,timer.v,clock.v,pubsub.v}`,
+tests.
+
+- [ ] **9.1 The loop substrate** (D136)
+  One thread per loop, `epoll` on Linux and `kqueue` on macOS/BSD, selected at compile time by
+  file name (the `picoev/loop_*` shape). Wake-up from another thread is the self-pipe trick —
+  a pipe pair that both backends watch — not `eventfd` or `EVFILT_USER`, so there is one
+  implementation and no per-OS wake path. Timers are a min-heap of `(deadline, conn)` and the
+  `epoll_wait`/`kevent` timeout is the nearest deadline, so a heartbeat and an idle timeout cost
+  no extra thread. `Hub.poll_once(timeout)` runs exactly one turn and returns how many events it
+  handled; `HubOpts.now fn () i64` injects the clock, so a test drives timers without sleeping.
+
+  **Done when:** the same test binary runs on linux and macos; a test attaches a socket pair,
+  writes from the test thread and `poll_once` delivers the bytes; a timer fires on an injected
+  clock without a real sleep; a `poll_once` on an empty hub returns after the timeout.
+
+  **Public API:** `hub.new`, `hub.HubOpts`, `Hub.run`, `Hub.poll_once`, `Hub.stop`.
+
+- [ ] **9.2 Connection state and backpressure** (D137)
+  A connection owns a read buffer with a cap, a write queue of byte slices, a state
+  (`open`/`closing`/`closed`) and a bounded amount of pending output. A read or a write is
+  partial by nature: the loop reads what is there, writes what fits and re-arms the interest;
+  `Client.write` from any thread appends to the queue and wakes the loop with one byte on the
+  pipe. A peer whose pending output exceeds `HubOpts.max_pending_bytes`, or whose command queue
+  exceeds `max_pending`, is closed rather than allowed to grow the process; a close handshake
+  waits for the peer's reply, bounded by `close_timeout`. A buffer is reused from a free list
+  once its connection ends, so an event in the steady state allocates nothing.
+
+  **Done when:** a slow reader that never drains is closed at the limit; a partial write is
+  completed on the next writable event; 10 000 idle connections are held with the memory of the
+  buffers and nothing per connection beyond them (a new `E*` for bytes per idle connection); a
+  `Client.write` from another thread is delivered; a close handshake that gets no reply is
+  closed at the timeout.
+
+  **Public API:** `hub.Client`, `Client.write`, `Client.write_string`, `Client.close`,
+  `Client.id`, `Client.data`.
+
+- [ ] **9.3 The handler contract and pub/sub** (D137)
+  The hub is byte-oriented and knows nothing about WebSocket or SSE: `Handler{on_open, on_data,
+  on_close, on_tick}`, where `on_data` receives a borrowed slice valid for the call and `on_tick`
+  is the per-connection timer. `Hub.attach(conn, handler)` takes ownership of a `vix.Conn` (the
+  fd of a detached connection) and returns a `Client`; `Hub.publish(topic, bytes)` fans out to
+  the subscribers without a thread per subscriber, and `Client.subscribe`/`unsubscribe` change
+  the set from a callback or from another thread. A callback runs on the loop thread and must
+  not block; the docs say so and a test enforces it with a timer.
+
+  **Done when:** two clients subscribe to a topic and both receive a publish; an unsubscribe
+  stops delivery; `on_tick` fires for an idle connection; a callback that panics is caught and
+  closes only its connection; a publish from another thread reaches the loop.
+
+  **Public API:** `hub.Handler`, `Hub.attach`, `Hub.publish`, `Client.subscribe`,
+  `Client.unsubscribe`.
+
+- [ ] **9.4 Lifecycle: `App` owns the hub** (D136)
+  `App.hub(HubOpts)` creates the loop; `App.run` starts it before the adapter accepts and
+  `App.stop` stops it in the documented order — stop accepting, drain requests, `hub.stop`
+  (a close handshake bounded by `close_timeout`), wait for the loop thread — and a detached
+  connection is owned by exactly one of the hub and the phase-8 registry, never both. A process
+  that never calls `App.hub` compiles and runs the phase-9 runtime unchanged, so the hub is an
+  opt-in deployment shape, not a second mandatory subsystem.
+
+  **Done when:** `App.stop` closes a hub connection and returns within the bound; a hub that was
+  never started costs one branch; `App.run` with the hub is covered by a socket test on both
+  operating systems.
+
+  **Public API:** `App.hub`.
+
+- [ ] **9.5 The soak and the numbers** (D136)
+  10 000 idle connections and a fixed publish rate for a minute: RSS, p99 of the publish latency,
+  events per second and the loop's CPU. The hub is the one place where a regression is invisible
+  in a request benchmark, so the soak is the gate and its numbers are `E*` entries.
+
+  **Done when:** the soak holds 10 000 connections without unbounded RSS growth, and its three
+  numbers are in `SPECIFICATION.md`.
+
+  **Public API:** none.
+
+**Gate**
+
+```
+v test .                          # linux and macos in CI
+v -prod run benchmarks/hub_soak.v -- --seconds 60
+```
+
+**Size:** 9.1 ~350 lines + tests, 9.2 ~300 lines + tests, 9.3 ~200 lines + tests,
+9.4 ~80 lines + tests, 9.5 ~120 lines + benchmark.
+
+### Phase 10 — Protocols on the hub
+
+**Why now.** The hub is bytes; WebSocket and SSE are protocols. Both are thin layers on 9.3,
+and both are what the milestone exists for.
+
+**Depends on:** phase 9.
+
+**Files:** `plugin/ws/` (new submodule), `sse.v`, `hub/`, examples, tests.
+
+- [ ] **10.1 `plugin/ws`** (D138)
+  The handshake is the plugin's: validate `Upgrade`/`Connection`/`Sec-WebSocket-Version`, compute
+  `Sec-WebSocket-Accept`, pick a subprotocol, check `Origin` when the route asks, write the `101`
+  through the `Conn` of a full hijack (D133), then attach the connection to the hub. Framing is
+  the plugin's too: reuse `net.websocket.ServerFrameDecoder` if the compile cost of the import is
+  acceptable (measured, not assumed), otherwise the ~150-line decoder the format needs.
+  `WsHandler{on_open, on_message, on_close, max_message, idle_timeout, protocols, check_origin}`
+  is the shape viltrum proved; `on_message` receives a whole message, fragments joined, text
+  checked to be UTF-8; a message over `max_message` closes with 1009; a ping is answered in the
+  loop, not by the app.
+
+  **Done when:** a socket test completes the handshake with a browser-shaped request, round-trips
+  text and binary, reassembles a fragmented message, answers ping with pong, closes with a code,
+  refuses a bad key with 400 and a bad version with 426, and a client that sends 10 000 messages
+  gets them all without unbounded memory.
+
+  **Public API:** `ws.new`, `ws.WsHandler`, `ws.Ws`, `ws.WsMessage`.
+
+- [ ] **10.2 SSE on the hub** (D138)
+  `sse.attach(hub, conn, opts)` writes the head of 8.5, registers the connection, and encodes
+  each event with `SSEEvent.encode_into` (D132) into a `Client.write`; a heartbeat comment goes
+  out on `opts.heartbeat` when nothing else has, so a proxy does not drop an idle stream. A
+  publish to a topic reaches every subscriber, so a broadcast is one call from any thread. The
+  inline `Response.sse`/`sse_events` stay for the simple blocking case, and the docs say which
+  one holds a worker.
+
+  **Done when:** a hub stream delivers three events, sends a heartbeat on an injected clock,
+  stops on the client's disconnect, and serves 1 000 subscribers from one publish with a
+  bounded p99 (a new `E*`).
+
+  **Public API:** `sse.attach`, `sse.Opts`.
+
+- [ ] **10.3 Custom protocols and the documentation** (D138)
+  An example (a line-based echo and a small binary protocol) uses `Hub.attach` directly, so the
+  byte-level contract is exercised by something other than WS and SSE. `README.md` gains the
+  table of the three runtimes — inline `Stream` (holds a worker), `rt.serve` (a thread per
+  connection), `hub` (one loop) — with the numbers that choose between them.
+
+  **Done when:** both examples build with `-prod` and are covered by a test; the README table
+  cites the measured `E*` rows.
+
+  **Public API:** none.
+
+**Gate**
+
+```
+v test .                          # linux and macos in CI
+v -prod build examples/ws
+v -prod build examples/sse
+v -prod run benchmarks/hub_soak.v -- --seconds 60
+```
+
+**Size:** 10.1 ~350 lines + tests, 10.2 ~120 lines + tests, 10.3 ~120 lines + examples.
+
+---
+
+## Release
+
+### Phase 11 — Release 0.1.0
+
+**Why now.** Freezing the API is a one-way door; it happens after the whole surface exists —
+including the long-lived-connection surface M5 adds — and has been exercised by examples.
+
+- [ ] **11.1 API review**
+  Every `pub` symbol in the root module and its submodules is intentional, documented and
+  covered by a test. Remove what leaked from the implementation (D5).
+
+- [ ] **11.2 Changelog and spec**
   Full 0.1.0 entry; append every `E*` measured during the build; close R1–R8 with the final
   state.
 
-- [ ] **8.3 Tag and publish**
+- [ ] **11.3 Tag and publish**
   `git tag -a v0.1.0`, publish to VPM.
 
 ---
@@ -1659,6 +1958,14 @@ and covered by a test. Remove what
   (R4).
 - **Limits in phase 4, not phase 6**: a server without a body limit is a liability, not a
   feature.
+- **Ownership transfer after the adapter** (8 after 5): the fd belongs to the adapter, and a
+  takeover is the adapter's second write mode; it cannot exist before there is a connection to
+  hand over.
+- **`spawn` before the hub** (8 before 9): the API is the same and the spawn runtime proves it
+  with a fraction of the code, so the hub is built against a working contract rather than a
+  guess. When V gains green threads, `rt` changes and the hub stays.
+- **Protocols last** (10 after 9): WS and SSE are consumers of the byte-level hub; building
+  them first would put the protocol's needs into the loop.
 
 ## v0.2 backlog
 
@@ -1667,14 +1974,16 @@ and covered by a test. Remove what
 | `nethttp` adapter (in-process TLS, HTTP/2) | D24, D54 |
 | `validate` — attribute schemas on DTOs | D32, D33 |
 | OpenAPI — read-API on `Router` + `openapi/` submodule (proposal, see below) | D35 |
-| `plugin/ws` — WebSocket | D20 |
+| partial hijack: the adapter writes the head, the handler writes the body | D133 (full hijack now) |
+| takeover on HTTP/2 — a stream, not a connection | D24, D133 |
+| TLS on a detached connection — the adapter would own a TLS conn | D24, D133 |
 | named routes: template helpers, `path_for` in HTML | D36 |
 | session, CSRF, auth helpers | deferred |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | request scratch as a public feature | D30 |
 | `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
 | per-route body limit with a streaming adapter that matches the route before reading the body | D77, D82 |
-| green threads (M:N): arena and `scratch` become per-task, `scratch` a leased slot | D65, R9 |
+| green threads (M:N): `rt` and `hub` swap their task implementation, arena and `scratch` become per-task | D65, R9, D135 |
 | ranged `File` body — a slice a handler chooses, with `Content-Length` and sendfile (see below) | D90, E133 |
 | arena helpers in the core, so a second adapter does not re-implement the `-prealloc` lifecycle | D87, adapter #2 |
 
@@ -1691,11 +2000,18 @@ and covered by a test. Remove what
 | 5 | 10k-request soak under `-prealloc` with bounded RSS; heap flat in the 60 s soak |
 | 5 | `scratch` is leased per request, never thread-local (D65) |
 | 7 | every example builds with `-prod` on linux and macos |
+| 8 | a detached connection is closed by `App.stop` within the timeout; the hot path regresses under 20% |
+| 8 | 200 spawned connections: RSS and thread count recorded as `E*` |
+| 9 | 10 000 idle connections with bounded RSS on linux and macos |
+| 9 | a slow peer is closed at the limit and never grows the process |
+| 10 | WS handshake and frames conform; SSE heartbeat fires on an injected clock |
 
 ## Appendix — decision coverage
 
 Every decision in `SPECIFICATION.md` and the phase that implements it. A decision with no phase is a
-gap; a phase with no decision is scope creep.
+gap; a phase with no decision is scope creep. D133–D138 are reserved by milestone M5: the
+normative text lands in `SPECIFICATION.md` with the task that implements it, and until then the
+row is a plan, not a decision.
 
 | decision | phase |
 | --- | --- |
@@ -1704,7 +2020,7 @@ gap; a phase with no decision is scope creep.
 | D2 server adapters | 4.3, 5 |
 | D3 centralized routing | 2, 3 |
 | D4 handler returns response | 1.9 |
-| D5 v0.1 = core only | 8.1 |
+| D5 v0.1 = core only | 11.1 |
 | D6 audience | — (context) |
 | D7 middleware model | 1.9 |
 | D8 two tiers of state | 1.6 |
@@ -1795,6 +2111,12 @@ gap; a phase with no decision is scope creep.
 | D128 a handler decodes a JSON body through `Request.json` | 6b.5 |
 | D130 a streamed body reports whether it was drained; the adapter drains or closes | 6b.6 |
 | D131 a streamed file part spills to a temp file past a threshold, a buffered one stays a view | 6b.7 |
+| D133 ownership transfer: `Conn`, `Takeover`, `Ctx.takeover`/`detach`, full hijack | 8.1, 8.3 |
+| D134 the adapter hands the connection over and never touches it again | 8.2 |
+| D135 the spawn runtime (`vix/rt`) is the default until green threads land | 8.4 |
+| D136 `vix/hub`: one epoll + kqueue loop, self-pipe wake, timer heap, owned by `App` | 9.1, 9.4, 9.5 |
+| D137 the hub is byte-oriented; protocols are plugins; a slow peer is closed | 9.2, 9.3 |
+| D138 WS and SSE are built on the hub; the inline `sse`/`sse_events` stay | 8.5, 10.1, 10.2, 10.3 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
