@@ -1,0 +1,6 @@
+# README snippets are illustrative fragments: they reference `app` and `vix`
+# without a full program, and check-md compiles each block from a temporary
+# directory where `import vix` does not resolve. The fences stay plain ```v so
+# GitHub highlights them. Code that must be verified lives in examples/ and is
+# built by the gate.
+/README.md

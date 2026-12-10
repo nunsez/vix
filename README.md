@@ -16,7 +16,7 @@ vix is designed around a few ideas:
 - **Measured, not guessed.** Performance claims live in `SPECIFICATION.md` as measured facts,
   each with the command that produced it.
 
-```v oksyntax
+```v
 import vix
 import vix.adapter.fast
 
@@ -48,15 +48,23 @@ fn main() {
 
 ## Reading a body
 
-The body is read once, through one of two accessors, and both enforce
+The body is read once, through one of three accessors, and all enforce
 `Limits.max_body_size`: a body over the limit is a `413` before the handler sees it.
 
-- `body_str` returns the whole body as a string. Use it for a JSON or form payload.
+- `body_str` returns the whole body as a string. Use it for a form payload.
 - `body_reader` returns an `io.Reader`. Use it for a body consumed as it arrives.
+- `json` decodes a JSON body into `T` without the copy
+  `json2.decode[T](c.req.body_str()!)` makes: a buffered body is decoded from a view of the
+  adapter's buffer, and a malformed one is the framework's `400`, not a `500`.
 
-```v oksyntax
+```v
 fn echo(mut c vix.Ctx) ! {
 	c.resp.text(c.req.body_str()!)
+}
+
+fn create(mut c vix.Ctx) ! {
+	user := c.req.json[User]()!
+	c.resp.json(user)
 }
 
 fn count(mut c vix.Ctx) ! {
@@ -75,9 +83,10 @@ fn count(mut c vix.Ctx) ! {
 ```
 
 A second read of the same body is a `500`, not an empty body: a handler uses one accessor,
-never both. A `multipart/form-data` body has its own accessor, `c.req.multipart()`, which
-parses the form and hands each part to the handler; [`examples/upload`](examples/upload/main.v)
-is a working form with a field and a file saved to the temp directory.
+never two, and `json` counts as a read. A `multipart/form-data` body has its own accessor,
+`c.req.multipart()`, which parses the form and hands each part to the handler;
+[`examples/upload`](examples/upload/main.v) is a working form with a field and a file saved
+to the temp directory.
 
 A buffered body is parsed in place, so a part is a view into it and nothing is copied. A
 streamed one is parsed as it arrives: a part stays in memory up to
@@ -86,7 +95,7 @@ temp file under `temp_dir`, which the request removes after the handler. `Part.b
 `Part.save(dir)` work for either storage; a handler that wants the upload must save or move it
 before returning.
 
-```v oksyntax
+```v
 app.configure(
 	multipart: vix.MultipartOpts{
 		memory_threshold: 8 << 20
@@ -105,7 +114,7 @@ is always buffered, so its parts are views and no temp file is created.
 `vix.middleware.request_id` gives every request an id and advertises it in the response, so a
 client can quote the id of a request that failed and the logs can be searched for it:
 
-```v oksyntax
+```v
 import vix.middleware.request_id
 
 app.use(request_id.new())
@@ -128,7 +137,7 @@ because `recover()` returns only the message.
 A group that needs its own answer installs a frame of its own. It runs inside the chain, so it
 catches first and **replaces** `App.error_handler` for the routes below it:
 
-```v oksyntax
+```v
 fn group_recover(next vix.Handler) vix.Handler {
 	return fn [next] (mut c vix.Ctx) ! {
 		defer {
