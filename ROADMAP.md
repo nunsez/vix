@@ -1582,10 +1582,16 @@ CI. This phase produces the artifacts an outside user actually sees.
   `SPECIFICATION.md` when the flow landed; the run reproduces them (dispatch 197–203 ns,
   `sizeof(Ctx)` 384 B, three middleware layers 9 ns).
 
-- [ ] **7.4 CI**
+- [x] **7.4 CI**
   linux + macos; `v fmt -verify`, `v vet -W`, `v check-md`, `-prod` build of every
   example, `v -prod test .`,
   the soak test with a short duration.
+
+  Delivered as the `gate` job: the matrix and `v make.vsh check` were already there, so the
+  task added `v -prod test .`, a 20 s soak run (the 60 s one stays local; a ten-second run is
+  moved by a single collection) and narrowed `paths-ignore` from `benchmarks/**` to
+  `benchmarks/compare/**`, because the soak is now part of the job and a change to it must
+  run it, while the cross-framework comparison needs `veb` and Go.
 
 **Gate**
 

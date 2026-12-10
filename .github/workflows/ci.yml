@@ -6,13 +6,13 @@ on:
       - main
     paths-ignore:
       - "**.md"
-      - "benchmarks/**"
+      - "benchmarks/compare/**"
   pull_request:
     branches:
       - main
     paths-ignore:
       - "**.md"
-      - "benchmarks/**"
+      - "benchmarks/compare/**"
 
 permissions:
   contents: read
@@ -34,4 +34,8 @@ jobs:
           version: ${{ env.V_VERSION }}
           cache: true
       - run: v run make.vsh check
+      - run: v -prod test .
       - run: for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
+      # The 60 s soak is a local gate; CI runs a shorter run of the same gate, because a
+      # ten-second run is moved by a single collection.
+      - run: v -prod run benchmarks/soak.v -- --seconds 20
