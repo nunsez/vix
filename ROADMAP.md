@@ -8,7 +8,7 @@ Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFIC
 
 ## Progress
 
-**92 tasks** across 6 milestones and the release. Ticking a box is the only status tracking
+**95 tasks** across 6 milestones and the release. Ticking a box is the only status tracking
 this project has: update it in the same commit that completes the work — a box ticked without
 a green gate is a lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or
 superseded (kept for history), `[ ]` is open.
