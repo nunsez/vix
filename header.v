@@ -38,8 +38,13 @@ pub enum HeaderName {
 	origin
 	range
 	referer
+	sec_websocket_accept
+	sec_websocket_key
+	sec_websocket_protocol
+	sec_websocket_version
 	set_cookie
 	transfer_encoding
+	upgrade
 	user_agent
 	vary
 	www_authenticate
@@ -79,8 +84,13 @@ pub fn (h HeaderName) str() string {
 		.origin { 'Origin' }
 		.range { 'Range' }
 		.referer { 'Referer' }
+		.sec_websocket_accept { 'Sec-WebSocket-Accept' }
+		.sec_websocket_key { 'Sec-WebSocket-Key' }
+		.sec_websocket_protocol { 'Sec-WebSocket-Protocol' }
+		.sec_websocket_version { 'Sec-WebSocket-Version' }
 		.set_cookie { 'Set-Cookie' }
 		.transfer_encoding { 'Transfer-Encoding' }
+		.upgrade { 'Upgrade' }
 		.user_agent { 'User-Agent' }
 		.vary { 'Vary' }
 		.www_authenticate { 'WWW-Authenticate' }
