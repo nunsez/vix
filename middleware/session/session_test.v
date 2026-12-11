@@ -297,3 +297,115 @@ fn test_a_session_over_the_cookie_limit_is_an_error() {
 	assert r.status() == 500, 'expected 500, got ${r.status()}'
 	assert r.text().contains('over the 4096'), r.text()
 }
+
+fn test_a_rotated_memory_id_no_longer_loads() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	first := client.get('/login').cookies()[0].value
+	second := client.get('/login').cookies()[0].value
+	assert first != second, 'expected a new id'
+	// The client puts the retired id back, as an attacker who planted it before the
+	// login would.
+	client.set_cookie('vix_session', first)
+	assert client.get('/me').text() == 'anonymous', 'the retired id must not load the session'
+}
+
+fn test_a_memory_id_is_random() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	id := client.get('/login').cookies()[0].value
+	assert id.len == 22, 'expected 128 bits in base64url, got "${id}"'
+	assert !id.contains('.'), 'an id must not carry the clock: "${id}"'
+	assert !id.contains('${clock.now}'), 'an id must not carry the clock: "${id}"'
+}
+
+fn test_a_session_response_carries_vary_cookie() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	assert client.get('/me').header(.vary) == '', 'an anonymous request depends on nothing'
+	client.get('/login')
+	assert client.get('/me').header(.vary) == 'Cookie', client.get('/me').header(.vary)
+}
+
+fn test_a_previous_secret_still_verifies() {
+	mut clock := &Clock{}
+	old := CookieStore.new(
+		secret: 'the-old-key'
+		now:    clock_fn(clock)
+	)!
+	raw := old.save('', [Entry{
+		key:   'user_id'
+		value: '42'
+	}], false)!
+	rotated := CookieStore.new(
+		secret:           'the-new-key'
+		previous_secrets: ['the-old-key']
+		now:              clock_fn(clock)
+	)!
+	entries := rotated.load(raw)!
+	assert entries.len == 1, 'expected one entry, got ${entries.len}'
+	assert entries[0].value == '42', entries[0].value
+	// What the rotated store writes verifies with the new key alone.
+	fresh := rotated.save('', entries, false)!
+	strict := CookieStore.new(
+		secret: 'the-new-key'
+		now:    clock_fn(clock)
+	)!
+	assert strict.load(fresh)!.len == 1
+}
+
+fn test_a_retired_secret_is_refused_when_it_is_not_configured() {
+	mut clock := &Clock{}
+	old := CookieStore.new(
+		secret: 'the-old-key'
+		now:    clock_fn(clock)
+	)!
+	raw := old.save('', []Entry{}, false)!
+	strict := CookieStore.new(
+		secret: 'the-new-key'
+		now:    clock_fn(clock)
+	)!
+	strict.load(raw) or {
+		assert err.msg().contains('does not verify'), err.msg()
+		return
+	}
+	assert false, 'a retired key must not verify unless it is configured'
+}
+
+fn test_the_previous_secrets_are_validated() {
+	CookieStore.new(secret: 'k', previous_secrets: ['']) or {
+		assert err.msg().contains('empty key'), err.msg()
+		return
+	}
+	assert false, 'an empty previous secret must be an error'
+}
+
+fn test_the_sweep_drops_only_the_expired_entries() {
+	mut state := MemoryState{
+		items: {
+			'old':   MemoryEntry{ issued: 100 }
+			'fresh': MemoryEntry{ issued: 900 }
+		}
+	}
+	state.drop_expired(500)
+	assert !('old' in state.items), 'the expired entry must be dropped'
+	assert 'fresh' in state.items, 'the live entry must stay'
+}

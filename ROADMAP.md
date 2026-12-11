@@ -2444,7 +2444,9 @@ v -prod build examples/...   # the example each phase adds
   `Opts.secure` defaults to `true`, because the opposite default is a session cookie on plain HTTP.
   The cookie store refuses a value over 4096 bytes, the size a browser accepts, so a session that
   grew too large fails with a 500 that names the size instead of a cookie the client drops
-  silently.
+  silently. Hardened in D166: `MemoryStore` ids are random rather than clock-derived, a rotation
+  deletes the id the request carried, expired entries are swept, `previous_secrets` lets a secret
+  rotate without logging everyone out, and a session-dependent response carries `Vary: Cookie`.
 - [x] **16.2 CSRF** (D161)
   A token bound to the session, checked on every unsafe method from `X-CSRF-Token` or the
   `_csrf_token` form field, answered as a 403 `csrf`. A missing session middleware is a clear
@@ -3006,6 +3008,7 @@ the row is a plan, not a decision.
 | D161 csrf is a session-bound token, checked on every unsafe method | 16.2 |
 | D162 auth is a session id, a loader and two middlewares | 16.3 |
 | D163 config is a convention that returns `vix.Options`, not a module | 17.1 |
+| D166 a session id is a bearer token: random, killed by a rotation, and `Vary: Cookie` | 16.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

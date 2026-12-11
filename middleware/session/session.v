@@ -50,7 +50,9 @@ mut:
 // A cookie that the store does not accept — a forged signature, an expired entry, an
 // unknown id — starts a new session instead of failing the request: the client's
 // stale cookie is not the client's fault. A handler that changes nothing writes no
-// cookie, so a visitor who never logs in carries none.
+// cookie, so a visitor who never logs in carries none. A response that depends on the
+// session carries `Vary: Cookie`, so a shared cache keeps it away from a client with
+// another one.
 //
 // The cookie is written after the handler returns, so a session that changes during a
 // request that fails is not saved: the error renderer replaces the response and the
@@ -82,11 +84,17 @@ pub fn new(store Store, opts Opts) vix.Middleware {
 			}
 			c.req.set(state_key, sess)
 			next(mut c)!
-			if !sess.dirty && !sess.rotated {
-				return
+			sets_cookie := sess.dirty || sess.rotated
+			if sets_cookie {
+				value := store.save(raw, sess.data, sess.rotated)!
+				c.resp.set_cookie(opts.name, value, cookie)!
 			}
-			value := store.save(raw, sess.data, sess.rotated)!
-			c.resp.set_cookie(opts.name, value, cookie)!
+			if raw != '' || sets_cookie {
+				// The response depends on the session — either on the one the request
+				// carried or on the one it just started — so a shared cache must not
+				// hand it to a client that carries another one.
+				c.resp.append_header(.vary, 'Cookie') or {}
+			}
 		}
 	}
 }

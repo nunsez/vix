@@ -1,6 +1,7 @@
 module session
 
 import crypto.hmac
+import crypto.rand
 import crypto.sha256
 import encoding.base64
 import json2
@@ -43,8 +44,12 @@ pub interface Store {
 pub struct CookieStoreOpts {
 pub:
 	secret string
-	ttl    time.Duration = 24 * time.hour
-	now    fn () i64     = unsafe { nil }
+	// previous_secrets are keys that still verify but no longer sign. A deployment
+	// rotates by moving the old value here, so a cookie issued before the rotation
+	// keeps working until it expires instead of logging every client out at once.
+	previous_secrets []string
+	ttl              time.Duration = 24 * time.hour
+	now              fn () i64     = unsafe { nil }
 }
 
 // CookieStore keeps the whole session in the cookie, signed with HMAC-SHA256. The
@@ -56,9 +61,10 @@ pub:
 // starts a new one. The `v1` prefix is part of the signed text, so a later format
 // can be introduced without a client's old cookie being mistaken for a new one.
 pub struct CookieStore {
-	secret []u8
-	ttl    i64
-	now    fn () i64 = unsafe { nil }
+	secret           []u8
+	previous_secrets [][]u8
+	ttl              i64
+	now              fn () i64 = unsafe { nil }
 }
 
 // cookie_version is the prefix of every value this store writes and the first field
@@ -87,11 +93,22 @@ pub fn CookieStore.new(opts CookieStoreOpts) !CookieStore {
 	if opts.ttl <= 0 {
 		return error('session: CookieStoreOpts.ttl must be positive, got ${opts.ttl}')
 	}
+	mut previous := [][]u8{cap: opts.previous_secrets.len}
+	for key in opts.previous_secrets {
+		if key.len == 0 {
+			return error('session: CookieStoreOpts.previous_secrets must not contain an empty key')
+		}
+		if key == opts.secret {
+			return error('session: CookieStoreOpts.previous_secrets repeats the current secret')
+		}
+		previous << key.bytes()
+	}
 	now := if isnil(opts.now) { fn () i64 { return time.now().unix() } } else { opts.now }
 	return CookieStore{
-		secret: opts.secret.bytes()
-		ttl:    opts.ttl / time.second
-		now:    now
+		secret:           opts.secret.bytes()
+		previous_secrets: previous
+		ttl:              opts.ttl / time.second
+		now:              now
 	}
 }
 
@@ -105,8 +122,7 @@ fn (s &CookieStore) load(raw string) ![]Entry {
 	}
 	body := '${parts[0]}.${parts[1]}'
 	signature := base64.url_decode(parts[2])
-	expected := hmac.new(s.secret, body.bytes(), sha256.sum, 64)
-	if !hmac.equal(signature, expected) {
+	if !s.verifies(signature, body) {
 		return error('session: cookie signature does not verify')
 	}
 	payload := json2.decode[CookiePayload](base64.url_decode_str(parts[1]))!
@@ -114,6 +130,21 @@ fn (s &CookieStore) load(raw string) ![]Entry {
 		return error('session: cookie expired')
 	}
 	return payload.data
+}
+
+// verifies reports whether `signature` is the signature of `body` under the current
+// key or under one of the keys a rotation retired. The comparison is the constant-time
+// one `hmac.equal` does, so a wrong signature cannot be narrowed down byte by byte.
+fn (s &CookieStore) verifies(signature []u8, body string) bool {
+	if hmac.equal(signature, hmac.new(s.secret, body.bytes(), sha256.sum, 64)) {
+		return true
+	}
+	for key in s.previous_secrets {
+		if hmac.equal(signature, hmac.new(key, body.bytes(), sha256.sum, 64)) {
+			return true
+		}
+	}
+	return false
 }
 
 // save encodes the data and signs it. The value changes on every save, so a
@@ -155,8 +186,10 @@ pub:
 // process that loses its sessions on restart; a deployment that restarts, or runs
 // more than one process, needs a store backed by what it already shares.
 //
-// An entry that has outlived `ttl` is rejected on load and dropped on the next save
-// of that id, so a client that never comes back does not keep memory forever.
+// An entry that has outlived `ttl` is rejected on load, and every `sweep_every` saves
+// the expired ones are dropped, so a client that never comes back does not keep memory
+// forever. The ids are random: a session id is a bearer token, so it must not be
+// derivable from the clock or from a counter.
 //
 // The state hangs off a pointer and the methods take `&self`, because the middleware
 // captures one store value and calls it from every request thread: a mutable receiver
@@ -169,12 +202,31 @@ pub struct MemoryStore {
 }
 
 // MemoryState is the mutable half of a MemoryStore: the entries, the lock and the
-// counter an id is minted from.
+// counter that schedules a sweep.
 struct MemoryState {
 mut:
 	mu    sync.Mutex
 	items map[string]MemoryEntry
-	seq   u64
+	saves u64
+}
+
+// id_bytes is the entropy of a session id. Sixteen bytes are 128 bits, the same size a
+// session cookie of the signed store gets from its signature.
+const id_bytes = 16
+
+// sweep_every is how many saves pass between sweeps of expired entries. A sweep walks
+// the map, so it runs rarely: the map is small in a single process and the load of the
+// id a client returns with already drops that one entry.
+const sweep_every = 256
+
+// new_id returns a session id. A client that holds it is the session, so it has to be
+// unguessable; a value derived from the clock or from a counter is a number, not a
+// secret.
+fn new_id() string {
+	bytes := rand.bytes(id_bytes) or {
+		panic('vix.middleware.session: no system entropy for a session id: ${err.msg()}')
+	}
+	return base64.url_encode(bytes)
 }
 
 // MemoryEntry is one stored session: the data and the moment it was issued.
@@ -215,8 +267,8 @@ fn (s &MemoryStore) load(raw string) ![]Entry {
 }
 
 // save stores the data and returns the id the cookie carries. A rotation, and a
-// request that arrived without a cookie, mint a new id, so a session identifier is
-// never reused after a login.
+// request that arrived without a cookie, mint a new id and drop the one the request
+// carried, so a session identifier is neither reused nor kept alive after a login.
 fn (s &MemoryStore) save(previous string, data []Entry, rotate bool) !string {
 	mut state := s.state
 	state.mu.lock()
@@ -225,12 +277,36 @@ fn (s &MemoryStore) save(previous string, data []Entry, rotate bool) !string {
 	}
 	mut id := previous
 	if id == '' || rotate {
-		state.seq++
-		id = '${s.now()}.${state.seq}'
+		id = new_id()
+		// The identity the request arrived with dies with the rotation: a session id
+		// handed to a client before a login must not open the session after it, which
+		// is the whole point of rotating against fixation.
+		if previous != '' {
+			state.items.delete(previous)
+		}
 	}
 	state.items[id] = MemoryEntry{
 		data:   data.clone()
 		issued: s.now()
 	}
+	state.saves++
+	if state.saves % sweep_every == 0 {
+		state.drop_expired(s.now() - s.ttl)
+	}
 	return id
+}
+
+// drop_expired removes every entry issued before `cutoff`, in seconds since the Unix
+// epoch. The ids are collected first, because a map must not be changed while it is
+// being iterated.
+fn (mut state MemoryState) drop_expired(cutoff i64) {
+	mut dead := []string{}
+	for id, entry in state.items {
+		if entry.issued < cutoff {
+			dead << id
+		}
+	}
+	for id in dead {
+		state.items.delete(id)
+	}
 }

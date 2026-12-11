@@ -303,14 +303,18 @@ fn dashboard(mut c vix.Ctx) ! {
 
 `CookieStore` signs the whole payload with HMAC-SHA256 and puts it in the cookie: the client can
 read it, so it holds identifiers, not secrets. `MemoryStore` keeps the data in the process and
-sends only an id — it is the store for a test and for one process that may lose its sessions on
-restart. Both reject a value they did not write, and a forged or expired cookie starts a new
-session instead of failing the request.
+sends only an id — 128 random bits, because the id is the whole credential — and it is the store
+for a test and for one process that may lose its sessions on restart. Both reject a value they
+did not write, and a forged or expired cookie starts a new session instead of failing the request.
+A response that read or started a session carries `Vary: Cookie`, so a shared cache keeps it to
+the client it was built for.
 
 `Opts.secure` defaults to `true`, so a development server on plain HTTP passes `secure: false`.
-`rotate()` is what a login and a logout call: the store then issues a new identity. A session
-that changes during a request that fails is not saved, because the error renderer replaces the
-response.
+`rotate()` is what a login and a logout call: the store issues a new identity and the one the
+request carried stops working, which is what makes the rotation mean something. A session that
+changes during a request that fails is not saved, because the error renderer replaces the response.
+Rotating `SESSION_SECRET` does not log everyone out: pass the old keys as
+`previous_secrets: ['...']` and they verify until the cookies they signed expire.
 
 `vix.middleware.csrf` protects the unsafe methods with a token bound to that session. A handler
 that renders a form writes the token into a hidden field; a client that posts JSON sends it in
