@@ -2445,10 +2445,23 @@ v -prod build examples/...   # the example each phase adds
   The cookie store refuses a value over 4096 bytes, the size a browser accepts, so a session that
   grew too large fails with a 500 that names the size instead of a cookie the client drops
   silently.
-- [ ] **16.2 CSRF** (D161)
+- [x] **16.2 CSRF** (D161)
   A token bound to the session, checked on every unsafe method from `X-CSRF-Token` or the
   `_csrf_token` form field, answered as a 403 `csrf`. A missing session middleware is a clear
   500, not a silent pass.
+
+  **Done when:** a GET hands out a token and a session, a POST with that token in the header or
+  in the form field passes, a POST without one and a POST with another session's token are 403,
+  a safe method needs no token, and a chain without `session.new` names it. — met by
+  `middleware/csrf/csrf_test.v`.
+
+  Delivered as `middleware/csrf/csrf.v`. The token is 16 random bytes in base64url, stored in the
+  session under `vix.csrf` and compared with `crypto.subtle.constant_time_compare`. The header is
+  read first, so an XHR needs no body; a form body is parsed only when its content type says it is
+  one, and the parse is cached on the request, so the handler that reads the same form pays once.
+  A body that is not a form is never read, which keeps the body-once contract intact for a JSON
+  handler. `token` returns `''` without the session middleware so a renderer cannot fail on a
+  broken chain, while the middleware itself answers a 500 that names `session.new`.
 - [ ] **16.3 Auth** (D162)
   Not a generator and not a user table: `auth.login`, `auth.current[T]`, `auth.require(loader)`
   over the session, plus an example that shows the pattern end to end.
@@ -2946,6 +2959,7 @@ the row is a plan, not a decision.
 | D158 the route table is a read-only snapshot of the registration and it carries the method | 14.1 |
 | D159 a dev error page shows the request identity and the near patterns of a 404 | 15.1 |
 | D160 a session is request-scoped state behind a `Store`, and the cookie store is the default | 16.1 |
+| D161 csrf is a session-bound token, checked on every unsafe method | 16.2 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

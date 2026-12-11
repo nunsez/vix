@@ -312,6 +312,24 @@ session instead of failing the request.
 that changes during a request that fails is not saved, because the error renderer replaces the
 response.
 
+`vix.middleware.csrf` protects the unsafe methods with a token bound to that session. A handler
+that renders a form writes the token into a hidden field; a client that posts JSON sends it in
+the header:
+
+```v
+import vix.middleware.csrf
+
+app.use(session.new(store))
+app.use(csrf.new())
+
+// <input type="hidden" name="_csrf_token" value="${csrf.token(c)}">
+// fetch('/change', {method: 'POST', headers: {'X-CSRF-Token': token}})
+```
+
+A POST, PUT, PATCH or DELETE without the session's token is a `403` with the code `csrf`, and a
+chain that installs `csrf.new()` without `session.new()` answers with a 500 that names the
+missing middleware instead of passing every request.
+
 ## Panic recovery
 
 A panic in a handler does not reach the transport: the dispatcher catches it, logs it and
