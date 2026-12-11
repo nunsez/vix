@@ -66,7 +66,7 @@ Global rules:
 | 6b | M4 | request body: stream-ready source, `io.Writer`, multipart, JSON | 7 | `v test .` + `body_str` cost recorded | body path on the hot path |
 | 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
 | 7b | M4 | hot-path allocations: method, header lookup, pre-seeded slices | 3 | 0 B/op on the no-middleware row | another copy on the path |
-| 7c | M4 | downstream ergonomics: forms, group root, file MIME, cookie jar | 5 | `v test .` + form benchmark | a second body reader |
+| 7c | M4 | downstream ergonomics: forms, group root, file MIME, cookie jar | 9 | `v test .` + form benchmark | a second body reader |
 | 8 | M5 | ownership transfer: `Conn`, takeover/detach, spawn runtime | 5 | `Ctx` 392 B, 200-connection soak | hot-path branch |
 | 9 | M5 | `vix/hub`: own epoll + kqueue reactor | 5 | 10k idle conns, bounded RSS on both OS | loop correctness |
 | 10 | M5 | WS and SSE on the hub, custom protocols | 3 | WS conformance, SSE heartbeat | protocol scope |
@@ -1794,6 +1794,41 @@ measured).
   **Done when:** `v doc` renders both comments and the comments state the contract, not the
   implementation.
 
+The four tasks below landed after the phase was closed, and the appendix counts them here.
+
+- [x] **7c.6 The redirect guard** (D153)
+  `url.local_path(raw) ?string` returns `raw` only when it is a local path a redirect may target
+  — a single leading `/`, no backslash, no byte below `0x20` and no `\` — and the root
+  re-exports it as `safe_return_to`, so an open redirect is refused at the one place a handler
+  would build it.
+
+  **Done when:** a local path passes and a scheme, a protocol-relative `//host`, a backslash and a
+  control byte are refused. — met by `url/url_test.v`.
+
+- [x] **7c.7 The raw request target** (D154)
+  `Request.target()` returns the origin-form target the client sent: the path and, when the query
+  is not empty, `?` plus the query string. It is neither decoded nor normalized, so a redirect
+  back to the same place keeps what the client wrote.
+
+  **Done when:** a bare path, a path with a query and a bare `?` are pinned. — met by
+  `ctx_test.v`.
+
+- [x] **7c.8 `delete_cookie`** (D155)
+  `Response.delete_cookie(name)` expires a host-wide cookie: an empty value and `max_age: -1`
+  under `path: '/'`, the shape a caller would write with `set_cookie`. A cookie with a `Path` or
+  `Domain` of its own still needs an explicit `set_cookie`.
+
+  **Done when:** the deletion carries the expiry and the path a browser matches on. — met by
+  `response_test.v`.
+
+- [x] **7c.9 Seeding the cookie jar** (D156)
+  `Client.set_cookie(name, value, opts CookieOpts)` seeds the jar under the same path and expiry
+  rules a response follows, and turns the jar on, because a seeded cookie that is never sent is
+  the failure the method exists to prevent.
+
+  **Done when:** a seeded session cookie is sent on the next request and a seeded cookie with a
+  `max_age` expires like one from a response. — met by `test/cookie_test.v`.
+
 **Gate**
 
 ```
@@ -2868,6 +2903,16 @@ the row is a plan, not a decision.
 | D145 The WS surface carries the handshake and the close; bad close and oversized message are errors | 10.1 |
 | D146 blocking work runs on a bounded application-owned worker pool | 18.1–18.3 |
 | D147 SSE on the hub is a plugin; a stream is a handle, its head is the runtime's, a heartbeat is a tick with no traffic | 10.2 |
+| D148 a form is one accessor over both encodings, the parsed form is cached on the request | 7c.1 |
+| D149 a group registers its own root with an empty target | 7c.2 |
+| D150 `Response.file()` sets the guessed MIME type when the response is built | 7c.3 |
+| D151 the test client has an opt-in cookie jar, `TestResponse.cookies()` always parses | 7c.4 |
+| D152 the serializer and the arena lifecycle live in `adapter/kit` | 12.1, 12.2 |
+| D153 `url.local_path` is the redirect guard, re-exported as `safe_return_to` | 7c.6 |
+| D154 `Request.target()` returns the raw origin-form request target | 7c.7 |
+| D155 `Response.delete_cookie(name)` expires a host-wide cookie | 7c.8 |
+| D156 the test client can seed the cookie jar | 7c.9 |
+| D157 the per-worker scratch is `kit.Worker`, so an adapter derives the `-prealloc` lifecycle | 12.2 |
 | D158 the route table is a read-only snapshot of the registration and it carries the method | 14.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
