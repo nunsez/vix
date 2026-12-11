@@ -241,6 +241,24 @@ pub fn (c &Request) query_string() string {
 	return c.raw.query.bytestr()
 }
 
+// target returns the request target: the raw path and, when the request carried
+// one, the raw query, as they arrived on the wire. It is what a redirect back to
+// the same place preserves, so it is not decoded and not normalized.
+//
+//	login := '/log-in?return_to=' + url_encode(c.req.target())
+//
+// A request with no query and a request with a bare `?` both give the path
+// alone, because an empty query is not a target. A context with no request
+// behind it returns `''`.
+pub fn (mut c Request) target() string {
+	path := c.path()
+	if path == '' {
+		return ''
+	}
+	query := c.query_string()
+	return if query == '' { path } else { '${path}?${query}' }
+}
+
 // method returns the request method, resolved once by the dispatcher before the
 // chain runs. A context that was never dispatched reports `.get`.
 pub fn (c &Request) method() Method {

@@ -520,3 +520,17 @@ fn test_shorten_deadline_sets_a_deadline_on_a_request_without_one() {
 	assert c.req.shorten_deadline(0) > 4 * time.second, 'a non-positive duration must change nothing'
 	assert c.req.shorten_deadline(-time.second) > 4 * time.second, 'a negative duration must change nothing'
 }
+
+fn test_target_keeps_the_raw_path_and_query() {
+	mut c := fixture(path: '/x', query: 'a=1&b=two%20words')
+	assert c.req.target() == '/x?a=1&b=two%20words'
+	mut plain := fixture(path: '/x')
+	assert plain.req.target() == '/x', 'an empty query is not a target'
+	mut bare := fixture(path: '/x', query: '')
+	assert bare.req.target() == '/x'
+}
+
+fn test_target_of_a_context_without_a_request() {
+	mut c := Ctx{}
+	assert c.req.target() == ''
+}
