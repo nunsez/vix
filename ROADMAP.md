@@ -2531,6 +2531,7 @@ the row is a plan, not a decision.
 | D143 WebSocket is a plugin on the hub; it owns the handshake and the framing | 10.1 |
 | D144 The hub's state is owned by the loop; `post`, `on_shutdown`, `write_owned`, `pending_limit` | 10.1 |
 | D145 The WS surface carries the handshake and the close; bad close and oversized message are errors | 10.1 |
+| D146 blocking work runs on a bounded application-owned worker pool | — (unscheduled) |
 
 ## Deferred design note — OpenAPI (v0.2)
 
@@ -2598,6 +2599,51 @@ Two verified traps:
 **Gate when implemented:** `v test .`; a test that `check` fails on an undocumented route and on
 a documented route that does not exist; a test that `pattern_for` survives a group prefix; a
 `-prod` build of an example that serves the document.
+
+## Deferred design note — blocking work off the loop (D146)
+
+**Status: proposal.** D146 records the shape; it is not scheduled and adds no task to v0.1.
+
+V has no async/await and `spawn` is an OS thread, so a Tokio-style task executor cannot exist.
+The two halves a handler needs already map onto the hub: `Hub.post` runs a closure on the loop
+thread, which is where hub state may be mutated (D144), and `Client.write` is safe from any
+thread (D137). What is missing is a **bounded** place to run a blocking call — a database
+driver, an SDK, a CPU-heavy encode — without a thread per call (E161) and without stalling the
+loop (D137).
+
+**Shape.** `pool/` is a top-level runtime primitive (D9), `module pool`, imported as `vix.pool`.
+`App.pool(opts pool.PoolOpts) !&pool.Pool` creates one pool per application, the way `App.hub`
+does (D141), and `App.stop` closes it after the hub under the same `shutdown_timeout`.
+
+```v wip
+pub struct PoolOpts {
+	workers int = 0   // 0 = runtime.nr_cpus(); > 4096 is an error
+	queue   int = 256 // jobs that may wait; the backpressure
+}
+
+pub fn new(opts PoolOpts) !&Pool          // the primitive: rt, tests, benchmarks
+pub fn (mut p Pool) submit(job fn () !) ! // never blocks; error when full or closed
+pub fn (mut p Pool) close()               // stop accepting, drain, join
+```
+
+A job runs inside a recover frame; a panic or a returned error is logged and the worker keeps
+serving. There is no handle to await and no cancellation, because a blocking call cannot be
+cancelled: a job reports by writing to a `hub.Client` or by posting a state change to the loop,
+and a non-loop caller that needs a result uses a channel of its own. Jobs are FIFO; completion
+order is not, so per-connection ordering stays the caller's job.
+
+The queue is latency, not throughput: at eight workers and a 50 ms job, 256 queued is about
+1.6 s of wait, so a larger queue only adds wait and the earlier `busy` answer is better. A
+`workers` value above 4096 is refused, because a typo must not create thousands of threads.
+
+**Decided (D146).** `workers` 0 = `runtime.nr_cpus()`, raised by an I/O-bound app; `pool/` is
+top-level, not `hub/pool.v`; `submit` has no handle and logs the job's error; `stop` drains,
+never drops, and reports a stuck job at the deadline; `pool.new` is public and `App.pool`
+wraps it.
+
+**Gate when implemented:** a test that overfills the queue and gets an error, not a hang; a
+panicking job does not stop the pool; `stop` drains within the deadline; a hub benchmark with a
+50 ms blocking job per message keeps the loop's p99 unchanged (a new `E*`).
 
 ## Deferred design note — ranged file body and a shared arena (v0.2)
 
