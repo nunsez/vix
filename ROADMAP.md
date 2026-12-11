@@ -2349,13 +2349,13 @@ v -prod run benchmarks/hub_soak.v -- --seconds 60
 
 ## Milestone M7 — Ergonomics (phases 14–18, 20)
 
-*Runs before v0.1.0: every phase here adds public surface, and phase 11 freezes it.*
+*Runs before v0.1.0: every phase here but 20 adds public surface, and phase 11 freezes it.*
 
 **Why.** The core, the adapter, the runtimes and the protocols are done, but a Phoenix-shaped
 application is still assembled by hand: there is no route listing, no session or CSRF, no
-configuration convention, no bounded place to run blocking work, no channel abstraction and the
-dev error page is a status and a message. None of these is a transport problem; all of them are
-what an application feels like to build.
+configuration convention, no bounded place to run blocking work, no chat-shaped example of the
+hub and the dev error page is a status and a message. None of these is a transport problem; all of
+them are what an application feels like to build.
 
 **Numbering.** The phase numbers are chronological by addition, not by execution. The order is
 1–10, 14–18, 20, then 11–13.
@@ -2628,33 +2628,56 @@ as a library over `vix.pool`. The estimate was ~400 lines.
   **Public API:** `jobs.Job`, `jobs.Opts`, `jobs.Store`, `jobs.MemoryStore`, `jobs.new`,
   `Queue.enqueue`, `Queue.close`.
 
-### Phase 20 — Channels and presence
+### Phase 20 — Chat example
 
-**Depends on:** phase 10 (`plugin/ws` and the hub's pub/sub).
+**Depends on:** phase 10 (`plugin/ws`).
 
-**Files:** `plugin/channel/`, `plugin/presence/`, `examples/chat/`, tests.
+**Files:** `plugin/ws/`, `examples/chat/`, tests.
 
-- [ ] **20.1 Channel** (D165)
-  A channel is a topic plus `on_join(WsRequest) !JoinResult`, `on_message` and `on_leave`, built
-  on `ws.WsHandler`; `broadcast(topic, msg)` serializes once and publishes. The envelope is
-  fixed — `{"event", "payload", "ref"}` — with the payload as raw JSON and a typed
-  `decode[T]` at the edge.
-- [ ] **20.2 Presence**
-  A refcount of `topic + member` under a mutex, updated on join, leave and `on_close`, with a
-  `presence_diff` broadcast on every change and a full `presence_state` on join. Single process
-  only, and the docs say so: V has no distribution.
-- [ ] **20.3 The example and the limits**
-  A chat example on `plugin/channel`, and the README table of what a channel is not.
+**Status: the channel and presence packages are out, the example stays.** A channel is a topic
+plus `on_join`/`on_message`/`on_leave` and a fixed envelope, and presence is a refcount — both are
+an application protocol on top of a transport the framework already ships (`plugin/ws` for the
+framing, `hub` for the connections). Shipping them would freeze a wire format in 0.1.0 that
+the framework does not own: the envelope's `ref` is only meaningful together with a client, and
+`vix` ships none. What the framework cannot hand an application, and what the example shows, is the
+join/leave lifecycle: a socket that drops without a `leave` still has to go offline, and that is one
+callback plus a registry. The shape moves to `v0.2 backlog` as a library over `vix.plugin.ws` and
+`vix.hub`.
 
-  **Done when:** two clients join a topic and both receive a broadcast; a join refused by
-  `on_join` closes the connection with a code; presence reports a member as online on join and
-  offline on a socket close that sends no leave; a diff reaches a subscriber that joined later.
+- [x] **20.1 The chat example**
+  `examples/chat` on `ws` alone: a client joins `/chat/{room}` with
+  `{"event":"join","nick":"alice"}`, a `msg` reaches every member of the room, presence is the
+  application's own registry, and an unknown room is refused with an application close code.
 
-  **Public API:** `channel.Channel`, `channel.new`, `Channel.broadcast`, `channel.decode`,
-  `presence.Registry`, `presence.new`, `Registry.join`, `Registry.leave`, `Registry.list`.
+  **Done when:** two clients join a room and both receive a broadcast; a member is reported
+  offline on a socket close that sends no leave; an unknown room is closed with a code; the
+  example builds with `-prod` and is covered by a test. — met by `examples/chat/main_test.v`.
+
+  Delivered as `ws.broadcast` in `plugin/ws` and `examples/chat`. The example owns what the
+  framework refuses to own: the envelope (two flat structs, `InEvent` and `OutEvent`), the room
+  allowlist, and a `Rooms` registry that maps a connection id to `{room, nick}` under a mutex. The
+  room comes from the path, so the `WsHandler` is built inside the route handler and not at
+  registration, and a refusal happens in `on_open` — a browser's WebSocket API cannot see an HTTP
+  status, so a 404 before the upgrade looks like a network failure and the close code is the only
+  way to say why.
+
+  A broadcast goes through `ws.broadcast` (D167) and not through `Hub.publish`: a publish reaches
+  a subscriber's queue without passing the plugin, so a subscriber would receive a payload and not
+  a message. The helper frames once and publishes, which keeps the framing in the plugin and makes
+  the call safe from any thread, so a route handler can broadcast as well as a callback. The first
+  version of the example stored `&ws.Ws` per member and wrote to each connection instead: it
+  needed `@[heap]` on `Ws` for the handle to be storable, built one frame per member, and was
+  correct only on the loop thread. The example's own socket test caught the payload-without-a-frame
+  bug that started this, and the helper is the fix that makes it impossible rather than documented.
+
+  The test speaks WebSocket over a socket, because the hub owns a descriptor and the in-process
+  client cannot reach it: a masked client frame out, an unmasked server frame in, and the handshake
+  is verified down to `Sec-WebSocket-Accept`, so a 101 that arrives for the wrong reason fails.
+
+  **Public API:** `ws.broadcast`.
 
 **Size:** 14.1 ~150 lines, 15.1 ~150, 16.1–16.3 ~450, 17.1 ~60, 18.1–18.3 ~350,
-20.1–20.3 ~600.
+20.1 ~200 lines + example.
 
 ---
 
@@ -2885,6 +2908,7 @@ v -prod run benchmarks/soak.v -- --seconds 60
 | named routes: template helpers, `path_for` in HTML | D36 |
 | session, CSRF, auth helpers | deferred |
 | job queue — retries, scheduling and a durable store, as a separate library over `vix.pool` | D146, phase 19 |
+| channel and presence — topics, an event envelope and a member registry, as a separate library over `vix.plugin.ws` and `vix.hub` | D137, D143, phase 20 |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | request scratch as a public feature | D30 |
 | `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
@@ -3056,6 +3080,7 @@ the row is a plan, not a decision.
 | D163 config is a convention that returns `vix.Options`, not a module | 17.1 |
 | D166 a session id is a bearer token: random, killed by a rotation, and `Vary: Cookie` | 16.1 |
 | D166 a login retires the CSRF token handed out before it | 16.2 |
+| D167 `ws.broadcast` frames a message for a topic | 20.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
