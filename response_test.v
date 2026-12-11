@@ -386,3 +386,19 @@ fn test_cookie_negative_max_age_deletes() {
 	c.resp.set_cookie('sid', '', max_age: -1)!
 	assert header_value(c.resp.headers, 'Set-Cookie') == 'sid=; Path=/; Max-Age=-1; SameSite=Lax; HttpOnly'
 }
+
+fn test_delete_cookie_expires_for_the_whole_host() {
+	mut c := Ctx{}
+	c.resp.delete_cookie('sid')!
+	assert header_value(c.resp.headers, 'Set-Cookie') == 'sid=; Path=/; Max-Age=-1; SameSite=Lax; HttpOnly'
+}
+
+fn test_delete_cookie_appends_beside_a_set() {
+	mut c := Ctx{}
+	c.resp.set_cookie('new', 'x')!
+	c.resp.delete_cookie('old')!
+	assert c.resp.header_values(.set_cookie) == [
+		'new=x; Path=/; SameSite=Lax; HttpOnly',
+		'old=; Path=/; Max-Age=-1; SameSite=Lax; HttpOnly',
+	]
+}

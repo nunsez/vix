@@ -312,3 +312,12 @@ fn (mut c Response) sse_headers() ! {
 pub fn (mut c Response) set_cookie(name string, value string, opts CookieOpts) ! {
 	c.append_header(.set_cookie, cookie_header(name, value, opts))!
 }
+
+// delete_cookie expires a cookie the browser holds under `name` for the whole
+// host, by sending it with an empty value and a negative `Max-Age`. The browser
+// matches a deletion on name, domain and path, so the path is `/`: a cookie set
+// with a `Path` of its own is not covered and needs a `set_cookie` call with the
+// same path.
+pub fn (mut c Response) delete_cookie(name string) ! {
+	c.set_cookie(name, '', CookieOpts{ path: '/', max_age: -1 })!
+}
