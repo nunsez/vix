@@ -69,9 +69,10 @@ const soak_warmup_seconds = 5
 const soak_rss_growth_kb = 8 * 1024
 
 // soak_gate_seconds is the shortest run the resident-set gate applies to. The
-// arena needs about half a minute to stop growing, so a shorter run has no second
-// half that could be flat: it reports the samples and gates only the delivery.
-const soak_gate_seconds = 60
+// arena needs about two and a half minutes to stop growing at this allocation
+// rate, so a shorter run has no second half that could be flat: it reports the
+// samples and gates only the delivery.
+const soak_gate_seconds = 300
 
 // Args is the command line of the benchmark.
 struct Args {

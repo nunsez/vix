@@ -18,7 +18,9 @@ pub:
 	// timer fires without a real sleep. The default is the system clock.
 	now fn () i64 = default_now
 	// read_buffer is the size of the buffer each connection owns. It is the
-	// memory an idle connection costs, so it is a deployment choice.
+	// memory an idle connection costs, so it is a deployment choice: the default
+	// is the largest size that stays in one allocator size class, and a
+	// deployment that reads large messages raises it.
 	read_buffer int = hub_default_read_buffer
 	// max_pending_bytes is the queued output a connection may hold before it is
 	// closed instead of allowed to grow the process.

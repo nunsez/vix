@@ -13,7 +13,7 @@ fn C.shutdown(fd i32, how i32) i32
 
 // Connection limits. A zero value in HubOpts means the default below, so a hub
 // built from the zero value is usable.
-const hub_default_read_buffer = 4096
+const hub_default_read_buffer = 3072
 const hub_default_max_pending_bytes = 1 << 20
 const hub_default_max_pending = 256
 const hub_default_close_timeout = 5 * time.second

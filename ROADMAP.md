@@ -2087,13 +2087,15 @@ tests.
   `proc_pidinfo`/`/proc`, because a spawn cannot sample a process holding twenty thousand
   descriptors. The gate is the second half of the run: the first half pays for the allocator's
   arena, and a hub that kept its queues would still be climbing in the second, which grew by
-  nothing. The subscriber side is stopped first, so it sends the first FIN and the peer sockets
-  skip TIME_WAIT — otherwise a second run cannot dial. The soak raises its own soft descriptor
-  limit, because ten thousand connections are twenty thousand descriptors and a default shell
-  allows 256; below that the dial or the accept fails with an `EMFILE` that names no cause. A
-  warmup phase runs before the measured one for the same reason. The measured row is E163: every
-  event delivered, p99 148–410 us, 20 000 events/s, ~70 % of one core, and 9 137–9 140 B per
-  connection over both ends.
+  nothing. The arena needs about two and a half minutes to stop growing, so the gate needs a
+  five-minute run and a one-minute run reports the resident set without gating it — a flat second
+  half in a one-minute run was a slice of the ramp, not a plateau. The subscriber side is stopped
+  first, so it sends the first FIN and the peer sockets skip TIME_WAIT — otherwise a second run
+  cannot dial. The soak raises its own soft descriptor limit, because ten thousand connections
+  are twenty thousand descriptors and a default shell allows 256; below that the dial or the
+  accept fails with an `EMFILE` that names no cause. A warmup phase runs before the measured one
+  for the same reason. The measured row is E163: every event delivered, p99 235 us, 20 000
+  events/s, 66 % of one core, and 5 034 B per connection over both ends.
 
   **Public API:** none.
 
