@@ -103,6 +103,15 @@ pub fn token(c &vix.Ctx) string {
 	return value
 }
 
+// rotate drops the token of the request's session, so the next `token` mints a new
+// one. A login calls it — `auth.login` does — because a token handed to a client
+// before the login is not a token for the session that exists after it. A request
+// with no session does nothing.
+pub fn rotate(c &vix.Ctx) {
+	mut s := session.current(c) or { return }
+	s.delete(session_key)
+}
+
 // sent_token returns the token the request carries, or `''`. The header wins over the
 // form field, so a client that sends both is judged by the header.
 //

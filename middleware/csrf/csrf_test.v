@@ -25,6 +25,10 @@ fn csrf_app() !&vix.App {
 		r.get('/read', fn (mut c vix.Ctx) ! {
 			c.resp.text('read')
 		})!
+		r.get('/rotate', fn (mut c vix.Ctx) ! {
+			rotate(c)
+			c.resp.text(token(c))
+		})!
 	})!
 	return app
 }
@@ -133,4 +137,28 @@ fn test_token_without_the_session_middleware_is_empty() {
 	})!
 	mut client := test.new(app)
 	assert client.get('/form').text() == '[]'
+}
+
+fn test_rotate_mints_a_new_token_and_retires_the_old_one() {
+	app := csrf_app()!
+	mut client := test.new(app)
+	before := csrf_token(mut client)
+	after := client.get('/rotate').text()
+	assert after != before, 'a rotation must mint a new token'
+	assert client.get('/form').text() == after, 'the rotated token is the one the session keeps'
+	r := client.header_custom('X-CSRF-Token', before).post('/change')
+	assert r.status() == 403, 'the retired token must be refused, got ${r.status()}'
+	assert client.header_custom('X-CSRF-Token', after).post('/change').status() == 200
+}
+
+fn test_rotate_without_a_session_does_nothing() {
+	app := vix.new(&CsrfState{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/rotate', fn (mut c vix.Ctx) ! {
+			rotate(c)
+			c.resp.text('rotated')
+		})!
+	})!
+	mut client := test.new(app)
+	assert client.get('/rotate').text() == 'rotated'
 }

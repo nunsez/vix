@@ -2463,7 +2463,9 @@ v -prod build examples/...   # the example each phase adds
   one, and the parse is cached on the request, so the handler that reads the same form pays once.
   A body that is not a form is never read, which keeps the body-once contract intact for a JSON
   handler. `token` returns `''` without the session middleware so a renderer cannot fail on a
-  broken chain, while the middleware itself answers a 500 that names `session.new`.
+  broken chain, while the middleware itself answers a 500 that names `session.new`. `csrf.rotate(c)`
+  was added in D166 and `auth.login` calls it, so a token handed out before a login does not
+  survive it.
 - [x] **16.3 Auth** (D162)
   Not a generator and not a user table: `auth.login`, `auth.user[T]`, `auth.require[T]` over the
   session, plus an example that shows the pattern end to end.
@@ -3009,6 +3011,7 @@ the row is a plan, not a decision.
 | D162 auth is a session id, a loader and two middlewares | 16.3 |
 | D163 config is a convention that returns `vix.Options`, not a module | 17.1 |
 | D166 a session id is a bearer token: random, killed by a rotation, and `Vary: Cookie` | 16.1 |
+| D166 a login retires the CSRF token handed out before it | 16.2 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

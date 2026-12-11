@@ -1,6 +1,7 @@
 module auth
 
 import vix
+import vix.middleware.csrf
 import vix.middleware.session
 
 // session_key is the session entry the user id is stored under.
@@ -9,8 +10,9 @@ const session_key = 'vix.auth.user_id'
 // state_key is the request-state key the loaded user is stored under.
 const state_key = 'vix.auth.user'
 
-// login records `user_id` in the session and rotates the identity, so a session that
-// was handed to the client before authentication cannot be reused after it.
+// login records `user_id` in the session, rotates the identity and drops the CSRF
+// token, so a session and a token that were handed to the client before
+// authentication cannot be reused after it.
 //
 // The session middleware has to be in the chain: without it this is an error and not a
 // silent no-op.
@@ -23,6 +25,9 @@ pub fn login(mut c vix.Ctx, user_id string) ! {
 	mut s := session.current(c)!
 	s.set(session_key, user_id)
 	s.rotate()
+	// A token handed to the client before the login is not a token for the session
+	// that exists after it.
+	csrf.rotate(c)
 }
 
 // logout drops the user id and rotates the identity, so the session a client holds

@@ -1,6 +1,7 @@
 module auth
 
 import vix
+import vix.middleware.csrf
 import vix.middleware.session
 import vix.test
 
@@ -31,6 +32,7 @@ fn auth_app() !&vix.App {
 	store := session.MemoryStore.new()
 	app := vix.new(&AuthState{})
 	app.use(session.new(store, secure: false))
+	app.use(csrf.new())
 	app.use(new[AuthUser](load_user))
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/login', fn (mut c vix.Ctx) ! {
@@ -44,6 +46,9 @@ fn auth_app() !&vix.App {
 		r.get('/logout', fn (mut c vix.Ctx) ! {
 			logout(mut c)!
 			c.resp.text('bye')
+		})!
+		r.get('/form', fn (mut c vix.Ctx) ! {
+			c.resp.text(csrf.token(c))
 		})!
 		r.get('/me', fn (mut c vix.Ctx) ! {
 			c.resp.text(id(c) or { 'anonymous' })
@@ -157,4 +162,16 @@ fn test_login_rejects_an_empty_id() {
 	r := client.get('/login')
 	assert r.status() == 500, 'expected 500, got ${r.status()}'
 	assert r.text().contains('needs a user id'), r.text()
+}
+
+fn test_login_rotates_the_csrf_token() {
+	app := auth_app()!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	before := client.get('/form').text()
+	assert before.len == 22, 'expected a token, got "${before}"'
+	client.get('/login')
+	after := client.get('/form').text()
+	assert after.len == 22, 'expected a token, got "${after}"'
+	assert after != before, 'a login must not keep the token handed out before it'
 }

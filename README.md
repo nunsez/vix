@@ -360,6 +360,7 @@ fn dashboard(mut c vix.Ctx) ! {
 }
 ```
 
+`auth.login` also drops the CSRF token, so a token handed out before the login does not survive it.
 `auth.id(c)` answers before the loader has run, `auth.logout(mut c)` drops the id and rotates, and
 `auth.require[T]()` checks the loaded value rather than the session, so a handler behind it can
 rely on `auth.user`. A loader that fails — a deleted user, an unavailable store — leaves the
