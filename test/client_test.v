@@ -143,6 +143,9 @@ fn test_repeated_response_headers_are_all_readable() {
 	mut c := new(fixture()!)
 	r := c.get('/cookies')
 	assert r.header_values(.set_cookie) == ['a=1', 'b=2'], r.header_values(.set_cookie).str()
+	// The custom reader folds the name, so it returns what the enum reader returns.
+	folded := r.header_values_custom('set-cookie')
+	assert folded == r.header_values(.set_cookie), folded.str()
 	assert r.header(.set_cookie) == 'a=1', 'the single-value reader returns the first'
 }
 

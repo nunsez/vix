@@ -274,6 +274,15 @@ fn test_keep_header_commits_what_it_wrote() {
 	assert c.resp.committed < c.resp.headers.len, 'expected the mark to stay behind'
 }
 
+fn test_keep_header_by_enum_commits_what_it_wrote() ! {
+	mut c := Ctx{}
+	c.resp.append_header(.cache_control, 'no-store') or {}
+	c.resp.keep_header(.etag, '"v1"') or {}
+	assert c.resp.committed == c.resp.headers.len, 'expected the block to be committed'
+	assert c.resp.header(.etag) == '"v1"'
+	assert c.resp.header(.cache_control) == 'no-store'
+}
+
 fn test_commit_marks_every_header_written_so_far() {
 	mut c := Ctx{}
 	c.resp.append_header_custom('X-A', '1') or {}

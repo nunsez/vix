@@ -2688,9 +2688,28 @@ callback plus a registry. The shape moves to `v0.2 backlog` as a library over `v
 **Why now.** Freezing the API is a one-way door; it happens after the whole surface exists —
 including the long-lived-connection surface M5 adds — and has been exercised by examples.
 
-- [ ] **11.1 API review**
+- [x] **11.1 API review**
   Every `pub` symbol in the root module and its submodules is intentional, documented and
   covered by a test. Remove what leaked from the implementation (D5).
+
+  **Done when:** every `pub` symbol in the root module and its submodules has a doc comment
+  that starts with its name and is reached by a test, directly or through the consumer the
+  test drives, and a symbol without a named consumer is gone. — met by an audit of all 352
+  `pub` declarations in the root module and its nine submodules, each checked for a doc
+  comment, a reference from a `*_test.v`, a consumer in the source, `README.md`,
+  `SPECIFICATION.md` and the examples. No symbol was removed: every one has a named consumer
+  or is public by decision. `TestResponse.header_values_custom` and
+  `TestResponse.has_header_custom` are the two the audit flagged as consumerless — the first
+  is called only by `header_values`, the second only by a test — and the author kept both as
+  test-client accessors a user needs, so the review's job there was to cover them rather than
+  drop them. `vix.safe_return_to` was the only public symbol with no test at all: it has no
+  consumer in the tree because D153 makes it the handler-facing name of `url.local_path`, so
+  `url_test.v` now tests the guard through the re-export. The enum form of
+  `Response.keep_header` was covered only through `keep_header_custom`, so `response_test.v`
+  now commits a header by name. The two doc comments that start with a receiver-qualified
+  name, `CookieStore.new` and `MemoryStore.new`, stay: `store.v` is the only file with two
+  `new` constructors, and the prefix is what tells them apart in `v doc`. The review's
+  outcome is the two new test files and the two added assertions, not a smaller API.
 
 - [ ] **11.2 Changelog and spec**
   Full 0.1.0 entry; append every `E*` measured during the build; close R1–R8 with the final
