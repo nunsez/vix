@@ -495,3 +495,17 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 		}
 	}
 }
+
+// broadcast frames `text` once and publishes it to `topic`, so every connection
+// subscribed to the topic receives one WebSocket text message.
+//
+// It exists because the hub is byte-oriented: `Hub.publish` fans out the bytes it
+// is given without passing them through this plugin, so a subscriber of a topic
+// would receive a payload and not a message. Framing here rather than per
+// connection also keeps a room of a thousand subscribers at one frame and one
+// copy per subscriber. Safe from any thread, like the publish it wraps.
+//
+//	ws.broadcast(loop, 'room', '{"event":"msg"}')
+pub fn broadcast(loop &hub.Hub, topic string, text string) {
+	loop.publish(topic, frame_bytes(op_text, text.bytes()))
+}

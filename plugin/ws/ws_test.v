@@ -537,3 +537,62 @@ fn test_a_close_reason_is_cut_to_the_control_frame_limit() {
 	assert payload[2..].len <= 123, 'the reason was not cut: ${payload[2..].len} bytes'
 	conn.close()!
 }
+
+// broadcast_handler subscribes the connection to `room` and then greets it. The
+// greeting is written after the subscribe and both run in `on_open`, so a client
+// that has read the greeting is a subscriber and the test needs no sleep.
+fn broadcast_handler() WsHandler {
+	return WsHandler{
+		on_open: fn (mut w Ws) {
+			w.client.subscribe('room') or {}
+			w.write_text('ready') or {}
+		}
+	}
+}
+
+fn test_broadcast_frames_once_and_reaches_every_subscriber() {
+	app, addr, done := start_ws(broadcast_handler())!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	mut first := net.dial_tcp(addr)!
+	first.set_read_timeout(2 * time.second)
+	first.write_string(handshake_request('/ws', 'dGhlIHNhbXBsZSBub25jZQ==', '13', ''))!
+	_ := read_head(mut first)!
+	op, payload := read_frame(mut first)!
+	assert op == op_text
+	assert payload == 'ready'.bytes()
+
+	mut second := net.dial_tcp(addr)!
+	second.set_read_timeout(2 * time.second)
+	second.write_string(handshake_request('/ws', 'dGhlIHNhbXBsZSBub25jZQ==', '13', ''))!
+	_ := read_head(mut second)!
+	op2, payload2 := read_frame(mut second)!
+	assert op2 == op_text
+	assert payload2 == 'ready'.bytes()
+
+	broadcast(app.hub()!, 'room', 'hello room')
+	bop, bpayload := read_frame(mut first)!
+	assert bop == op_text
+	assert bpayload == 'hello room'.bytes()
+	bop2, bpayload2 := read_frame(mut second)!
+	assert bop2 == op_text
+	assert bpayload2 == 'hello room'.bytes()
+
+	// A topic with no subscriber writes nothing: the next frame the clients see is
+	// the next broadcast to `room`, not the one that went elsewhere.
+	broadcast(app.hub()!, 'elsewhere', 'nobody')
+	// An empty message is a legal text frame, and the frame is two bytes, so
+	// `Hub.publish` does not drop it the way it drops an empty payload.
+	broadcast(app.hub()!, 'room', '')
+	eop, epayload := read_frame(mut first)!
+	assert eop == op_text
+	assert epayload.len == 0, 'expected an empty message, got ${epayload.len} bytes'
+	eop2, epayload2 := read_frame(mut second)!
+	assert eop2 == op_text
+	assert epayload2.len == 0, 'expected an empty message, got ${epayload2.len} bytes'
+
+	first.close()!
+	second.close()!
+}
