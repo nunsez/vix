@@ -41,7 +41,7 @@ fn wait_listening(addr string, done chan string) !bool {
 }
 
 fn start_ws(handler WsHandler) !(&vix.App, string, chan string) {
-	return start_ws_opts(handler, hub.HubOpts{})
+	return start_ws_opts(handler)
 }
 
 fn start_ws_opts(handler WsHandler, opts hub.HubOpts) !(&vix.App, string, chan string) {
@@ -452,9 +452,7 @@ fn test_an_oversized_message_does_not_close_the_connection() {
 			}
 			ws.write_text('sent') or {}
 		}
-	}, hub.HubOpts{
-		max_pending_bytes: 1024
-	})!
+	}, max_pending_bytes: 1024)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -476,9 +474,7 @@ fn test_an_oversized_message_does_not_close_the_connection() {
 }
 
 fn test_shutdown_sends_1001() {
-	app, addr, done := start_ws_opts(WsHandler{}, hub.HubOpts{
-		close_timeout: 100 * time.millisecond
-	})!
+	app, addr, done := start_ws_opts(WsHandler{}, close_timeout: 100 * time.millisecond)!
 	mut conn := net.dial_tcp(addr)!
 	conn.set_read_timeout(2 * time.second)
 	conn.write_string(handshake_request('/ws', 'dGhlIHNhbXBsZSBub25jZQ==', '13', ''))!

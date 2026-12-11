@@ -74,7 +74,7 @@ fn ws_handler(loop &hub.Hub, state &State) vix.Handler {
 fn main() {
 	state := &State{}
 	mut app := vix.new(state)
-	loop := app.hub(hub.HubOpts{})!
+	loop := app.hub()!
 	app.routes(fn [loop, state] (mut r vix.Router) ! {
 		r.get('/ws', ws_handler(loop, state))!
 		r.get('/', fn (mut c vix.Ctx) ! {

@@ -59,7 +59,7 @@ fn (mut p Pair) close() {
 }
 
 fn test_poll_once_delivers_socket_bytes() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -87,7 +87,7 @@ fn test_poll_once_delivers_socket_bytes() ! {
 }
 
 fn test_poll_once_handles_two_descriptors() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -136,7 +136,7 @@ fn test_poll_once_handles_two_descriptors() ! {
 }
 
 fn test_unwatch_inside_callback() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -160,7 +160,7 @@ fn test_unwatch_inside_callback() ! {
 }
 
 fn test_watch_rejects_a_duplicate_registration() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -194,11 +194,11 @@ fn test_timer_fires_on_injected_clock() ! {
 	mut clock := &Clock{
 		ms: 1000
 	}
-	mut h := new(HubOpts{
+	mut h := new(
 		now: fn [clock] () i64 {
 			return clock.ms
 		}
-	})!
+	)!
 	defer {
 		h.close()
 	}
@@ -216,7 +216,7 @@ fn test_timer_fires_on_injected_clock() ! {
 }
 
 fn test_poll_once_returns_after_the_timeout() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -229,7 +229,7 @@ fn test_poll_once_returns_after_the_timeout() ! {
 }
 
 fn test_wake_pipe_drains_to_empty() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -242,7 +242,7 @@ fn test_wake_pipe_drains_to_empty() ! {
 }
 
 fn test_stop_wakes_the_loop() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}

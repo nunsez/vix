@@ -171,8 +171,8 @@ fn parse_count(flag string, value string) !int {
 
 fn run(args Args) ! {
 	ensure_descriptors(args.connections)!
-	mut server_hub := hub.new(hub.HubOpts{})!
-	mut drain_hub := hub.new(hub.HubOpts{})!
+	mut server_hub := hub.new()!
+	mut drain_hub := hub.new()!
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	addr := listener.addr()!
 	pid := os.getpid()

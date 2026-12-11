@@ -70,7 +70,7 @@ mut:
 }
 
 fn test_write_from_another_thread_is_delivered() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -97,7 +97,7 @@ fn test_write_from_another_thread_is_delivered() ! {
 }
 
 fn test_partial_write_completes_on_writable_events() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -137,10 +137,7 @@ fn test_partial_write_completes_on_writable_events() ! {
 }
 
 fn test_a_slow_reader_is_closed_at_the_limit() ! {
-	mut h := new(HubOpts{
-		max_pending_bytes: 32 * 1024
-		max_pending:       64
-	})!
+	mut h := new(max_pending_bytes: 32 * 1024, max_pending: 64)!
 	defer {
 		h.close()
 	}
@@ -170,10 +167,7 @@ fn test_a_slow_reader_is_closed_at_the_limit() ! {
 }
 
 fn test_the_item_limit_closes_a_connection() ! {
-	mut h := new(HubOpts{
-		max_pending_bytes: 1 << 20
-		max_pending:       2
-	})!
+	mut h := new(max_pending_bytes: 1 << 20, max_pending: 2)!
 	defer {
 		h.close()
 	}
@@ -191,7 +185,7 @@ fn test_the_item_limit_closes_a_connection() ! {
 }
 
 fn test_close_handshake_waits_for_the_peer() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -222,12 +216,12 @@ fn test_close_timeout_closes_without_the_peer() ! {
 	mut clock := &ConnClock{
 		ms: 1000
 	}
-	mut h := new(HubOpts{
+	mut h := new(
 		now:           fn [clock] () i64 {
 			return clock.ms
 		}
 		close_timeout: 50 * time.millisecond
-	})!
+	)!
 	defer {
 		h.close()
 	}
@@ -245,9 +239,7 @@ fn test_close_timeout_closes_without_the_peer() ! {
 }
 
 fn test_a_peer_close_releases_the_buffer() ! {
-	mut h := new(HubOpts{
-		read_buffer: 1024
-	})!
+	mut h := new(read_buffer: 1024)!
 	defer {
 		h.close()
 	}
@@ -264,9 +256,7 @@ fn test_a_peer_close_releases_the_buffer() ! {
 }
 
 fn test_a_new_connection_reuses_a_freed_buffer() ! {
-	mut h := new(HubOpts{
-		read_buffer: 1024
-	})!
+	mut h := new(read_buffer: 1024)!
 	defer {
 		h.close()
 	}
@@ -287,7 +277,7 @@ fn test_a_new_connection_reuses_a_freed_buffer() ! {
 }
 
 fn test_repeated_writes_collapse_into_one_wake() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}

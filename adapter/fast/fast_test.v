@@ -1498,9 +1498,7 @@ struct AddrCase {
 // `stop` closes it with the handshake inside the bound.
 fn test_app_stop_closes_a_hub_connection() {
 	mut app := vix.new(&State{})
-	hub_loop := app.hub(hub.HubOpts{
-		close_timeout: 100 * time.millisecond
-	})!
+	hub_loop := app.hub(close_timeout: 100 * time.millisecond)!
 	attached := chan bool{cap: 1}
 	app.routes(fn [hub_loop, attached] (mut r vix.Router) ! {
 		r.get('/hub', fn [hub_loop, attached] (mut c vix.Ctx) ! {

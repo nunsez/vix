@@ -11,6 +11,7 @@ import time
 fn C.fcntl(fd i32, cmd i32, arg ...voidptr) i32
 
 // HubOpts configures a hub.
+@[params]
 pub struct HubOpts {
 pub:
 	// now is the clock a timer deadline is compared against, in milliseconds

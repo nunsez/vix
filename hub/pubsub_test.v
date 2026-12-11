@@ -75,7 +75,7 @@ fn read_n(mut conn &net.TcpConn, n int) !string {
 }
 
 fn test_publish_reaches_every_subscriber() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -98,7 +98,7 @@ fn test_publish_reaches_every_subscriber() ! {
 }
 
 fn test_unsubscribe_stops_delivery() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -124,7 +124,7 @@ fn test_unsubscribe_stops_delivery() ! {
 }
 
 fn test_on_open_writes_before_the_loop_watches() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -144,11 +144,11 @@ fn test_on_tick_fires_for_an_idle_connection() ! {
 	mut clock := &PubClock{
 		ms: 1000
 	}
-	mut h := new(HubOpts{
+	mut h := new(
 		now: fn [clock] () i64 {
 			return clock.ms
 		}
-	})!
+	)!
 	defer {
 		h.close()
 	}
@@ -169,7 +169,7 @@ fn test_on_tick_fires_for_an_idle_connection() ! {
 }
 
 fn test_a_panicking_callback_closes_only_its_connection() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -205,7 +205,7 @@ fn test_a_panicking_callback_closes_only_its_connection() ! {
 }
 
 fn test_publish_from_another_thread_reaches_the_loop() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -226,7 +226,7 @@ fn test_publish_from_another_thread_reaches_the_loop() ! {
 }
 
 fn test_on_close_runs_when_the_peer_closes() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -248,7 +248,7 @@ fn test_on_close_runs_when_the_peer_closes() ! {
 }
 
 fn test_a_panicking_on_open_closes_the_connection() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -270,7 +270,7 @@ fn test_a_panicking_on_open_closes_the_connection() ! {
 }
 
 fn test_post_runs_a_closure_on_the_loop() ! {
-	mut h := new(HubOpts{})!
+	mut h := new()!
 	defer {
 		h.close()
 	}
@@ -284,9 +284,7 @@ fn test_post_runs_a_closure_on_the_loop() ! {
 }
 
 fn test_on_shutdown_writes_before_the_close_handshake() ! {
-	mut h := new(HubOpts{
-		close_timeout: 100 * time.millisecond
-	})!
+	mut h := new(close_timeout: 100 * time.millisecond)!
 	defer {
 		h.close()
 	}

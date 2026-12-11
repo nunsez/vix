@@ -81,9 +81,7 @@ fn test_idle_connection_memory() {
 	}
 	pid := os.getpid()
 	base := bench_rss_kb(pid)
-	mut h := new(HubOpts{
-		read_buffer: bench_read_buffer()
-	}) or { panic(err) }
+	mut h := new(read_buffer: bench_read_buffer()) or { panic(err) }
 	for fd in servers {
 		h.add_conn(&BenchConn{
 			fd: fd
