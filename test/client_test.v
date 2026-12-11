@@ -111,6 +111,9 @@ fn test_a_file_body_is_visible_in_the_raw_response() {
 	r := c.get('/file')
 	// `text()` is empty for a file; the variant is what a static-file test checks.
 	assert r.text() == ''
+	// The builder sets the guessed type, so the in-process response and the adapter
+	// agree on the header.
+	assert r.header(.content_type) == 'application/octet-stream', r.header(.content_type)
 	match r.raw().body {
 		vix.File {
 			assert r.raw().body.path == '/dev/null', r.raw().body.path

@@ -92,7 +92,7 @@ fn test_file_method() {
 	c.resp.file('public/index.html')
 	r := c.resp.snapshot()
 	assert r.status == 200
-	assert r.content_type == ''
+	assert r.content_type == 'text/html; charset=utf-8', r.content_type
 	match r.body {
 		File {
 			assert r.body.path == 'public/index.html'
@@ -101,6 +101,14 @@ fn test_file_method() {
 			assert false, 'file: expected a File body'
 		}
 	}
+	mut c2 := Ctx{}
+	c2.resp.file('public/index.html')
+	c2.resp.append_header(.content_type, 'application/xml')!
+	// `snapshot` carries the builder default; the adapter asks `content_type_or`
+	// and writes the explicit header, which is the override.
+	assert c2.resp.snapshot().content_type == 'text/html; charset=utf-8'
+	assert c2.resp.content_type_or('text/plain') == ''
+	assert header_value(c2.resp.headers, 'Content-Type') == 'application/xml'
 }
 
 fn test_stream_method_carries_a_producer() {

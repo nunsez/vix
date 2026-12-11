@@ -139,7 +139,9 @@ pub fn (mut c Response) json[T](v T) {
 	c.content_type = content_type_json
 }
 
-// text sets a plain-text body and its content type.
+// text sets a plain-text body and its content type. The content type is the
+// builder default; a `Content-Type` header written with `append_header` or
+// `set_header` wins over it.
 pub fn (mut c Response) text(s string) {
 	c.body = Text{
 		value: s
@@ -163,12 +165,14 @@ pub fn (mut c Response) no_content() {
 }
 
 // file sets a body the adapter sends from disk. The content type is guessed from
-// the extension; a `Content-Type` header set through `c.resp` overrides it.
+// the extension and set as the builder default, so a snapshot and an in-process
+// test see the same type the adapter writes. A `Content-Type` header set through
+// `c.resp` overrides it.
 pub fn (mut c Response) file(path string) {
 	c.body = File{
 		path: path
 	}
-	c.content_type = ''
+	c.content_type = mime_for(path)
 }
 
 // stream sets a body the adapter produces after the head is written. Each
