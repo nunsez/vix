@@ -457,8 +457,13 @@ fn put_hex(mut out []u8, n int) {
 // sees every header before the write, so a header with a line break is dropped
 // and reported here, once.
 fn head_size(head Head) int {
-	phrase := reason(head.status)
-	mut size := 9 + decimal_len(i64(head.status)) + 1 + phrase.len + 2 // "HTTP/1.1 " status " " phrase CRLF
+	line := status_line(head.status)
+	// "HTTP/1.1 " status " " phrase CRLF, unless the table already has the whole line
+	mut size := if line != '' {
+		line.len
+	} else {
+		9 + decimal_len(i64(head.status)) + 1 + reason(head.status).len + 2
+	}
 	size += head.headers.len
 	if head.content_type != '' {
 		size += content_type_prefix.len + head.content_type.len + 2
@@ -483,11 +488,16 @@ fn head_size(head Head) int {
 fn put_head(out []u8, at int, head Head) int {
 	mut pos := at
 	unsafe {
-		pos = put_bytes(out, pos, 'HTTP/1.1 ')
-		pos = put_decimal(out, pos, i64(head.status))
-		pos = put_bytes(out, pos, ' ')
-		pos = put_bytes(out, pos, reason(head.status))
-		pos = put_bytes(out, pos, '\r\n')
+		line := status_line(head.status)
+		if line != '' {
+			pos = put_bytes(out, pos, line)
+		} else {
+			pos = put_bytes(out, pos, 'HTTP/1.1 ')
+			pos = put_decimal(out, pos, i64(head.status))
+			pos = put_bytes(out, pos, ' ')
+			pos = put_bytes(out, pos, reason(head.status))
+			pos = put_bytes(out, pos, '\r\n')
+		}
 		pos = put_bytes(out, pos, head.headers.bytestr())
 		if head.content_type != '' {
 			pos = put_bytes(out, pos, content_type_prefix)
@@ -634,6 +644,44 @@ fn has_header(headers []u8, name string) bool {
 // reason returns the reason phrase of a status code. An unknown code gets a
 // generic phrase, which is valid: the phrase is advisory and clients read the
 // number.
+// status_line returns the whole status line of a code the adapter knows as one
+// constant string, so a common response copies seventeen bytes once instead of
+// assembling the line from five pieces and looking the reason up. A code outside
+// the table is assembled by `put_head`, because its reason is `Unknown`.
+fn status_line(status int) string {
+	return match status {
+		100 { 'HTTP/1.1 100 Continue\r\n' }
+		200 { 'HTTP/1.1 200 OK\r\n' }
+		201 { 'HTTP/1.1 201 Created\r\n' }
+		202 { 'HTTP/1.1 202 Accepted\r\n' }
+		204 { 'HTTP/1.1 204 No Content\r\n' }
+		206 { 'HTTP/1.1 206 Partial Content\r\n' }
+		301 { 'HTTP/1.1 301 Moved Permanently\r\n' }
+		302 { 'HTTP/1.1 302 Found\r\n' }
+		304 { 'HTTP/1.1 304 Not Modified\r\n' }
+		307 { 'HTTP/1.1 307 Temporary Redirect\r\n' }
+		308 { 'HTTP/1.1 308 Permanent Redirect\r\n' }
+		400 { 'HTTP/1.1 400 Bad Request\r\n' }
+		401 { 'HTTP/1.1 401 Unauthorized\r\n' }
+		403 { 'HTTP/1.1 403 Forbidden\r\n' }
+		404 { 'HTTP/1.1 404 Not Found\r\n' }
+		405 { 'HTTP/1.1 405 Method Not Allowed\r\n' }
+		409 { 'HTTP/1.1 409 Conflict\r\n' }
+		413 { 'HTTP/1.1 413 Payload Too Large\r\n' }
+		415 { 'HTTP/1.1 415 Unsupported Media Type\r\n' }
+		416 { 'HTTP/1.1 416 Range Not Satisfiable\r\n' }
+		422 { 'HTTP/1.1 422 Unprocessable Content\r\n' }
+		429 { 'HTTP/1.1 429 Too Many Requests\r\n' }
+		431 { 'HTTP/1.1 431 Request Header Fields Too Large\r\n' }
+		500 { 'HTTP/1.1 500 Internal Server Error\r\n' }
+		501 { 'HTTP/1.1 501 Not Implemented\r\n' }
+		502 { 'HTTP/1.1 502 Bad Gateway\r\n' }
+		503 { 'HTTP/1.1 503 Service Unavailable\r\n' }
+		504 { 'HTTP/1.1 504 Gateway Timeout\r\n' }
+		else { '' }
+	}
+}
+
 fn reason(status int) string {
 	return match status {
 		100 { 'Continue' }
