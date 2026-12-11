@@ -143,7 +143,16 @@ fn make_worker() voidptr {
 // run builds the fasthttp server from the resolved options and blocks until it
 // stops. The application reaches the request handler through `user_data`, because
 // a fasthttp handler is a plain function and cannot capture a pointer.
+//
+// A `-prealloc` build is refused on the kqueue backend, which hands the append
+// handler a fresh output buffer per request and opens no request scope, so that
+// buffer is never reclaimed. A default build or the Linux backend is unaffected.
 fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
+	$if prealloc {
+		$if macos || freebsd || openbsd || netbsd {
+			return error('vix/fast: -prealloc needs a persistent per-connection write buffer, which the kqueue backend does not have; build without -prealloc on this platform')
+		}
+	}
 	host, port := parse_addr(opts.addr)!
 	endpoint := &Endpoint{
 		app: app

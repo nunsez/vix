@@ -16,6 +16,12 @@ import vix.middleware.request_id
 // that is freed when the response has been written. This file is compiled only
 // with `-prealloc`; the default build has no arena to test.
 //
+// The file is Linux-only because `-prealloc` is: the kqueue backend hands the
+// append handler a fresh output buffer per request and opens no request scope, so
+// that buffer is never reclaimed, and `fast.run` refuses the combination instead
+// of growing the process without a bound. The arena primitives themselves are
+// tested on every platform by `adapter/kit/arena_test.v`.
+//
 // The helpers are repeated here on purpose: V compiles every `_test.v` file as
 // its own program, so a helper defined in `fast_test.v` is not visible in this
 // one.
@@ -270,15 +276,7 @@ fn test_a_chunked_body_decodes_before_the_arena() {
 // test_ten_thousand_requests_do_not_grow_rss serves 10 000 requests through one
 // keep-alive connection and asserts the second equal batch does not grow the
 // process: the request arena must be freed after every response.
-//
-// Only Linux runs it: the BSD append path hands a fresh output buffer per
-// request and does not reclaim it under `-prealloc`, which is a limitation of the
-// transport, not of the adapter.
 fn test_ten_thousand_requests_do_not_grow_rss() {
-	$if !linux {
-		eprintln('skipping: the BSD append path does not reuse the write buffer under -prealloc')
-		return
-	}
 	app, addr, done := start()!
 	mut conn := net.dial_tcp(addr)!
 	for _ in 0 .. 1_000 {

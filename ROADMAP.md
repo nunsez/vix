@@ -998,9 +998,10 @@ performance claims.
   response is written. `reuse_ctx` reuses one `Ctx` per worker in a default build and is not applied
   under `-prealloc`, where a reused context would keep pointers into a freed scope; the worker
   scratch gained the reusable `Ctx` and `user_data` now points at an `Endpoint` that carries the
-  flag. The RSS gate lives in `fast_test.v` for the default build and in `prealloc_test.v` for
-  the Linux `-prealloc` build; the latter skips on BSD because the transport's append path does
-  not reclaim its output buffer under `-prealloc` (E115).
+  flag. The RSS gate lives in `fast_test.v` for the default build and in `prealloc_linux_test.v`
+  for the `-prealloc` build; that file is Linux-only because the transport's kqueue append path
+  does not reclaim its output buffer under `-prealloc` (R10), and `fast.run` now refuses the
+  combination instead of growing the process without a bound.
 
 - [x] **5.6 Protocol details**
   405 with `Allow`, `OPTIONS` (G6), keep-alive, chunked request bodies, graceful shutdown
@@ -1020,7 +1021,7 @@ performance claims.
   `adapter/fast/fast_test.v`: keep-alive, chunked body, 405, HEAD, range request, SSE,
   client disconnect, 10k-request soak.
 
-  Delivered across 5.1–5.6, each item a socket test in `fast_test.v` (or `prealloc_test.v`
+  Delivered across 5.1–5.6, each item a socket test in `fast_test.v` (or `prealloc_linux_test.v`
   under `-prealloc`): keep-alive with pipelined requests, a chunked body with an extension
   and a trailer, a 405 with `Allow`, `HEAD` on a 1 MB file, SSE, a client disconnect that
   stops the producer, and 10 000 requests through one connection with a bounded RSS. The
@@ -2406,6 +2407,7 @@ surface it moves is smaller than the review 11.1 does.
 v test .
 env VIX_BENCH=1 v -prod test .
 v -prod run benchmarks/e2e.v
+# -prealloc is refused on the kqueue backend (R10), so this line is Linux-only
 env VIX_BENCH=1 v -prealloc -prod test adapter/fast
 ```
 

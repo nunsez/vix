@@ -43,6 +43,13 @@ The first release is `0.1.0`.
 
 ### Changed
 
+- **`-prealloc` is refused on the kqueue backend instead of leaking.** `vlib/fasthttp` hands the
+  append handler a fresh output buffer per request and opens no request scope for it, so a
+  macOS `-prealloc` build grew the process by 9.24 KB per request for a 2-byte response and by
+  28.88 KB for a 4 KB one. `fast.run` now returns an error on macOS/BSD under `-prealloc`; the
+  default build is unchanged and reports 0 KB of growth. The adapter's `-prealloc` tests are
+  Linux-only (`adapter/fast/prealloc_linux_test.v`), and the arena primitives stay tested on
+  every platform by `adapter/kit/arena_test.v`.
 - **A group registers its own root with `g.get('', h)`.** The empty target is the mount point
   itself; `g.get('/', h)` keeps the trailing slash and registers `prefix + '/'`, and the
   top-level `r.get('', h)` stays an error. The rule is in `Router.register`, so every verb and
