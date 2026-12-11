@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  V_VERSION: 8d3baf17bc518a206e1e007eab7247031ee4a79a
+  V_VERSION: 81c53390da84053241a660f7c27077ef7ab829ec
 
 jobs:
   gate:
