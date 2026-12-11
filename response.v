@@ -319,5 +319,5 @@ pub fn (mut c Response) set_cookie(name string, value string, opts CookieOpts) !
 // with a `Path` of its own is not covered and needs a `set_cookie` call with the
 // same path.
 pub fn (mut c Response) delete_cookie(name string) ! {
-	c.set_cookie(name, '', CookieOpts{ path: '/', max_age: -1 })!
+	c.set_cookie(name, '', path: '/', max_age: -1)!
 }

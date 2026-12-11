@@ -56,7 +56,7 @@ pub fn (mut c Client) cookie_jar(enable bool) &Client {
 // rules are the ones a response follows — a path of `''` becomes `/`, a positive
 // `max_age` becomes an expiry and a negative one removes a matching cookie.
 //
-//	c.set_cookie('sid', token, vix.CookieOpts{})
+//	c.set_cookie('sid', token)
 //	c.get('/dashboard')
 pub fn (mut c Client) set_cookie(name string, value string, opts vix.CookieOpts) &Client {
 	c.jar_enabled = true
