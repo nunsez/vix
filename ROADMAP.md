@@ -2118,7 +2118,7 @@ and both are what the milestone exists for.
 
 **Files:** `plugin/ws/` (new submodule), `sse.v`, `hub/`, examples, tests.
 
-- [ ] **10.1 `plugin/ws`** (D138)
+- [x] **10.1 `plugin/ws`** (D143)
   The handshake is the plugin's: validate `Upgrade`/`Connection`/`Sec-WebSocket-Version`, compute
   `Sec-WebSocket-Accept`, pick a subprotocol, check `Origin` when the route asks, write the `101`
   through the `Conn` of a full hijack (D133), then attach the connection to the hub. Framing is
@@ -2134,7 +2134,33 @@ and both are what the milestone exists for.
   refuses a bad key with 400 and a bad version with 426, and a client that sends 10 000 messages
   gets them all without unbounded memory.
 
-  **Public API:** `ws.new`, `ws.WsHandler`, `ws.Ws`, `ws.WsMessage`.
+  Delivered as `plugin/ws/ws.v` and `plugin/ws/frame.v`: `new(loop, handler)` returns a
+  `vix.Handler` that validates the upgrade request, writes the `101` and attaches the detached
+  connection to the hub. The connection is taken with `Ctx.detach()` and not `takeover`, because
+  the hub owns it after the handler returns and `takeover` would tell the adapter to close it
+  (D134). The `101` is written before the `if conn is hub.Conn` narrows the interface, because the
+  narrowed value is `hub.Conn` and carries no `write`. The decoder and the encoder are the plugin's
+  own: importing `net.websocket` costs 43 s of `-prod` build and 275 KB of binary for a decoder that
+  needs no socket I/O (E166). `frame.v` decodes masked client frames without I/O, joins fragments,
+  checks UTF-8 per fragment, enforces the canonical length encoding and the control-frame limits,
+  and fails with the close code the plugin sends (1002, 1007, 1009). `ws.v` answers a ping with a
+  pong, echoes a close, and closes an idle connection through `hub.Handler.tick`. Per-connection
+  state is a `Ws` captured by the `on_open`/`on_data`/`on_close`/`on_tick` closures and reachable
+  from the callbacks, so `Client.data` is not used and the user's `on_open` runs before the
+  descriptor is watched. `examples/ws` is the browser-shaped client and builds with `-prod`.
+
+  Review hardened the surface (D145): `WsRequest` exposes the handshake request and the negotiated
+  subprotocol, so an app can authenticate from a query string or a cookie; `close_code` and
+  `close_reason` are set before `on_close`; `Ws.close` rejects an invalid code and cuts the reason
+  to the 123 bytes a control frame leaves; a peer close without a code is echoed without one; an
+  outgoing frame over the hub's `pending_limit` is an error and not a dead connection;
+  `idle_timeout` counts both directions and the read tail is reused in place. The attach is
+  posted to the loop (D144): the request worker is not the loop, and a timer armed from it was
+  never reached (E167).
+  The hub gained `on_shutdown` (a `1001` on stop), `write_owned` (one copy per frame) and
+  `pending_limit`.
+
+  **Public API:** `ws.new`, `ws.WsHandler`, `ws.Ws`, `ws.WsMessage`, `ws.WsRequest`.
 
 - [ ] **10.2 SSE on the hub** (D138)
   `sse.attach(hub, conn, opts)` writes the head of 8.5, registers the connection, and encodes
@@ -2348,8 +2374,8 @@ v -prod run benchmarks/soak.v -- --seconds 60
 | item | source |
 | --- | --- |
 | `nethttp` adapter (in-process TLS, HTTP/2) | D24, D54 |
-| `validate` — attribute schemas on DTOs | D32, D33 |
-| OpenAPI — read-API on `Router` + `openapi/` submodule (proposal, see below) | D35 |
+| `plugin/validate` — attribute schemas on DTOs | D32, D33 |
+| OpenAPI — read-API on `Router` + `plugin/openapi/` submodule (proposal, see below) | D35 |
 | partial hijack: the adapter writes the head, the handler writes the body | D133 (full hijack now) |
 | takeover on HTTP/2 — a stream, not a connection | D24, D133 |
 | TLS on a detached connection — the adapter would own a TLS conn | D24, D133 |
@@ -2416,7 +2442,7 @@ the row is a plan, not a decision.
 | D17 concurrency contract | 1.2, 4.1 |
 | D18 Ctx lifecycle | 1.5, 5.5 |
 | D19 bootstrap + env | 4.2 |
-| D20 SSE + files, no WS | 5.3 |
+| D20 SSE + files, no WS (the WS half superseded by D143) | 5.3 |
 | D21 definition of done | 7, 8 |
 | D22 handler signature | 1.9 |
 | D23 Response/Body | 1.7 |
@@ -2497,11 +2523,14 @@ the row is a plan, not a decision.
 | D135 the spawn runtime (`vix/rt`) is the default until green threads land | 8.4 |
 | D136 `vix/hub`: one epoll + kqueue loop, self-pipe wake, timer heap, owned by `App` | 9.1, 9.4, 9.5 |
 | D137 the hub is byte-oriented; protocols are plugins; a slow peer is closed | 9.2, 9.3 |
-| D138 WS and SSE are built on the hub; the inline `sse`/`sse_events` stay | 8.5, 10.1, 10.2, 10.3 |
+| D138 the SSE head is built by the runtime; SSE stays a layer on the hub | 8.5, 10.2, 10.3 |
 | D139 the adapter may pre-seed the request slices; the core keeps capacity | 7b.3, 12.2 |
 | D140 the request path borrows before it copies — the method and a header lookup | 7b.1, 7b.2 |
 | D141 the serializer, the arena lifecycle and the worker buffers live in `adapter/kit` | 12.1, 12.2 |
 | D142 the own transport is an adapter over `serve_into` with N workers and no core API | 13.1–13.5 |
+| D143 WebSocket is a plugin on the hub; it owns the handshake and the framing | 10.1 |
+| D144 The hub's state is owned by the loop; `post`, `on_shutdown`, `write_owned`, `pending_limit` | 10.1 |
+| D145 The WS surface carries the handshake and the close; bad close and oversized message are errors | 10.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
@@ -2512,7 +2541,7 @@ A middleware cannot generate the document: `Middleware = fn (Handler) Handler` s
 router nor the route table, and a `Handler` value carries no type or attribute (E39), so a schema
 cannot be derived from traffic. The document is a startup artefact served by an ordinary route.
 
-**Shape (variant B): a read-only route table in the core, everything else in `openapi/`.**
+**Shape (variant B): a read-only route table in the core, everything else in `plugin/openapi/`.**
 
 Core additions:
 
@@ -2523,7 +2552,7 @@ Core additions:
 - `Router.pattern_for[T](name T) !string` — `path_for` without filling placeholders, so a
   documented path cannot drift from the registered one.
 
-`openapi/` is a submodule (`module openapi`, imported as `vix.openapi`, dependency
+`plugin/openapi/` is a submodule (`module openapi`, imported as `vix.plugin.openapi`, dependency
 openapi -> vix, D9):
 
 ```v wip
@@ -2547,7 +2576,8 @@ entry in `names`: pass the literal pattern to `operation()` and let `check(app, 
 verify it against `route_table()`. Naming the route is the cheaper option.
 
 **Field constraints** (`min`, `max`, `minLength`, `pattern`, `enum`) come from typed attributes
-declared in `vix` and read in `openapi`; they are the same schemas `validate` will use (D32).
+declared in `vix` and read in `plugin/openapi`; they are the same schemas
+`plugin/validate` will use (D32).
 Two verified traps:
 
 - iterate with `$for a in f.attributes`, never `for`: a runtime loop compiles and silently
@@ -2559,7 +2589,8 @@ Two verified traps:
 **Open questions before this becomes a decision**
 
 - Supersede D35 with the read-API shape, or keep the builder and accept R8 drift?
-- Do the constraint attribute schemas belong in `vix` (shared with `validate`) or in `openapi`?
+- Do the constraint attribute schemas belong in `vix` (shared with `plugin/validate`) or in
+  `plugin/openapi`?
 - Is `strict` the default in `check`, or opt-in?
 - One content type per status, or several (`application/json` vs `application/problem+json`)?
 - JSON only first, or YAML in the same task?

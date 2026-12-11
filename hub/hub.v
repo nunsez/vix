@@ -88,6 +88,10 @@ mut:
 	publish_ids   []u64
 	publishes     []Publish
 	publish_taken []Publish
+	post_lock     sync.Mutex
+	posts         []Post
+	post_taken    []Post
+	has_posts     u64
 }
 
 // new creates a hub with its backend and the self-pipe a stop writes to. The
@@ -149,6 +153,10 @@ pub fn (mut h Hub) run() ! {
 fn (mut h Hub) drain_close() ! {
 	for id, _ in h.conns {
 		mut c := h.conns[id] or { continue }
+		// The protocol writes its own close frame while the connection is still
+		// open; the handshake below then flushes it and shuts the writing side
+		// down, so the peer sees a clean close and not a bare TCP FIN.
+		h.call_shutdown(mut c)
 		c.close()
 	}
 	deadline := h.now() + duration_ms(h.opts.close_timeout)
@@ -161,12 +169,60 @@ fn (mut h Hub) drain_close() ! {
 	}
 }
 
+// Post is one closure waiting for the loop to run it on the loop thread.
+struct Post {
+	cb fn (mut h Hub) = unsafe { nil }
+}
+
+// post schedules `cb` to run on the loop thread and wakes the loop. It is safe to
+// call from any thread, and it is how a protocol hands the loop a connection it
+// took over in a request handler: the loop, not the caller, mutates the hub's
+// state, so a connection is registered without racing the loop.
+pub fn (mut h Hub) post(cb fn (mut h Hub)) {
+	if cb == unsafe { nil } {
+		return
+	}
+	h.post_lock.lock()
+	h.posts << Post{
+		cb: cb
+	}
+	stdatomic.store_u64(&h.has_posts, 1)
+	h.post_lock.unlock()
+	h.wake_loop()
+}
+
+// drain_posts runs every closure queued by `post` on the loop thread. A closure
+// that posts again is picked up on the next turn, not in this one.
+fn (mut h Hub) drain_posts() {
+	// The flag keeps the common turn, with nothing posted, off the lock.
+	if stdatomic.load_u64(&h.has_posts) == 0 {
+		return
+	}
+	h.post_lock.lock()
+	if h.posts.len == 0 {
+		stdatomic.store_u64(&h.has_posts, 0)
+		h.post_lock.unlock()
+		return
+	}
+	h.post_taken << h.posts
+	h.posts.clear()
+	stdatomic.store_u64(&h.has_posts, 0)
+	h.post_lock.unlock()
+	for p in h.post_taken {
+		if p.cb != unsafe { nil } {
+			p.cb(mut h)
+		}
+	}
+	h.post_taken.clear()
+}
+
 // poll_once runs exactly one turn of the loop and returns how many readiness
 // notifications and timers it handled. It waits at most `timeout`; a
 // non-positive timeout waits until the nearest timer is due, or forever when
 // there is none. run calls it in a loop and releases the loop's resources when
 // it returns; a test drives one turn at a time with it.
 pub fn (mut h Hub) poll_once(timeout time.Duration) !int {
+	h.drain_posts()
 	n := h.backend.wait(mut h.events, h.wait_ms(timeout))!
 	mut handled := 0
 	for i in 0 .. n {
@@ -206,6 +262,16 @@ pub fn (mut h Hub) stop() {
 	if !stdatomic.compare_and_swap_u64(&h.stopped, 0, 1) {
 		return
 	}
+	h.wake_lock.lock()
+	if h.wake_write >= 0 {
+		os.fd_write(h.wake_write, 'x')
+	}
+	h.wake_lock.unlock()
+}
+
+// wake_loop writes one byte to the self-pipe under the lock that close takes
+// before it releases the pipe, so a wake never reaches a reused descriptor.
+fn (mut h Hub) wake_loop() {
 	h.wake_lock.lock()
 	if h.wake_write >= 0 {
 		os.fd_write(h.wake_write, 'x')
@@ -350,8 +416,10 @@ fn set_nonblocking(fd int) ! {
 // calls it itself. It must not run while another thread is inside poll_once or
 // run, and a hub is not usable after close.
 pub fn (mut h Hub) close() {
+	h.drain_posts()
 	for id, _ in h.conns {
 		mut c := h.conns[id] or { continue }
+		h.call_shutdown(mut c)
 		c.lock.lock()
 		c.state = .closed
 		c.lock.unlock()

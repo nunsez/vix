@@ -1,0 +1,497 @@
+module ws
+
+import crypto.sha1
+import encoding.base64
+import strings
+import time
+import vix
+import vix.hub
+
+// ws_guid is the constant of RFC 6455 that makes the accept key a proof that the
+// server understood the handshake and not a replay of the client's key.
+const ws_guid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+
+// ws_default_max_message is the message limit of a handler that does not set one.
+const ws_default_max_message = 16384
+
+// ws_max_close_reason is the room a close frame leaves for the reason: a control
+// frame carries at most 125 bytes and the code takes two.
+const ws_max_close_reason = 123
+
+// WsMessage is one complete message the client sent. `data` borrows the decoder's
+// buffer and is valid only for the callback, so a handler that keeps it must copy
+// it. A fragmented message arrives once, with the fragments already joined.
+pub struct WsMessage {
+pub:
+	// text is true for a text message and false for a binary one.
+	text bool
+	// data is the message payload.
+	data []u8
+}
+
+// WsRequest is the handshake request the connection was opened with. The plugin
+// copies it before the connection is detached, because the request belongs to the
+// adapter and is reused as soon as the handler returns; a callback may read it for
+// the life of the connection.
+pub struct WsRequest {
+pub:
+	// path is the request path, without the query.
+	path string
+	// query is the raw query string, without the leading `?`.
+	query string
+	// headers is the request header list.
+	headers []vix.HeaderKV
+	// protocol is the subprotocol the server selected, or `''` when it selected
+	// none.
+	protocol string
+}
+
+// header returns the value of a handshake header by name, case-insensitively, or
+// `''` when the header is absent. A repeated header yields the first value.
+pub fn (r &WsRequest) header(name string) string {
+	for h in r.headers {
+		if strings.equal_fold(h.key, name) {
+			return h.value
+		}
+	}
+	return ''
+}
+
+// WsHandler is what a route hands `ws.new`. Every callback runs on the hub's loop
+// thread and must not block: a callback that waits holds every connection on that
+// loop (D137).
+pub struct WsHandler {
+pub:
+	// on_open runs once after the handshake, before the loop watches the socket.
+	on_open fn (mut ws Ws) = unsafe { nil }
+	// on_message runs for every complete message, with the fragments joined.
+	on_message fn (mut ws Ws, msg WsMessage) = unsafe { nil }
+	// on_close runs once when the connection ends, whatever ended it. `Ws` carries
+	// the close code and reason at that point.
+	on_close fn (mut ws Ws) = unsafe { nil }
+	// max_message is the largest message the plugin reassembles. A larger one
+	// closes the connection with 1009. Zero means the default.
+	max_message int = ws_default_max_message
+	// idle_timeout closes a connection that carried no traffic in either direction
+	// for this long with 1001. Zero disables the check.
+	idle_timeout time.Duration
+	// protocols are the subprotocols the server accepts. When the list is not
+	// empty, one of the client's offers must match it or the handshake is 400.
+	protocols []string
+	// check_origin decides whether an `Origin` header is allowed. A nil function
+	// accepts every origin. A refusal is 403.
+	check_origin fn (origin string) bool = unsafe { nil }
+}
+
+// Ws is one WebSocket connection. A callback receives it and writes through it;
+// the bytes go through the hub's queue, so a write from a callback or another
+// thread has the same path and the same limits.
+pub struct Ws {
+pub mut:
+	// client is the hub connection the plugin attached. It is set before
+	// `on_open` runs and is never nil inside a callback.
+	client &hub.Client = unsafe { nil }
+	// close_code is the close code of the connection: the one the peer sent, the
+	// one the plugin sent, 1005 when the peer sent a close frame without a code,
+	// or 1006 when the connection ended without a close frame. It is set before
+	// `on_close` runs.
+	close_code int
+	// close_reason is the reason that came with `close_code`.
+	close_reason string
+pub:
+	// request is the handshake request of the connection.
+	request WsRequest
+mut:
+	handler     WsHandler
+	decoder     FrameDecoder
+	pending     []u8
+	last_active i64
+	closed      bool
+}
+
+// write_text sends one text message.
+pub fn (mut ws Ws) write_text(s string) ! {
+	ws.write_frame(op_text, s.bytes())!
+}
+
+// write_binary sends one binary message.
+pub fn (mut ws Ws) write_binary(data []u8) ! {
+	ws.write_frame(op_binary, data)!
+}
+
+// close sends a close frame with `code` and `reason` and then closes the
+// connection. The hub flushes the frame before it shuts the writing side down, so
+// the peer sees the code. The reason is cut to the 123 bytes a control frame
+// leaves, on a UTF-8 boundary. An invalid code is an error and closes nothing.
+pub fn (mut ws Ws) close(code int, reason string) ! {
+	if ws.closed {
+		return
+	}
+	if !close_code_valid(code) {
+		return error('ws: ${code} is not a valid close code')
+	}
+	ws.send_close(code, reason)
+	if !isnil(ws.client) {
+		ws.client.close()
+	}
+}
+
+// write_frame builds one frame and hands it to the hub without a second copy.
+// A message that does not fit the hub's output limit is an error and leaves the
+// connection open: one oversized message is not a slow peer, and closing for it
+// would turn a caller's mistake into a dead connection.
+fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
+	if ws.closed {
+		return error('ws: the connection is closed')
+	}
+	if isnil(ws.client) {
+		return error('ws: the connection is not attached')
+	}
+	frame := frame_bytes(opcode, payload)
+	limit := ws.client.pending_limit()
+	if limit > 0 && frame.len > limit {
+		return error('ws: a message of ${frame.len} bytes exceeds the hub output limit of ${limit} bytes')
+	}
+	ws.client.write_owned(frame)!
+	ws.last_active = time.sys_mono_now()
+}
+
+// send_close writes a close frame and marks the connection closed without
+// starting the handshake: the caller either closes the connection itself or the
+// hub does.
+fn (mut ws Ws) send_close(code int, reason string) {
+	ws.closed = true
+	ws.close_code = code
+	ws.close_reason = reason
+	if isnil(ws.client) {
+		return
+	}
+	mut payload := []u8{cap: 2 + ws_max_close_reason}
+	payload << u8((code >> 8) & 0xff)
+	payload << u8(code & 0xff)
+	payload << truncate_utf8(reason.bytes(), ws_max_close_reason)
+	ws.client.write_owned(frame_bytes(op_close, payload)) or {}
+}
+
+// send_close_empty answers a peer that sent a close frame without a code. RFC 6455
+// has no code for that case (1005 is reserved for the local API), so the reply
+// carries no payload either and the code stays 1005.
+fn (mut ws Ws) send_close_empty() {
+	ws.closed = true
+	ws.close_code = 1005
+	ws.close_reason = ''
+	if isnil(ws.client) {
+		return
+	}
+	ws.client.write_owned(frame_bytes(op_close, []u8{})) or {}
+}
+
+// shutdown writes the close frame a hub shutdown needs, so the peer sees 1001 and
+// not a bare TCP FIN. The hub closes the connection afterwards.
+fn (mut ws Ws) shutdown() {
+	if ws.closed {
+		return
+	}
+	ws.send_close(1001, 'going away')
+}
+
+// feed appends the bytes the loop read and decodes as many complete frames as
+// they hold. The incomplete tail is kept for the next read, so a frame that
+// straddles two reads is reassembled and not lost.
+fn (mut ws Ws) feed(data []u8) {
+	if ws.closed {
+		return
+	}
+	ws.last_active = time.sys_mono_now()
+	ws.pending << data
+	mut buf := unsafe { ws.pending }
+	mut consumed := 0
+	for consumed < buf.len {
+		mut rest := unsafe { buf[consumed..] }
+		frame := ws.decoder.decode(mut rest)
+		if frame.kind == .need_more {
+			if frame.consumed == 0 {
+				break
+			}
+			consumed += frame.consumed
+			continue
+		}
+		if frame.kind == .failure {
+			ws.close(frame.close_code, frame.reason) or {}
+			return
+		}
+		if frame.kind == .message {
+			ws.deliver(WsMessage{
+				text: frame.opcode == op_text
+				data: frame.payload
+			})
+		} else {
+			ws.control(frame)
+		}
+		consumed += frame.consumed
+		if ws.closed {
+			break
+		}
+	}
+	if consumed > 0 {
+		// The bytes were consumed from the front, so the tail moves down in place
+		// and the backing array is reused instead of copied.
+		ws.pending.delete_many(0, consumed)
+	}
+}
+
+// control answers a ping, ignores a pong and answers a close before closing.
+fn (mut ws Ws) control(frame DecodedFrame) {
+	match frame.opcode {
+		op_ping {
+			ws.write_frame(op_pong, frame.payload) or {}
+		}
+		op_close {
+			if frame.payload.len == 0 {
+				ws.send_close_empty()
+			} else {
+				code := (int(frame.payload[0]) << 8) | int(frame.payload[1])
+				ws.send_close(code, frame.payload[2..].bytestr())
+			}
+			if !isnil(ws.client) {
+				ws.client.close()
+			}
+		}
+		else {}
+	}
+}
+
+fn (mut ws Ws) deliver(msg WsMessage) {
+	if ws.handler.on_message != unsafe { nil } {
+		ws.handler.on_message(mut ws, msg)
+	}
+}
+
+fn (mut ws Ws) opened() {
+	if ws.handler.on_open != unsafe { nil } {
+		ws.handler.on_open(mut ws)
+	}
+}
+
+fn (mut ws Ws) finished() {
+	ws.closed = true
+	if ws.close_code == 0 {
+		// No close frame: the peer dropped the connection.
+		ws.close_code = 1006
+	}
+	if ws.handler.on_close != unsafe { nil } {
+		ws.handler.on_close(mut ws)
+	}
+}
+
+fn (mut ws Ws) tick() {
+	idle := ws.handler.idle_timeout
+	if idle <= 0 || ws.closed {
+		return
+	}
+	if time.sys_mono_now() - ws.last_active >= i64(idle) {
+		ws.close(1001, 'idle') or {}
+	}
+}
+
+// truncate_utf8 cuts `bytes` to at most `limit` bytes without splitting a rune.
+fn truncate_utf8(bytes []u8, limit int) []u8 {
+	if bytes.len <= limit {
+		return bytes
+	}
+	mut n := limit
+	for n > 0 && bytes[n] & 0xc0 == 0x80 {
+		n--
+	}
+	return bytes[..n]
+}
+
+// Handshake is the outcome of validating the upgrade request. A failure carries
+// the status the handler answers with, so the caller writes one response and not
+// an error branch per rule.
+struct Handshake {
+	ok       bool
+	status   int
+	message  string
+	accept   string
+	protocol string
+}
+
+fn hs_fail(status int, message string) Handshake {
+	return Handshake{
+		status:  status
+		message: message
+	}
+}
+
+// token_list_has reports whether a comma-separated header value carries `token`,
+// ASCII case-insensitively. `Connection: keep-alive, Upgrade` is one such list.
+fn token_list_has(value string, token string) bool {
+	for part in value.split(',') {
+		if part.trim_space().to_lower_ascii() == token {
+			return true
+		}
+	}
+	return false
+}
+
+// check_handshake validates the upgrade request and computes the accept key. It
+// writes nothing, so the caller decides the status of a refusal.
+fn check_handshake(mut req vix.Request, handler &WsHandler) Handshake {
+	if req.method() != .get {
+		return hs_fail(400, 'the WebSocket handshake must be a GET')
+	}
+	if req.header(.host) == '' {
+		return hs_fail(400, 'missing Host')
+	}
+	if !token_list_has(req.header(.upgrade), 'websocket') {
+		return hs_fail(400, 'missing Upgrade: websocket')
+	}
+	if !token_list_has(req.header(.connection), 'upgrade') {
+		return hs_fail(400, 'missing Connection: Upgrade')
+	}
+	if !token_list_has(req.header(.sec_websocket_version), '13') {
+		return hs_fail(426, 'unsupported WebSocket version')
+	}
+	key := req.header(.sec_websocket_key)
+	if key == '' {
+		return hs_fail(400, 'missing Sec-WebSocket-Key')
+	}
+	decoded := base64.decode_strict(key) or {
+		return hs_fail(400, 'invalid Sec-WebSocket-Key')
+	}
+	if decoded.len != 16 {
+		return hs_fail(400, 'invalid Sec-WebSocket-Key')
+	}
+	if handler.check_origin != unsafe { nil } {
+		if !handler.check_origin(req.header(.origin)) {
+			return hs_fail(403, 'origin refused')
+		}
+	}
+	mut protocol := ''
+	if handler.protocols.len > 0 {
+		for offer in req.header(.sec_websocket_protocol).split(',') {
+			candidate := offer.trim_space()
+			if candidate in handler.protocols {
+				protocol = candidate
+				break
+			}
+		}
+		if protocol == '' {
+			return hs_fail(400, 'no supported Sec-WebSocket-Protocol')
+		}
+	}
+	accept := base64.encode(sha1.sum((key + ws_guid).bytes()))
+	return Handshake{
+		ok:       true
+		accept:   accept
+		protocol: protocol
+	}
+}
+
+// handshake_head builds the `101` response a full hijack writes itself. It is the
+// plugin's head and not the adapter's: the transport writes no response for a
+// detached connection (D133, D143).
+fn handshake_head(hs Handshake) []u8 {
+	mut head := []u8{cap: 160}
+	head << 'HTTP/1.1 101 Switching Protocols\r\n'.bytes()
+	head << '${vix.HeaderName.upgrade.str()}: websocket\r\n'.bytes()
+	head << '${vix.HeaderName.connection.str()}: Upgrade\r\n'.bytes()
+	head << '${vix.HeaderName.sec_websocket_accept.str()}: '.bytes()
+	head << hs.accept.bytes()
+	head << '\r\n'.bytes()
+	if hs.protocol != '' {
+		head << '${vix.HeaderName.sec_websocket_protocol.str()}: '.bytes()
+		head << hs.protocol.bytes()
+		head << '\r\n'.bytes()
+	}
+	head << '\r\n'.bytes()
+	return head
+}
+
+// tick_for turns an idle timeout into the hub's timer interval. Half the timeout
+// means the close happens within one timeout of the last traffic, not two.
+fn tick_for(idle time.Duration) time.Duration {
+	if idle <= 0 {
+		return 0
+	}
+	half := idle / 2
+	if half <= 0 {
+		return idle
+	}
+	return half
+}
+
+// new returns the route handler that upgrades a request and attaches the
+// connection to `loop`. The loop is passed explicitly because a handler sees only
+// its `Ctx` and the plugin must not add a field to the core for its own use.
+//
+// A request that fails the handshake gets a plain HTTP response (400, 403 or 426)
+// and no connection is taken. A successful one writes the `101` through the
+// detached connection, so the adapter sends nothing and does not close it, and
+// the hub owns the socket from then on.
+pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
+	return fn [loop, handler] (mut c vix.Ctx) ! {
+		hs := check_handshake(mut c.req, handler)
+		if !hs.ok {
+			c.resp.status(hs.status)
+			if hs.status == 426 {
+				c.resp.set_header(.sec_websocket_version, '13')!
+			}
+			c.resp.text(hs.message)
+			return
+		}
+		request := WsRequest{
+			path:     c.req.path()
+			query:    c.req.query_string()
+			headers:  c.req.headers().clone()
+			protocol: hs.protocol
+		}
+		mut conn := c.detach()!
+		conn.write(handshake_head(hs)) or {
+			conn.close() or {}
+			return
+		}
+		if conn is hub.Conn {
+			hub_conn := conn as hub.Conn
+			mut ws := &Ws{
+				handler: handler
+				request: request
+				pending: []u8{cap: 4096}
+			}
+			ws.decoder.max_message = if handler.max_message > 0 {
+				handler.max_message
+			} else {
+				ws_default_max_message
+			}
+			ws.last_active = time.sys_mono_now()
+			tick := tick_for(handler.idle_timeout)
+			// The attach runs on the loop thread: the caller is a request worker,
+			// and the hub's state is owned by the loop. `post` wakes it, so the
+			// registration is not lost while the loop waits for an event.
+			loop.post(fn [mut ws, hub_conn, tick] (mut h hub.Hub) {
+				h.attach(hub_conn, hub.Handler{
+					on_open:     fn [mut ws] (mut cl hub.Client) {
+						ws.client = &cl
+						ws.opened()
+					}
+					on_data:     fn [mut ws] (mut cl hub.Client, data []u8) {
+						ws.feed(data)
+					}
+					on_close:    fn [mut ws] (mut cl hub.Client) {
+						ws.finished()
+					}
+					on_tick:     fn [mut ws] (mut cl hub.Client) {
+						ws.tick()
+					}
+					on_shutdown: fn [mut ws] (mut cl hub.Client) {
+						ws.shutdown()
+					}
+					tick:        tick
+				}) or {}
+			})
+		} else {
+			conn.close() or {}
+		}
+	}
+}

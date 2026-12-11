@@ -1506,12 +1506,17 @@ fn test_app_stop_closes_a_hub_connection() {
 		r.get('/hub', fn [hub_loop, attached] (mut c vix.Ctx) ! {
 			conn := c.detach()!
 			if conn is hub.Conn {
-				hub_loop.attach(conn, hub.Handler{
-					on_open: fn (mut cl hub.Client) {
-						cl.subscribe('room') or {}
-					}
-				}) or { return }
-				attached <- true
+				hub_conn := conn as hub.Conn
+				// The attach runs on the loop thread: the hub's state belongs to
+				// the loop, and a request worker must not mutate it.
+				hub_loop.post(fn [hub_conn, attached] (mut h hub.Hub) {
+					h.attach(hub_conn, hub.Handler{
+						on_open: fn (mut cl hub.Client) {
+							cl.subscribe('room') or {}
+						}
+					}) or {}
+					attached <- true
+				})
 			}
 		})!
 	})!

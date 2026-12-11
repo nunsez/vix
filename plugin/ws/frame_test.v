@@ -1,0 +1,133 @@
+module ws
+
+// client_frame builds a masked client frame. Every frame a client sends is
+// masked, so the decoder is exercised with the wire shape it actually sees.
+fn client_frame(opcode u8, payload []u8, fin bool) []u8 {
+	mask := [u8(0x37), 0xfa, 0x21, 0x3d]
+	mut out := []u8{cap: payload.len + 8}
+	out << (if fin { u8(0x80) } else { u8(0) }) | opcode
+	if payload.len < 126 {
+		out << 0x80 | u8(payload.len)
+	} else if payload.len <= 65535 {
+		out << 0x80 | 126
+		out << u8(payload.len >> 8)
+		out << u8(payload.len & 0xff)
+	} else {
+		out << 0x80 | 127
+		for i := 7; i >= 0; i-- {
+			out << u8((u64(payload.len) >> (u64(i) * 8)) & 0xff)
+		}
+	}
+	out << mask
+	for i, byte in payload {
+		out << byte ^ mask[i & 3]
+	}
+	return out
+}
+
+fn test_decodes_one_masked_text_frame() {
+	mut d := FrameDecoder{
+		max_message: 64
+	}
+	mut input := client_frame(op_text, 'hello'.bytes(), true)
+	frame := d.decode(mut input)
+	assert frame.kind == .message
+	assert frame.opcode == op_text
+	assert frame.consumed == input.len
+	assert frame.payload == 'hello'.bytes()
+}
+
+fn test_incomplete_frame_is_kept() {
+	mut d := FrameDecoder{
+		max_message: 64
+	}
+	full := client_frame(op_text, 'hello'.bytes(), true)
+	mut input := full[..3].clone()
+	frame := d.decode(mut input)
+	assert frame.kind == .need_more
+	assert frame.consumed == 0
+}
+
+fn test_fragments_are_joined() {
+	mut d := FrameDecoder{
+		max_message: 64
+	}
+	mut first := client_frame(op_text, 'he'.bytes(), false)
+	a := d.decode(mut first)
+	assert a.kind == .need_more
+	assert a.consumed == first.len
+	mut second := client_frame(op_continuation, 'llo'.bytes(), true)
+	b := d.decode(mut second)
+	assert b.kind == .message
+	assert b.opcode == op_text
+	assert b.payload == 'hello'.bytes()
+}
+
+fn test_ping_is_a_control_frame() {
+	mut d := FrameDecoder{
+		max_message: 64
+	}
+	mut input := client_frame(op_ping, 'p'.bytes(), true)
+	frame := d.decode(mut input)
+	assert frame.kind == .control
+	assert frame.opcode == op_ping
+	assert frame.payload == 'p'.bytes()
+}
+
+fn test_a_message_over_the_limit_fails_with_1009() {
+	mut d := FrameDecoder{
+		max_message: 4
+	}
+	mut input := client_frame(op_text, 'hello'.bytes(), true)
+	frame := d.decode(mut input)
+	assert frame.kind == .failure
+	assert frame.close_code == 1009
+}
+
+fn test_invalid_text_fails_with_1007() {
+	mut d := FrameDecoder{
+		max_message: 64
+	}
+	mut input := client_frame(op_text, [u8(0xff), 0xfe], true)
+	frame := d.decode(mut input)
+	assert frame.kind == .failure
+	assert frame.close_code == 1007
+}
+
+fn test_non_canonical_length_fails_with_1002() {
+	mut d := FrameDecoder{
+		max_message: 64
+	}
+	// A two-byte length of 5, which the short form could carry.
+	mut input := [u8(0x81), 0xfe, 0x00, 0x05, 0x37, 0xfa, 0x21, 0x3d, 0x00, 0x00, 0x00, 0x00, 0x00]
+	frame := d.decode(mut input)
+	assert frame.kind == .failure
+	assert frame.close_code == 1002
+}
+
+fn test_server_frame_uses_the_shortest_length() {
+	assert frame_bytes(op_text, 'hi'.bytes()) == [u8(0x81), 0x02, `h`, `i`]
+	big := []u8{len: 200, init: 7}
+	frame := frame_bytes(op_binary, big)
+	assert frame[0] == 0x82
+	assert frame[1] == 126
+	assert frame[2] == 0
+	assert frame[3] == 200
+	assert frame.len == 4 + 200
+}
+
+fn test_truncate_utf8_keeps_a_whole_rune() {
+	assert truncate_utf8('abc'.bytes(), 2).bytestr() == 'ab'
+	// 'é' is two bytes: a cut after the first byte drops the whole rune.
+	assert truncate_utf8('é'.bytes(), 1).len == 0
+	assert truncate_utf8('aé'.bytes(), 2).bytestr() == 'a'
+	assert truncate_utf8('abc'.bytes(), 10).bytestr() == 'abc'
+}
+
+fn test_close_code_validation() {
+	assert close_code_valid(1000)
+	assert close_code_valid(4000)
+	assert !close_code_valid(999)
+	assert !close_code_valid(1005)
+	assert !close_code_valid(5000)
+}

@@ -268,3 +268,37 @@ fn test_a_panicking_on_open_closes_the_connection() ! {
 	mut buf := []u8{len: 1}
 	pair.peer.read(mut buf) or { assert err is io.Eof, 'expected the peer to see the close, got "${err.msg()}"' }
 }
+
+fn test_post_runs_a_closure_on_the_loop() ! {
+	mut h := new(HubOpts{})!
+	defer {
+		h.close()
+	}
+	ran := chan bool{cap: 1}
+	h.post(fn [ran] (mut h Hub) {
+		ran <- true
+	})
+	h.poll_once(0)!
+	got := <-ran
+	assert got, 'the posted closure did not run'
+}
+
+fn test_on_shutdown_writes_before_the_close_handshake() ! {
+	mut h := new(HubOpts{
+		close_timeout: 100 * time.millisecond
+	})!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	h.attach(pair.pub_conn(), Handler{
+		on_shutdown: fn (mut c Client) {
+			c.write_string('bye') or {}
+		}
+	})!
+	h.drain_close()!
+	assert read_n(mut pair.peer, 3)! == 'bye', 'on_shutdown did not write before the handshake'
+}

@@ -105,6 +105,28 @@ pub fn (mut c Client) write_string(s string) ! {
 	return c.enqueue(s.bytes())
 }
 
+// write_owned appends `data` to the output queue without copying it. The caller
+// hands over ownership and must not touch the slice again: the loop sends it and
+// then frees it. It is the path a protocol uses when it has already built the
+// bytes itself, so a frame is not copied twice.
+pub fn (mut c Client) write_owned(data []u8) ! {
+	if data.len == 0 {
+		return
+	}
+	c.ensure_capacity(data.len)!
+	return c.enqueue(data)
+}
+
+// pending_limit returns how many bytes this connection may queue before a write
+// is refused. A caller that builds a message itself checks it before it hands the
+// bytes over, so one oversized message is an error and not a dead connection.
+pub fn (c &Client) pending_limit() int {
+	if isnil(c.hub) {
+		return 0
+	}
+	return c.hub.opts.max_pending_bytes
+}
+
 // ensure_capacity refuses a write that cannot be queued without copying it first,
 // so the over-limit path allocates nothing. `enqueue` repeats the check under the
 // lock the append holds, because the queue can fill between the two.

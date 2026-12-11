@@ -21,6 +21,11 @@ pub:
 	on_close fn (mut c Client) = unsafe { nil }
 	// on_tick runs every `tick`, on the loop thread.
 	on_tick fn (mut c Client) = unsafe { nil }
+	// on_shutdown runs once when the hub is about to close the connection on
+	// shutdown, before the close handshake starts. A protocol uses it to write
+	// its own close frame while the connection is still open; the hub closes the
+	// connection afterwards, so a callback must not call `Client.close`.
+	on_shutdown fn (mut c Client) = unsafe { nil }
 	// tick is how often on_tick runs. Zero disables it.
 	tick time.Duration
 }
@@ -229,6 +234,19 @@ fn (mut h Hub) call_tick(mut c Client) bool {
 		c.handler.on_tick(mut c)
 	}
 	return ok
+}
+
+// call_shutdown runs `on_shutdown` under a recover frame. A panic there is logged
+// and the connection still closes.
+fn (mut h Hub) call_shutdown(mut c Client) {
+	defer {
+		if msg := recover() {
+			eprintln('hub: on_shutdown panicked: ${msg}')
+		}
+	}
+	if c.handler.on_shutdown != unsafe { nil } {
+		c.handler.on_shutdown(mut c)
+	}
 }
 
 // call_close runs `on_close` under a recover frame. A panic there is logged and
