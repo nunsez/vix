@@ -1,5 +1,8 @@
 module main
 
+import crypto.sha256
+import crypto.subtle
+import encoding.base64
 import os
 import vix
 import vix.adapter.fast
@@ -16,12 +19,31 @@ struct State {
 }
 
 // User is the value the auth middleware loads for a session and a handler reads
-// through `auth.user[User](c)`.
+// through `auth.user[User](c)`. The password is stored as a salted hash and never as
+// the text the client sent.
 struct User {
-	id       string
-	email    string
-	name     string
-	password string
+	id            string
+	email         string
+	name          string
+	salt          string
+	password_hash string
+}
+
+// hash_password returns the salted hash the example stores. It shows the shape and not
+// a recommendation: a single SHA-256 is fast, which is exactly what a password hash
+// must not be. A real application uses argon2id or bcrypt, with a per-user salt and a
+// cost factor; the store here is a map in the process, so the example keeps the
+// dependency list empty and says so.
+fn hash_password(salt string, password string) string {
+	return base64.url_encode(sha256.sum('${salt}:${password}'.bytes()))
+}
+
+// password_matches compares the hash of what the client sent with the hash on the user.
+// The comparison is constant time, so the time it takes does not narrow the answer down
+// byte by byte.
+fn password_matches(user User, password string) bool {
+	given := hash_password(user.salt, password)
+	return subtle.constant_time_compare(given.bytes(), user.password_hash.bytes()) == 1
 }
 
 // session_secret is the key the cookie is signed with. An example reads it from the
@@ -34,13 +56,15 @@ fn session_secret() string {
 // build returns the whole application — state, middleware and routes — so a test
 // drives the routes the binary serves. `main` only adds the transport.
 fn build() !&vix.App {
+	salt := 'a-per-user-salt'
 	state := &State{
 		users: {
 			'ada@example.com': User{
-				id:       '1'
-				email:    'ada@example.com'
-				name:     'Ada Lovelace'
-				password: 'analytical-engine'
+				id:            '1'
+				email:         'ada@example.com'
+				name:          'Ada Lovelace'
+				salt:          salt
+				password_hash: hash_password(salt, 'analytical-engine')
 			}
 		}
 	}
@@ -111,7 +135,7 @@ fn login_submit(mut c vix.Ctx) ! {
 	user := app.users[email] or {
 		return vix.fail(status: 401, code: 'bad_credentials', message: 'wrong email or password')
 	}
-	if user.password != password {
+	if !password_matches(user, password) {
 		return vix.fail(status: 401, code: 'bad_credentials', message: 'wrong email or password')
 	}
 	auth.login(mut c, user.id)!
