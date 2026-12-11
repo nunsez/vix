@@ -105,9 +105,7 @@ pub fn (mut p Pool) submit(job Job) ! {
 // `close_until`.
 pub fn (mut p Pool) close() {
 	p.shutdown()
-	for stdatomic.load_u64(&p.finished) < u64(p.opts.workers) {
-		time.sleep(1 * time.millisecond)
-	}
+	p.wait(0)
 }
 
 // close_until is `close` with a deadline: it returns true when every worker finished
@@ -116,8 +114,13 @@ pub fn (mut p Pool) close() {
 // to exit either way and an unbounded wait would hang it.
 pub fn (mut p Pool) close_until(deadline u64) bool {
 	p.shutdown()
+	return p.wait(deadline)
+}
+
+// wait blocks until every worker has returned. A `deadline` of zero means no deadline.
+fn (mut p Pool) wait(deadline u64) bool {
 	for stdatomic.load_u64(&p.finished) < u64(p.opts.workers) {
-		if time.sys_mono_now() >= deadline {
+		if deadline != 0 && u64(time.sys_mono_now()) >= deadline {
 			left := u64(p.opts.workers) - stdatomic.load_u64(&p.finished)
 			eprintln('${err_prefix}${left} of ${p.opts.workers} workers outlived the shutdown deadline')
 			return false
