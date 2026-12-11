@@ -392,6 +392,32 @@ process at startup instead of at the first request that needs it. A test calls t
 through the `build` it already uses, so a broken deployment fails the same way in both. See
 [`examples/config`](examples/config/main.v).
 
+## Background work
+
+A handler that waits on a slow call blocks a worker of the adapter for the whole call. The
+application owns a bounded worker pool for that work, and the request answers as soon as the job
+is queued:
+
+```v
+workers := app.pool(workers: 8)!
+
+app.routes(fn [workers] (mut r vix.Router) ! {
+	r.post('/signup', fn [workers] (mut c vix.Ctx) ! {
+		id := c.req.form()!.value('id') or { '' }
+		workers.submit(fn [db, id] () ! {
+			db.send_welcome(id)!
+		}) or { return vix.fail(status: 503, code: 'busy') }
+		c.resp.status(202).text('queued')
+	})!
+})!
+```
+
+`submit` never waits: a full queue is an error, which is the backpressure — answer 503, or drop the
+job, but do not grow the process. A job that panics or returns an error is logged and the worker
+takes the next one. `App.stop` closes the pool after the requests have drained, inside the same
+`shutdown_timeout`, and reports a job that outlives the deadline instead of waiting for it. There
+is no handle to await: a job reports back through a channel of its own or through the hub.
+
 ## Panic recovery
 
 A panic in a handler does not reach the transport: the dispatcher catches it, logs it and

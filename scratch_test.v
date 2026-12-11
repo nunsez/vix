@@ -122,7 +122,7 @@ fn test_scratch_leases_a_slot_per_request() {
 	assert probe.slots.len == 2, 'expected 2 recorded slots, got ${probe.slots.len}'
 	assert probe.slots[0] != probe.slots[1], 'two concurrent requests must not share a slot'
 	assert probe.created == 2, 'expected 2 slots for 2 concurrent requests, got ${probe.created}'
-	assert app.pool.idle.len == 2, 'both slots must be back in the pool'
+	assert app.scratch_pool.idle.len == 2, 'both slots must be back in the pool'
 }
 
 fn test_scratch_resets_scratch_on_each_request() {
@@ -145,7 +145,7 @@ fn test_scratch_resets_scratch_on_each_request() {
 	for i in 0 .. 3 {
 		resp := app.serve(worker_request())
 		assert resp.status == 200, 'request ${i}: expected 200, got ${resp.status}'
-		assert app.pool.idle.len == 1, 'request ${i}: the slot must be back in the pool'
+		assert app.scratch_pool.idle.len == 1, 'request ${i}: the slot must be back in the pool'
 	}
 	assert probe.created == 1, 'a returned slot must be leased again, not recreated'
 	assert probe.seen.len == 3, 'expected 3 observations, got ${probe.seen.len}'
@@ -185,8 +185,8 @@ fn test_scratch_defaults_to_a_zero_value() {
 	probe := &ScratchProbe{}
 	app := new(probe)
 	key := app.scratch[ScratchBuf]()
-	assert app.pool.factories.len == 1, 'the default path must still register one factory'
-	created := app.pool.factories[0]()
+	assert app.scratch_pool.factories.len == 1, 'the default path must still register one factory'
+	created := app.scratch_pool.factories[0]()
 	assert created is ScratchBuf, 'the default factory must build the registered type'
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
@@ -199,7 +199,7 @@ fn test_scratch_defaults_to_a_zero_value() {
 	})!
 	resp := app.serve(worker_request())
 	assert resp.status == 200, 'expected 200, got ${resp.status}'
-	assert app.pool.idle.len == 1, 'the slot must be back in the pool'
+	assert app.scratch_pool.idle.len == 1, 'the slot must be back in the pool'
 }
 
 fn test_scratch_without_a_leased_slot_panics() {

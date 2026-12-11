@@ -2517,12 +2517,36 @@ v -prod build examples/...   # the example each phase adds
 
 **Files:** `pool/{pool.v,pool_test.v}`, `app.v`, `benchmarks/`, tests.
 
-- [ ] **18.1 The pool** (D146)
+- [x] **18.1 The pool** (D146)
   `pool.new(PoolOpts) !&Pool`, `submit(fn () !) !`, `close()`, a per-job recover frame, a bounded
   queue and the 4096-worker ceiling.
-- [ ] **18.2 The application owns it**
+
+  **Done when:** a full queue returns an error instead of hanging, a panicking job does not stop
+  the pool, and a queued job is drained by `close`. — met by `pool/pool_test.v` (13 tests, eight
+  consecutive runs green).
+
+  Delivered as `pool/pool.v`. The queue is a `chan Job` of capacity `queue` and `submit` uses
+  `try_push`, so a full queue is an error and never a wait. `queue` must be at least 1: with an
+  unbuffered channel `try_push` fails whenever a worker happens not to be receiving at that
+  instant, which made the first version flaky under test. `workers: 0` resolves to
+  `runtime.nr_cpus()` and anything over 4096 is refused. A worker that panics or returns an error
+  logs it and takes the next job.
+- [x] **18.2 The application owns it**
   `App.pool(opts) !&pool.Pool`, closed by `App.stop` after the hub under the same
   `shutdown_timeout`, with a stuck job reported instead of waited for.
+
+  **Done when:** `stop` closes the pool and a submit afterwards is an error, and a second
+  `App.pool` is refused. — met by the two pool tests in `app_test.v`.
+
+  Delivered in `app.v`. The pool is closed at the end of `settle`, after the requests have drained
+  and the detached handlers have returned, so a job submitted by an in-flight handler still runs
+  and still gets the rest of the deadline. The wait is bounded by `Pool.close_until(deadline)`, a
+  second public method next to `close()` with one named consumer — `App.stop` — because D146
+  asks the application to bound the wait and a single `close()` cannot both join and be bounded. The
+  private scratch pool of phase 5 was renamed from `pool` to `scratch_pool` so the new public
+  method could take the name the plan gives it; the rename is private and `Ctx.scratch[T]` is
+  unchanged. `benchmarks/ctx.v` and `benchmarks/middleware.v` were re-run after the change and
+  moved by nothing (middleware: 9 ns/op for three layers, unchanged).
 - [ ] **18.3 The numbers**
   A hub benchmark with a 50 ms blocking job per message keeps the loop's p99 unchanged; the row
   is an `E*` entry.

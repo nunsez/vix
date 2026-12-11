@@ -4,6 +4,7 @@ import os
 import sync
 import sync.stdatomic
 import time
+import vix.pool
 
 // signal_poll_interval is how often the watcher asks whether a termination
 // signal arrived. A signal handler runs in a signal context, where only an
@@ -30,14 +31,18 @@ mut:
 	opts           Options
 	limits         Limits        // resolved once, so a request reads no defaults
 	multipart      MultipartOpts // resolved once, so the parser reads no defaults
-	pool           ScratchPool
-	inflight       u64 // concurrency slots in use, changed with atomics
-	stopping       u64 // 1 once a shutdown started; new requests are refused
-	signaled       u64 // 1 once a termination signal arrived
-	running        u64 // 1 while `run` serves, read by the signal watcher
-	serving        u64 // 1 between `run` taking the adapter and releasing it
-	env            Env // resolved run mode, read by the error renderer
-	server         Server
+	scratch_pool   ScratchPool
+	// worker_pool is the pool phase 18 adds: a handler submits a blocking job to it
+	// and `stop` closes it under the same deadline as the rest of the shutdown. It
+	// is nil until `App.pool` creates it.
+	worker_pool &pool.Pool = unsafe { nil }
+	inflight    u64 // concurrency slots in use, changed with atomics
+	stopping    u64 // 1 once a shutdown started; new requests are refused
+	signaled    u64 // 1 once a termination signal arrived
+	running     u64 // 1 while `run` serves, read by the signal watcher
+	serving     u64 // 1 between `run` taking the adapter and releasing it
+	env         Env // resolved run mode, read by the error renderer
+	server      Server
 	// hub_loop is the optional event loop of phase 9, opaque to the core: the
 	// platform glue in `app_hub_bsd.v`/`app_hub_linux.v` owns the `hub.Hub` and
 	// fills the three calls. It is nil until `hub` creates it, and `run` starts it
@@ -89,6 +94,34 @@ fn (a &App) check_open(what string) {
 	if stdatomic.load_u64(&a.serving) != 0 {
 		panic('vix: ${what} while the server is running; register before run')
 	}
+}
+
+// pool starts a worker pool owned by the application and returns it. A handler
+// submits a blocking job — a mail, an image, a slow third-party call — to the pool and
+// answers, so the request path never waits on it:
+//
+//	workers := app.pool(workers: 8)!
+//	app.routes(fn [workers] (mut r Router) ! {
+//		r.post('/signup', fn [workers] (mut c Ctx) ! {
+//			workers.submit(fn [db, id] () ! {
+//				db.send_welcome(id)!
+//			}) or { return fail(status: 503, code: 'busy') }
+//			c.resp.status(202).text('queued')
+//		})!
+//	})!
+//
+// One pool per application: a second call is an error, because two pools are two
+// queues and two sets of workers nobody sized. `stop` closes the pool after the
+// requests have drained, inside the same `shutdown_timeout`, and a job that outlives
+// the deadline is reported instead of waited for.
+pub fn (mut a App) pool(opts pool.PoolOpts) !&pool.Pool {
+	a.check_open('App.pool')
+	if a.worker_pool != unsafe { nil } {
+		return error('vix: App.pool was already called; an application owns one pool')
+	}
+	workers := pool.new(opts)!
+	a.worker_pool = workers
+	return workers
 }
 
 // routes registers the routes of the application. The closure returns an error,
@@ -352,7 +385,7 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 			return &T{}
 		}
 	}
-	return a.pool.register(factory)
+	return a.scratch_pool.register(factory)
 }
 
 // run serves the application with `server` and returns when the adapter stops.
@@ -455,9 +488,23 @@ fn (mut a App) settle() ! {
 			failure = err
 		}
 	}
+	a.stop_pool(deadline)
 	if err := failure {
 		return err
 	}
+}
+
+// stop_pool closes the worker pool: it refuses new jobs, lets the queued ones run and
+// waits for the workers inside the shutdown deadline. A job that outlives it is
+// reported by the pool and not waited for, for the same reason a request that does:
+// the process is about to exit.
+fn (mut a App) stop_pool(deadline u64) {
+	if a.worker_pool == unsafe { nil } {
+		return
+	}
+	mut workers := a.worker_pool
+	a.worker_pool = unsafe { nil }
+	workers.close_until(deadline)
 }
 
 // stop_hub asks the loop to close its connections with the close handshake and
@@ -585,15 +632,15 @@ fn (a &App) core_setup() Middleware {
 				a.release()
 			}
 			c.req.deadline = time.sys_mono_now() + u64(limits.request_timeout)
-			mut pool := &a.pool
+			mut scratch := &a.scratch_pool
 			// The release is registered before the lease, so a slot factory that panics
 			// still returns the slot the pool may have taken. A nil pointer is the no-key
 			// case.
 			defer {
-				pool.release(c.req.scratch_ptr)
+				scratch.release(c.req.scratch_ptr)
 				c.req.scratch_ptr = unsafe { nil }
 			}
-			c.req.scratch_ptr = pool.lease()
+			c.req.scratch_ptr = scratch.lease()
 			next(mut c)!
 		}
 	}

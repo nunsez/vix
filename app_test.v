@@ -1,5 +1,7 @@
 module vix
 
+import time
+
 // TestApp is the user's application struct: the state every request shares.
 @[heap]
 struct TestApp {
@@ -763,4 +765,48 @@ fn test_registration_after_run_is_refused() {
 		app.configure(Options{ addr: ':0' })
 	})
 	assert configured, 'App.configure while the server is running must panic'
+}
+
+// wait_for_job returns true when `ch` yields within a second, so a test fails instead
+// of hanging when a job never runs.
+fn wait_for_job(ch chan int) bool {
+	for _ in 0 .. 1000 {
+		mut v := 0
+		if ch.try_pop(mut v) == .success {
+			return true
+		}
+		time.sleep(1 * time.millisecond)
+	}
+	return false
+}
+
+fn test_pool_runs_a_job_and_stop_closes_it() {
+	mut app := new(&TestApp{
+		db: &TestDB{}
+	})
+	workers := app.pool(workers: 1)!
+	done := chan int{cap: 1}
+	workers.submit(fn [done] () ! {
+		done <- 1
+	})!
+	assert wait_for_job(done), 'the job never ran'
+	app.stop()!
+	workers.submit(fn () ! {}) or {
+		assert err.msg().contains('closed'), err.msg()
+		return
+	}
+	assert false, 'a submit after stop must be an error'
+}
+
+fn test_a_second_pool_is_an_error() {
+	mut app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.pool(workers: 1)!
+	app.pool(workers: 1) or {
+		assert err.msg().contains('one pool'), err.msg()
+		app.stop() or {}
+		return
+	}
+	assert false, 'a second pool must be an error'
 }
