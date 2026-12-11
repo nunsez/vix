@@ -283,6 +283,12 @@ renders a 500 through `App.error_handler`, so a nil dereference cannot take the 
 The log line names the method and the matched route pattern. There is no stack trace to log,
 because `recover()` returns only the message.
 
+In `VIX_ENV=dev` the HTML error page carries what the log line does — the method, the target,
+the matched route pattern and the request id the response carries — and a 404 lists the three
+registered patterns the path was closest to. Request headers are not on it, and a 5xx page says
+that a stack trace is not available instead of showing a truncated one. Outside dev the page is
+the status and the code, nothing more.
+
 A group that needs its own answer installs a frame of its own. It runs inside the chain, so it
 catches first and **replaces** `App.error_handler` for the routes below it:
 

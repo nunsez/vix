@@ -81,12 +81,15 @@ fn status_kind(status int) string {
 	return if status >= 500 { 'server' } else { 'client' }
 }
 
-// RenderOpts configures render: the request's `Accept` header and the run mode.
+// RenderOpts configures render: the request's `Accept` header, the run mode and,
+// in dev, the request identity the page shows. `req` is zero outside dev, so a
+// production render carries no facts and reads no route table.
 @[params]
 struct RenderOpts {
 pub:
 	accept string
 	env    Env
+	req    DevRequest
 }
 
 // Problem is the `application/problem+json` body. `message` is omitted in prod.
@@ -117,7 +120,13 @@ fn render(err IError, opts RenderOpts) Reply {
 	}
 	message := if opts.env == .dev { e.message } else { '' }
 	return match error_format(opts.accept) {
-		.html { render_html(e, message) }
+		.html {
+			if opts.env == .dev {
+				render_dev_html(e, message, opts.req)
+			} else {
+				render_html(e)
+			}
+		}
 		.problem { render_problem(e, message) }
 		.text { render_text(e, message) }
 	}
@@ -146,7 +155,9 @@ pub fn (mut c Ctx) render_error(err IError) {
 	}
 	c.resp.content_type_set = false
 	env := if isnil(c.req.app_ptr) { Env.dev } else { c.req.app_ptr.env }
-	out := render(err, accept: c.req.header(.accept), env: env)
+	accept := c.req.header(.accept)
+	page := dev_request(mut c, env)
+	out := render(err, accept: accept, env: env, req: page)
 	c.resp.status = out.status
 	c.resp.body = out.body
 	c.resp.content_type = out.content_type
@@ -213,10 +224,10 @@ fn render_text(e HttpError, message string) Reply {
 	}
 }
 
-// render_html writes a minimal error page. The code and the message are escaped
-// because both can come from user input, and in prod the message is empty so
-// the page says only that the request failed.
-fn render_html(e HttpError, message string) Reply {
+// render_html writes the production error page: the status and the code, both
+// escaped, and nothing a handler wrote. The message is not on it, because outside
+// dev the client learns the code and the log carries the rest.
+fn render_html(e HttpError) Reply {
 	code := html.escape(e.code)
 	mut sb := strings.new_builder(256)
 	sb.write_string('<!doctype html>\n<html><head><meta charset="utf-8"><title>')
@@ -225,12 +236,7 @@ fn render_html(e HttpError, message string) Reply {
 	sb.write_string('</title></head><body><h1>')
 	sb.write_decimal(e.status)
 	sb.write_string2(' ', code)
-	sb.write_string('</h1>')
-	if message != '' {
-		sb.write_string2('<p>', html.escape(message))
-		sb.write_string('</p>')
-	}
-	sb.write_string('</body></html>\n')
+	sb.write_string('</h1></body></html>\n')
 	return Reply{
 		status:       e.status
 		body:         Text{

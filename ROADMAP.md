@@ -2392,16 +2392,27 @@ v -prod build examples/...   # the example each phase adds
 
 **Files:** `error.v`, `error_dev.v` (new), tests, `README.md`.
 
-- [ ] **15.1 The page** (D159)
-  In `dev` only, the rendered error page carries the request id, the method, the target, the
-  matched route pattern and name, and for a 404 the three closest registered patterns by edit
-  distance. No request headers: `cookie` and `authorization` would land on a page. A stack trace
-  is not available — `recover()` returns only the message and the frames are already unwound —
-  so the page says so instead of pretending.
+- [x] **15.1 The page** (D159)
+  In `dev` only, the rendered error page carries the request id, the method, the target and the
+  matched route pattern, and for a 404 the three closest registered patterns by edit distance.
+  No request headers: `cookie` and `authorization` would land on a page. A stack trace is not
+  available — `recover()` returns only the message and the frames are already unwound — so the
+  page says so instead of pretending.
 
   **Done when:** a dev 500 page names the route and the request id, a prod page keeps the status
   and the code only, a 404 suggests a near pattern, and a page built from a message with HTML in
-  it is escaped.
+  it is escaped. — met by `error_test.v`.
+
+  Delivered as `error_dev.v` plus the `RenderOpts.req` field and the `render_error` call that
+  fills it: `DevRequest{method, target, path, route, request_id, routes}` is the zero value
+  outside dev, so the production path reads no route table and pays one comparison. The id is
+  read from the response header `X-Request-Id`, the name the bundled middleware writes, because
+  a generated id exists only in the response. Suggestions compare the request path with the
+  pattern's shape segment by segment, so a placeholder costs nothing: with a whole-string
+  distance, `/userz/42` against `/users/{id}` spent its budget on the concrete `42` and was never
+  suggested. The row is not added to the response header list, because the page lists no headers
+  at all. `render_html` lost its message parameter: it is now the production page, and the dev
+  page replaced the branch that used it.
 
   **Public API:** none.
 
@@ -2914,6 +2925,7 @@ the row is a plan, not a decision.
 | D156 the test client can seed the cookie jar | 7c.9 |
 | D157 the per-worker scratch is `kit.Worker`, so an adapter derives the `-prealloc` lifecycle | 12.2 |
 | D158 the route table is a read-only snapshot of the registration and it carries the method | 14.1 |
+| D159 a dev error page shows the request identity and the near patterns of a 404 | 15.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

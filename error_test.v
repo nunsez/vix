@@ -234,3 +234,130 @@ fn test_render_error_reads_the_request_accept_header() {
 	assert c.resp.content_type == content_type_problem, c.resp.content_type
 	assert response_text(c.resp.snapshot()).contains('"code":"not_found"'), response_text(c.resp.snapshot())
 }
+
+// DevPageApp is the application struct of the dev-page tests, so this file
+// compiles on its own as well as inside the package.
+@[heap]
+struct DevPageApp {}
+
+fn dev_page_handler(mut c Ctx) ! {
+	c.resp.text('ok')
+}
+
+// dev_page_app returns an application with a route table a 404 can be matched
+// against.
+fn dev_page_app(env Env) !&App {
+	mut app := new(&DevPageApp{})
+	app.env = env
+	app.routes(fn (mut r Router) ! {
+		r.get('/users', dev_page_handler)!
+		r.get('/users/{id}', dev_page_handler, name: 'user')!
+		r.get('/health', dev_page_handler)!
+	})!
+	return app
+}
+
+// dev_ctx returns a context that belongs to `app` and carries a raw request, which
+// is what the dev page reads its facts from.
+fn dev_ctx(app &App, path string) Ctx {
+	mut c := Ctx{}
+	c.req.app_ptr = app
+	c.req.method = .get
+	c.req.raw = &RawRequest{
+		method:  'GET'.bytes()
+		path:    path.bytes()
+		headers: 'Accept: text/html\r\n'.bytes()
+	}
+	return c
+}
+
+fn test_dev_page_shows_the_request_identity() {
+	app := dev_page_app(.dev)!
+	mut c := dev_ctx(app, '/users/42')
+	c.resp.keep_header_custom('X-Request-Id', 'id-7') or {}
+	c.req.route = '/users/{id}'
+	c.render_error(fail(status: 500, code: 'internal', message: 'boom'))
+	value := response_text(c.resp.snapshot())
+	assert value.contains('<dt>Method</dt><dd>GET</dd>'), value
+	assert value.contains('<dt>Target</dt><dd>/users/42</dd>'), value
+	assert value.contains('<dt>Route</dt><dd>/users/{id}</dd>'), value
+	assert value.contains('<dt>Request id</dt><dd>id-7</dd>'), value
+	assert value.contains('boom'), value
+	assert value.contains('No stack trace'), value
+}
+
+fn test_dev_page_suggests_a_near_pattern_on_a_404() {
+	app := dev_page_app(.dev)!
+	mut c := dev_ctx(app, '/userz/42')
+	c.render_error(fail(status: 404, code: 'not_found', message: 'no route'))
+	value := response_text(c.resp.snapshot())
+	assert value.contains('<h2>Did you mean</h2>'), value
+	assert value.contains('/users/{id}'), value
+	assert !value.contains('No stack trace'), value
+}
+
+fn test_dev_page_escapes_the_request_target() {
+	app := dev_page_app(.dev)!
+	mut c := dev_ctx(app, '/users/<script>alert(1)</script>')
+	c.render_error(fail(status: 404, code: 'not_found', message: 'no route'))
+	value := response_text(c.resp.snapshot())
+	assert value.contains('&lt;script&gt;'), value
+	assert !value.contains('<script>'), value
+}
+
+fn test_dev_page_omits_suggestions_outside_a_404() {
+	app := dev_page_app(.dev)!
+	mut c := dev_ctx(app, '/userz/42')
+	c.render_error(fail(status: 403, code: 'forbidden', message: 'nope'))
+	value := response_text(c.resp.snapshot())
+	assert !value.contains('Did you mean'), value
+}
+
+fn test_prod_page_carries_no_facts() {
+	app := dev_page_app(.prod)!
+	mut c := dev_ctx(app, '/users/42')
+	c.req.route = '/users/{id}'
+	c.render_error(fail(status: 500, code: 'internal', message: 'secret detail'))
+	value := response_text(c.resp.snapshot())
+	assert value.contains('500 internal'), value
+	assert !value.contains('secret detail'), value
+	assert !value.contains('<dl>'), value
+	assert !value.contains('/users/42'), value
+}
+
+fn test_suggest_routes_orders_by_distance_and_caps() {
+	mut routes := []RouteInfo{}
+	for path in ['/users', '/userss', '/usersz', '/user', '/health'] {
+		routes << RouteInfo{
+			method: .get
+			path:   path
+		}
+	}
+	suggestions := suggest_routes(routes, '/users')
+	assert suggestions.len == max_suggestions, '${suggestions.len}'
+	assert suggestions[0].path == '/users'
+	assert suggest_routes(routes, '/nothing-like-it').len == 0
+	assert suggest_routes(routes, '').len == 0
+}
+
+fn test_route_shape_replaces_each_placeholder() {
+	assert route_shape('/users/{id}') == '/users/*'
+	assert route_shape('/files/{*rest}') == '/files/*'
+	assert route_shape('/health') == '/health'
+	assert route_shape('/') == '/'
+}
+
+fn test_route_distance_costs_nothing_for_a_placeholder() {
+	assert route_distance('/users/*', '/users/42', 2) == 0
+	assert route_distance('/users/*', '/userz/42', 2) == 1
+	assert route_distance('/users/*', '/health/42', 2) == 3
+	assert route_distance('/users', '/users/42', 2) == 3
+}
+
+fn test_edit_distance_stops_past_the_limit() {
+	assert edit_distance('/users', '/users', 2) == 0
+	assert edit_distance('/users', '/userz', 2) == 1
+	assert edit_distance('/users', '/user', 2) == 1
+	assert edit_distance('/users', '/health', 2) == 3
+	assert edit_distance('/users', '/completely/different', 2) == 3
+}
