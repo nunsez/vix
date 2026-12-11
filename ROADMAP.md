@@ -2422,10 +2422,29 @@ v -prod build examples/...   # the example each phase adds
 
 **Files:** `middleware/session/`, `middleware/csrf/`, `examples/auth/`, tests.
 
-- [ ] **16.1 Session** (D160)
+- [x] **16.1 Session** (D160)
   A `Store` interface and a signed-cookie store as the default: HMAC-SHA256, base64url, a `ttl`,
   `rotate()` against fixation. The session lives in the request state (`Request.set`), never in a
-  new `Ctx` field, and is reached through `session.current(mut c)`.
+  new `Ctx` field, and is reached through `session.current(c)`.
+
+  **Done when:** a test client logs in and keeps the session across requests, a rotated session
+  invalidates the old value, a forged cookie and an expired one both start a new session, a
+  handler that changes nothing writes no cookie, and a route without the middleware fails with a
+  message that names the state key. — met by `middleware/session/session_test.v`.
+
+  Delivered as `middleware/session/{session.v,store.v}`. The cookie value is
+  `v1.<payload>.<signature>`, both parts base64url, and the version prefix is inside the signed
+  text. The payload is JSON of `{iat, data}`, so the expiry is checked without a second field in
+  the cookie. `Store` methods take `&self` and `MemoryStore` keeps its map, its lock and its
+  counter behind a `&MemoryState`: the middleware captures one store value and calls it from every
+  request thread, so a `mut` capture would be a shared value the compiler cannot protect. The
+  cookie is written after a successful handler and only when the data changed, so a visitor who
+  never logs in carries none; the price is that a session that changes during a failed request is
+  not saved.
+  `Opts.secure` defaults to `true`, because the opposite default is a session cookie on plain HTTP.
+  The cookie store refuses a value over 4096 bytes, the size a browser accepts, so a session that
+  grew too large fails with a 500 that names the size instead of a cookie the client drops
+  silently.
 - [ ] **16.2 CSRF** (D161)
   A token bound to the session, checked on every unsafe method from `X-CSRF-Token` or the
   `_csrf_token` form field, answered as a 403 `csrf`. A missing session middleware is a clear
@@ -2926,6 +2945,7 @@ the row is a plan, not a decision.
 | D157 the per-worker scratch is `kit.Worker`, so an adapter derives the `-prealloc` lifecycle | 12.2 |
 | D158 the route table is a read-only snapshot of the registration and it carries the method | 14.1 |
 | D159 a dev error page shows the request identity and the near patterns of a 404 | 15.1 |
+| D160 a session is request-scoped state behind a `Store`, and the cookie store is the default | 16.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 

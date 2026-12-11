@@ -276,6 +276,42 @@ error response. Installed with `app.use`, it covers every request, a 404 include
 group, only the group's matched routes. `header:` names another header, and `vix.uuidv7` is the
 generator the middleware uses if you need ids of your own.
 
+## Sessions
+
+A session is the data one client carries between requests. The middleware loads it from the
+request cookie, hands it to the handler through `session.current`, and writes the cookie back
+only when the handler changed something:
+
+```v
+import vix.middleware.session
+
+store := session.CookieStore.new(secret: os.getenv('SESSION_SECRET'))!
+app.use(session.new(store))
+
+fn login(mut c vix.Ctx) ! {
+	mut s := session.current(c)!
+	s.set('user_id', '42')
+	s.rotate() // a new identity, so a pre-login session id cannot be reused
+	c.resp.redirect(c.path_for(Route.dashboard, {})!)!
+}
+
+fn dashboard(mut c vix.Ctx) ! {
+	s := session.current(c)!
+	c.resp.text('user ${s.get_or('user_id', 'anonymous')}')
+}
+```
+
+`CookieStore` signs the whole payload with HMAC-SHA256 and puts it in the cookie: the client can
+read it, so it holds identifiers, not secrets. `MemoryStore` keeps the data in the process and
+sends only an id — it is the store for a test and for one process that may lose its sessions on
+restart. Both reject a value they did not write, and a forged or expired cookie starts a new
+session instead of failing the request.
+
+`Opts.secure` defaults to `true`, so a development server on plain HTTP passes `secure: false`.
+`rotate()` is what a login and a logout call: the store then issues a new identity. A session
+that changes during a request that fails is not saved, because the error renderer replaces the
+response.
+
 ## Panic recovery
 
 A panic in a handler does not reach the transport: the dispatcher catches it, logs it and

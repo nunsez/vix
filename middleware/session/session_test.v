@@ -1,0 +1,299 @@
+module session
+
+import time
+import vix
+import vix.test
+
+// SessionState is the application struct the tests hand to `vix.new`. The
+// middleware needs an application to run in and nothing else.
+struct SessionState {}
+
+// Clock is a clock a test advances itself, so an expiry is exercised without
+// sleeping.
+struct Clock {
+mut:
+	now i64 = 1_700_000_000
+}
+
+// clock_fn returns the function the stores read time from. The closure captures the
+// pointer, so a test that moves the clock moves what the store sees.
+fn clock_fn(clock &Clock) fn () i64 {
+	return fn [clock] () i64 {
+		return clock.now
+	}
+}
+
+// session_app builds an application with the middleware installed globally and the
+// routes the tests drive.
+fn session_app(store Store, opts Opts) !&vix.App {
+	app := vix.new(&SessionState{})
+	app.use(new(store, opts))
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/login', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.set('user_id', '42')
+			s.rotate()
+			c.resp.text('logged in')
+		})!
+		r.get('/me', fn (mut c vix.Ctx) ! {
+			s := current(c)!
+			c.resp.text(s.get_or('user_id', 'anonymous'))
+		})!
+		r.get('/logout', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.clear()
+			s.rotate()
+			c.resp.text('bye')
+		})!
+		r.get('/nothing', fn (mut c vix.Ctx) ! {
+			c.resp.text('nothing')
+		})!
+		r.get('/new', fn (mut c vix.Ctx) ! {
+			s := current(c)!
+			c.resp.text(if s.is_new() { 'new' } else { 'returning' })
+		})!
+	})!
+	return app
+}
+
+// cookie_store builds a signed-cookie store with a fixed clock.
+fn cookie_store(clock &Clock, ttl time.Duration) !CookieStore {
+	return CookieStore.new(
+		secret: 'a-test-secret'
+		ttl:    ttl
+		now:    clock_fn(clock)
+	)
+}
+
+fn test_a_handler_that_does_not_touch_the_session_writes_no_cookie() {
+	mut clock := &Clock{}
+	app := session_app(cookie_store(clock, time.hour)!, Opts{})!
+	mut client := test.new(app)
+	r := client.get('/nothing')
+	assert r.cookies().len == 0, 'expected no cookie, got ${r.cookies().len}'
+}
+
+fn test_login_writes_a_cookie_and_the_next_request_carries_it() {
+	mut clock := &Clock{}
+	app := session_app(cookie_store(clock, time.hour)!, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	login := client.get('/login')
+	cookies := login.cookies()
+	assert cookies.len == 1, 'expected one cookie, got ${cookies.len}'
+	assert cookies[0].name == 'vix_session'
+	assert cookies[0].value.starts_with('v1.')
+	assert client.get('/me').text() == '42'
+	assert client.get('/new').text() == 'returning'
+}
+
+fn test_the_cookie_carries_the_attributes_a_session_needs() {
+	mut clock := &Clock{}
+	app := session_app(cookie_store(clock, time.hour)!, Opts{})!
+	mut client := test.new(app)
+	cookie := client.get('/login').cookies()[0]
+	assert cookie.secure, 'expected Secure'
+	assert cookie.http_only, 'expected HttpOnly'
+	assert cookie.raw.contains('SameSite=Lax'), cookie.raw
+	assert cookie.path == '/', cookie.path
+}
+
+fn test_a_forged_cookie_starts_a_new_session() {
+	mut clock := &Clock{}
+	app := session_app(cookie_store(clock, time.hour)!, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	client.set_cookie('vix_session', 'v1.eyJpYXQiOjF9.not-a-signature')
+	assert client.get('/me').text() == 'anonymous'
+}
+
+fn test_an_expired_cookie_starts_a_new_session() {
+	mut clock := &Clock{}
+	app := session_app(cookie_store(clock, time.hour)!, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	client.get('/login')
+	assert client.get('/me').text() == '42'
+	clock.now += 2 * 3600
+	assert client.get('/me').text() == 'anonymous'
+}
+
+fn test_logout_clears_the_session_and_rotates_the_identity() {
+	mut clock := &Clock{}
+	app := session_app(cookie_store(clock, time.hour)!, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	before := client.get('/login').cookies()[0].value
+	assert client.get('/me').text() == '42'
+	after := client.get('/logout').cookies()[0].value
+	assert after != before, 'expected a new cookie value after a rotation'
+	assert client.get('/me').text() == 'anonymous'
+}
+
+fn test_the_memory_store_sends_only_an_id() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	cookie := client.get('/login').cookies()[0].value
+	assert !cookie.contains('42'), 'the value of a server-side session must not be in the cookie'
+	assert client.get('/me').text() == '42'
+}
+
+fn test_the_memory_store_rotates_to_a_new_id() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	first := client.get('/login').cookies()[0].value
+	second := client.get('/login').cookies()[0].value
+	assert first != second, 'expected a new id after a rotation, got "${first}" twice'
+	assert client.get('/me').text() == '42'
+}
+
+fn test_the_memory_store_expires_an_entry() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	client.get('/login')
+	clock.now += 2 * 3600
+	assert client.get('/me').text() == 'anonymous'
+}
+
+fn test_current_without_the_middleware_is_an_error() {
+	app := vix.new(&SessionState{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/me', fn (mut c vix.Ctx) ! {
+			s := current(c)!
+			c.resp.text(s.get_or('user_id', 'anonymous'))
+		})!
+	})!
+	mut client := test.new(app)
+	r := client.get('/me')
+	assert r.status() == 500, 'expected 500, got ${r.status()}'
+	assert r.text().contains('no state value under key'), r.text()
+}
+
+fn test_a_missing_key_and_an_empty_value_are_different_answers() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := vix.new(&SessionState{})
+	app.use(new(store, Opts{}))
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/empty', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.set('blank', '')
+			c.resp.text('ok')
+		})!
+		r.get('/read', fn (mut c vix.Ctx) ! {
+			s := current(c)!
+			missing := s.get('blank') == none
+			empty := s.get_or('blank', 'fallback') == ''
+			c.resp.text('missing=${missing} empty=${empty}')
+		})!
+		r.get('/delete', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.delete('blank')
+			c.resp.text('ok')
+		})!
+	})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	assert client.get('/read').text() == 'missing=true empty=false'
+	client.get('/empty')
+	assert client.get('/read').text() == 'missing=false empty=true'
+	client.get('/delete')
+	assert client.get('/read').text() == 'missing=true empty=false'
+}
+
+fn test_delete_of_an_absent_key_writes_no_cookie() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := vix.new(&SessionState{})
+	app.use(new(store, Opts{}))
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/delete', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.delete('absent')
+			c.resp.text('ok')
+		})!
+	})!
+	mut client := test.new(app)
+	assert client.get('/delete').cookies().len == 0
+}
+
+fn test_the_cookie_store_rejects_an_empty_secret() {
+	CookieStore.new(secret: '') or {
+		assert err.msg().contains('secret'), err.msg()
+		return
+	}
+	assert false, 'an empty secret must be an error'
+}
+
+fn test_the_cookie_store_rejects_a_non_positive_ttl() {
+	CookieStore.new(secret: 'k', ttl: 0) or {
+		assert err.msg().contains('ttl'), err.msg()
+		return
+	}
+	assert false, 'a zero ttl must be an error'
+}
+
+fn test_set_of_the_same_value_writes_no_cookie() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := vix.new(&SessionState{})
+	app.use(new(store, Opts{}))
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/set', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.set('k', 'v')
+			s.set('k', 'v')
+			c.resp.text('ok')
+		})!
+	})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	first := client.get('/set')
+	assert first.cookies().len == 1
+	second := client.get('/set')
+	assert second.cookies().len == 0, 'a session that did not change must not rewrite the cookie'
+}
+
+fn test_a_session_over_the_cookie_limit_is_an_error() {
+	clock := &Clock{}
+	app := vix.new(&SessionState{})
+	app.use(new(cookie_store(clock, time.hour)!, Opts{}))
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/big', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.set('blob', 'x'.repeat(5000))
+			c.resp.text('ok')
+		})!
+	})!
+	mut client := test.new(app)
+	r := client.get('/big')
+	assert r.status() == 500, 'expected 500, got ${r.status()}'
+	assert r.text().contains('over the 4096'), r.text()
+}
