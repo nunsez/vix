@@ -1,0 +1,142 @@
+module vix
+
+import io
+
+const form_boundary = 'vixFormBoundary'
+
+// form_request builds a request whose body is a form with `content_type`.
+fn form_request(content_type string, body []u8) &RawRequest {
+	headers := if content_type == '' {
+		[]u8{}
+	} else {
+		'Content-Type: ${content_type}\r\n'.bytes()
+	}
+	return &RawRequest{
+		method:  'POST'.bytes()
+		path:    '/'.bytes()
+		headers: headers
+		source:  BodySource(Buffered{
+			data: body
+		})
+	}
+}
+
+// form_ctx wraps a request in a context the test can call `form()` on.
+fn form_ctx(content_type string, body string) &Ctx {
+	return &Ctx{
+		req: Request{
+			raw: form_request(content_type, body.bytes())
+		}
+	}
+}
+
+// form_multipart_body is a field and an upload, written as the wire format so the
+// test reads what a client sends.
+fn form_multipart_body() string {
+	return '--${form_boundary}\r\n' +
+		'Content-Disposition: form-data; name="title"\r\n' +
+		'\r\n' +
+		'hello\r\n' +
+		'--${form_boundary}\r\n' +
+		'Content-Disposition: form-data; name="image"; filename="a.png"\r\n' +
+		'Content-Type: image/png\r\n' +
+		'\r\n' +
+		'png bytes\r\n' +
+		'--${form_boundary}--\r\n'
+}
+
+fn test_form_reads_urlencoded_fields() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada+lovelace&empty=&flag')
+	form := c.req.form()!
+	assert form.value('name') or { panic('name is missing') } == 'ada lovelace'
+	assert form.value('empty') or { panic('empty is missing') } == ''
+	assert form.value('flag') or { panic('flag is missing') } == ''
+	assert form.value('missing') == none
+	assert form.has('name')
+	assert !form.has('missing')
+	assert form.files.len == 0
+}
+
+fn test_form_accepts_a_case_insensitive_media_type() {
+	mut c := form_ctx('Application/X-WWW-Form-Urlencoded; charset=UTF-8', 'name=ada')
+	form := c.req.form()!
+	assert form.value('name') or { panic('name is missing') } == 'ada'
+}
+
+fn test_form_decodes_escapes_and_keeps_a_malformed_one_literal() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'a=%2F&b=%zz&c=%00')
+	form := c.req.form()!
+	assert form.value('a') or { panic('a is missing') } == '/'
+	assert form.value('b') or { panic('b is missing') } == '%zz'
+	assert form.value('c') or { panic('c is missing') } == '\x00'
+}
+
+fn test_form_reads_multipart_fields_and_files() {
+	mut c := form_ctx('multipart/form-data; boundary=${form_boundary}', form_multipart_body())
+	form := c.req.form()!
+	assert form.value('title') or { panic('title is missing') } == 'hello'
+	assert form.file('title') == none
+	image := form.file('image') or { panic('image is missing') }
+	assert image.file_name == 'a.png'
+	assert image.content_type == 'image/png'
+	assert image.data.bytestr() == 'png bytes'
+	assert form.files.len == 1
+}
+
+fn test_form_is_parsed_once_and_cached() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada')
+	first := c.req.form()!
+	assert first.value('name') or { panic('name is missing') } == 'ada'
+	// The body is already consumed; the cache is what makes the second call work.
+	second := c.req.form()!
+	assert second.value('name') or { panic('name is missing on the cached form') } == 'ada'
+	assert !isnil(c.req.form_ptr)
+}
+
+fn test_form_accepts_a_streamed_urlencoded_body() {
+	mut c := &Ctx{
+		req: Request{
+			raw: form_request('application/x-www-form-urlencoded', []u8{})
+		}
+	}
+	body := 'name=ada+lovelace'.bytes()
+	c.req.raw.source = BodySource(Streaming{
+		reader: io.Reader(&SliceReader{
+			data: body
+		})
+		length: body.len
+	})
+	form := c.req.form()!
+	assert form.value('name') or { panic('name is missing') } == 'ada lovelace'
+}
+
+fn test_form_with_no_body_is_empty() {
+	mut c := form_ctx('', '')
+	form := c.req.form()!
+	assert form.fields.len == 0
+	assert form.files.len == 0
+	assert form.value('name') == none
+}
+
+fn test_form_refuses_a_non_form_body() {
+	mut c := form_ctx('application/json', '{"name":"ada"}')
+	c.req.form() or {
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
+		return
+	}
+	assert false, 'a JSON body must not parse as a form'
+}
+
+fn test_form_reports_a_body_read_by_another_accessor() {
+	mut c := form_ctx('multipart/form-data; boundary=${form_boundary}', form_multipart_body())
+	c.req.multipart()!
+	c.req.form() or {
+		assert err is HttpError
+		assert err.status == 500
+		assert err.code == 'body_consumed'
+		return
+	}
+	assert false, 'a form must not re-read a consumed multipart body'
+}

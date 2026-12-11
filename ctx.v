@@ -70,10 +70,11 @@ mut:
 	// request a way back to the router and the base URL.
 	app_ptr     &App         = unsafe { nil }
 	scratch_ptr &ScratchSlot = unsafe { nil } // the leased slot, see scratch.v
+	form_ptr    &Form        = unsafe { nil } // the parsed form, see form.v
 	method      Method
 	// The flags follow the method so they fill its padding: `Request` is pinned at
-	// 256 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves
-	// are sized so `Ctx` stays at 384 bytes (E143).
+	// 264 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves
+	// are sized so `Ctx` stays at 392 bytes (E143, E169).
 	path_ready    bool
 	body_ready    bool
 	headers_ready bool
@@ -125,6 +126,7 @@ fn (mut c Request) reset() {
 	c.method = .get
 	c.route = ''
 	c.scratch_ptr = unsafe { nil }
+	c.form_ptr = unsafe { nil }
 	c.cached_path = ''
 	c.cached_body = ''
 	c.path_ready = false

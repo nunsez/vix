@@ -60,9 +60,10 @@ fn testsuite_begin() {
 fn test_ctx_size() {
 	// The context is two named halves: the request carries the borrowed data and
 	// the response carries the body and the header block. A new field has to be
-	// paid for here, and the halves must tile the context without padding.
-	assert sizeof(Ctx) <= 384
-	assert sizeof(Request) == 256
+	// paid for here, and the halves must tile the context without padding. The
+	// parsed form pointer is the one field that moved the budget from 384 to 392.
+	assert sizeof(Ctx) <= 392
+	assert sizeof(Request) == 264
 	assert sizeof(Request) + sizeof(Response) == sizeof(Ctx)
 }
 
