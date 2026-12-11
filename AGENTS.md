@@ -86,6 +86,10 @@ Every item below was confirmed by compiling, and the evidence is in `SPECIFICATI
   `or {}` or `!`-returning accessors (E59).
 - **Closures must list their captures**: `fn [users] (mut g Group) { ... }` (E56).
 - **`...args` spread corrupts optionals** — never use it for handler dispatch (E26).
+- **A closure inside a generic function must list the type parameter**: `fn [loader] [T] (next
+  vix.Handler) vix.Handler { ... }`, or the compiler asks for the generic in the "anon fn generic
+  list". A generic call from inside such a closure works (`put_user[T](mut c, user)`), which is how
+  `auth.new[T]` stores `&T` in the request state.
 - **Options belong in a trailing `@[params]` struct**, so call sites name every value and the
   compiler checks the names (E63).
 - **`$if prealloc` is a valid compile-time branch** and is true under `-prealloc` (E69).

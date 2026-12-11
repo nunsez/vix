@@ -330,6 +330,39 @@ A POST, PUT, PATCH or DELETE without the session's token is a `403` with the cod
 chain that installs `csrf.new()` without `session.new()` answers with a 500 that names the
 missing middleware instead of passing every request.
 
+## Auth
+
+`vix.middleware.auth` is the pattern and not a user table: the application owns its users and
+supplies a loader, and the framework owns the link between a session id and the value that loader
+returns.
+
+```v
+import vix.middleware.auth
+
+app.use(auth.new[User](fn [db] (id string) !&User {
+	return db.find_user(id)!
+}))
+app.use(auth.require[User]()) // 401 for every request without a loaded user
+
+fn login_submit(mut c vix.Ctx) ! {
+	// ... check the password
+	auth.login(mut c, user.id)! // records the id and rotates the session
+	c.resp.redirect('/dashboard')!
+}
+
+fn dashboard(mut c vix.Ctx) ! {
+	user := auth.user[User](c) or { return vix.fail(status: 401, code: 'unauthorized') }
+	c.resp.html('<h1>Hello, ${user.name}</h1>')
+}
+```
+
+`auth.id(c)` answers before the loader has run, `auth.logout(mut c)` drops the id and rotates, and
+`auth.require[T]()` checks the loaded value rather than the session, so a handler behind it can
+rely on `auth.user`. A loader that fails — a deleted user, an unavailable store — leaves the
+request anonymous, logs the line and does not touch the session, so a transient failure cannot log
+a client out. [`examples/auth`](examples/auth/main.v) is the whole flow: a form with a CSRF token,
+a password check, a guarded page and a logout.
+
 ## Panic recovery
 
 A panic in a handler does not reach the transport: the dispatcher catches it, logs it and

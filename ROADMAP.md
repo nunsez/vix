@@ -2462,9 +2462,22 @@ v -prod build examples/...   # the example each phase adds
   A body that is not a form is never read, which keeps the body-once contract intact for a JSON
   handler. `token` returns `''` without the session middleware so a renderer cannot fail on a
   broken chain, while the middleware itself answers a 500 that names `session.new`.
-- [ ] **16.3 Auth** (D162)
-  Not a generator and not a user table: `auth.login`, `auth.current[T]`, `auth.require(loader)`
-  over the session, plus an example that shows the pattern end to end.
+- [x] **16.3 Auth** (D162)
+  Not a generator and not a user table: `auth.login`, `auth.user[T]`, `auth.require[T]` over the
+  session, plus an example that shows the pattern end to end.
+
+  **Done when:** a client logs in and reaches a guarded route, a guarded route is a 401 before a
+  login, a logout drops both, a stale id leaves the request anonymous, and the example builds
+  with `-prod` and is covered by a test. — met by `middleware/auth/auth_test.v` and
+  `examples/auth/main_test.v`.
+
+  Delivered as `middleware/auth/auth.v` and `examples/auth`, which installs the three phases in
+  order — session, csrf, auth — and drives the whole flow: a form with the token, a POST that
+  checks the password, a guarded dashboard and a logout that rotates. The loader takes the id and
+  not the context, so the example captures its state the way an application captures a database
+  handle. Two facts were confirmed by compiling and are recorded in `AGENTS.md`: a closure inside a
+  generic function must list the type parameter — `fn [captures] [T] (...)` — and a generic call
+  from that closure works, which is what lets `auth.new[T]` store `&T` in the request state.
 
   **Done when:** a test client logs in and keeps the session across requests; a rotated session
   invalidates the old cookie; an unsafe request without the token is a 403 and with it passes; a
@@ -2960,6 +2973,7 @@ the row is a plan, not a decision.
 | D159 a dev error page shows the request identity and the near patterns of a 404 | 15.1 |
 | D160 a session is request-scoped state behind a `Store`, and the cookie store is the default | 16.1 |
 | D161 csrf is a session-bound token, checked on every unsafe method | 16.2 |
+| D162 auth is a session id, a loader and two middlewares | 16.3 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
