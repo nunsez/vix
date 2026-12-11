@@ -2391,7 +2391,7 @@ surface it moves is smaller than the review 11.1 does.
   `head_size` on purpose); and `has_header`/`resolve_content_type` became public, so the block
   scan and the `Content-Type` policy they encode are pinned by a table now.
 
-- [ ] **12.2 The worker-buffer contract** (D139)
+- [x] **12.2 The worker-buffer contract** (D139, D157)
   The kit owns the per-worker scratch: the header block handed to `Ctx.resp.headers`, the
   pre-seeded `req` slices of 7b.3, and `stable_path`. A second adapter gets the `-prealloc`
   lifecycle from one struct instead of re-deriving it. This supersedes the proposal to put the
@@ -2400,6 +2400,26 @@ surface it moves is smaller than the review 11.1 does.
 
   **Done when:** a test adapter built on the kit serves one request in a unit test, and a
   `-prealloc` build of `adapter/fast` still passes.
+
+  Delivered as `adapter/kit/worker.v`: `Worker` holds the response header block, the three
+  request slices of D139 and the file-path buffer, and exposes `new_worker`, `seed`, `store` and
+  `stable_path`. `adapter/fast` keeps only `RawRequest` and the connection wrapper on its
+  `Worker` and nests the kit struct, so `stable_path` left `fast.v` and the `-prealloc` branches
+  are in one place. The move is behaviour-neutral in a default build. Under `-prealloc` `seed`
+  and `store` now compile to nothing, which fixes a pre-existing bug: the adapter seeded and
+  stored the header block in both builds, so a handler that appended a header left the worker
+  pointing into the freed request arena, and the next request appended into that memory.
+
+  **Done when:** met by `adapter/kit/worker_test.v`, which serves a request end to end through
+  `new_worker`/`seed`/`store`/`write_response` and checks that the second request reuses the
+  same arrays, and by `adapter/kit/worker_prealloc_test.v`, which took the `stable_path` test
+  from the adapter and can run on every platform because the buffer no longer belongs to the
+  Linux-only file, and which pins the header-block fix by asserting that a block grown in the
+  arena is not stored on the worker. That test fails when the two guards are removed.
+
+  `v -prealloc -o /tmp/vix_e2e benchmarks/e2e.v` compiles `adapter/fast`; it cannot run there,
+  because the kqueue backend refuses `-prealloc` (R10), so the Linux gate line below still
+  applies.
 
 **Gate**
 

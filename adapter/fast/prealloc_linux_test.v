@@ -178,26 +178,6 @@ fn rss_kb() i64 {
 	}
 }
 
-// test_stable_path_copies_only_an_arena_path checks the file-path half of the
-// arena rule: a path built from request data is copied into the worker's reusable
-// buffer, while a literal is returned as is.
-fn test_stable_path_copies_only_an_arena_path() {
-	arena := kit.arena_begin()
-	n := 3
-	arena_path := '/tmp/file' + n.str()
-	assert unsafe { prealloc_scope_owns(arena, voidptr(arena_path.str)) }, 'expected the path in the arena'
-	kit.arena_leave(arena)
-	mut buf := []u8{}
-	copied := stable_path(mut buf, arena, arena_path)
-	assert copied == arena_path, 'expected the same path, got "${copied}"'
-	assert unsafe { !prealloc_scope_owns(arena, voidptr(copied.str)) }, 'expected a copy off the arena'
-	assert unsafe { tos(buf.data, buf.len) } == arena_path, 'expected the copy in the worker buffer'
-	literal := '/static/app.css'
-	kept := stable_path(mut buf, arena, literal)
-	assert kept == literal, 'expected a literal unchanged, got "${kept}"'
-	kit.arena_free_after(arena)
-}
-
 // response_header returns the value of `name` in a raw response head, or `''`.
 fn response_header(response string, name string) string {
 	head := response.all_before('\r\n\r\n')

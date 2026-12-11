@@ -50,21 +50,11 @@ struct Endpoint {
 @[heap]
 struct Worker {
 mut:
-	raw      vix.RawRequest
-	path_buf []u8 // stable copy of an arena-owned file path, reused per worker
-	// headers is the response header block, reused across requests so a fresh
-	// `Ctx` per request does not allocate one. It lives outside the arena: the
-	// block is written by the chain and read by the serializer, both on this
-	// thread, and the capacity must survive the request.
-	headers []u8
-	// header_kvs, param_kvs and state_kvs are the request slices the adapter hands
-	// the fresh `Ctx` of every request, so the dispatcher and the header accessor
-	// append into an array that already has the capacity (D139). They live outside
-	// the arena for the same reason `headers` does: the capacity must survive the
-	// request, while under `-prealloc` an array grown inside the scope dies with it.
-	header_kvs []vix.HeaderKV
-	param_kvs  []vix.ParamKV
-	state_kvs  []vix.StateKV
+	raw vix.RawRequest
+	// scratch is the request scratch the kit owns — the response header block, the
+	// three request slices and the file-path buffer — so the adapter only
+	// decides when to seed and store it.
+	scratch kit.Worker
 	// conn is the wrapper the current request hands a handler that takes the
 	// connection away. It is reused across requests while the connection stays
 	// with the adapter; a request that takes the connection drops it, so the next
@@ -219,23 +209,12 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	}
 	arena := kit.arena_begin()
 	mut ctx := vix.Ctx{}
-	ctx.resp.headers = w.headers
-	// The request slices come from the worker, so a request that reads a header,
-	// carries path values and stores state grows no array of its own. Under
-	// `-prealloc` they would point into the scope that is freed at the end of this
-	// request, so the seeding is a default-build optimisation only.
-	$if !prealloc {
-		ctx.req.headers = w.header_kvs
-		ctx.req.params = w.param_kvs
-		ctx.req.state = w.state_kvs
-	}
+	// The header block and the request slices come from the worker, so a fresh
+	// context allocates neither. Under `-prealloc` the kit seeds nothing, because
+	// an array grown inside the scope dies with the request.
+	w.scratch.seed(mut ctx)
 	endpoint.app.serve_into(mut ctx, &w.raw)
-	w.headers = ctx.resp.headers
-	$if !prealloc {
-		w.header_kvs = ctx.req.headers
-		w.param_kvs = ctx.req.params
-		w.state_kvs = ctx.req.state
-	}
+	w.scratch.store(&ctx)
 	served := &ctx
 	mode := served.resp.takeover_mode()
 	if mode != .none {
@@ -262,7 +241,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			// lives in the arena is copied into the worker buffer before the scope is
 			// freed.
 			kit.arena_leave(arena)
-			path := stable_path(mut w.path_buf, arena, served.resp.body.path)
+			path := w.scratch.stable_path(arena, served.resp.body.path)
 			write_file(mut out, served, &w.raw, mut ctl, path)
 			kit.arena_free_after(arena)
 		}
@@ -280,23 +259,6 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		}
 	}
 	return .done
-}
-
-// stable_path returns `s` when it does not live in the request arena, and a copy
-// in the worker's reusable buffer when it does. Only the file path needs it: it
-// is the one response part the adapter reads after the handler returns, and the
-// arena is freed before the reactor opens the file. The buffer belongs to the
-// worker, so the copy costs one growth per worker and no allocation per request.
-fn stable_path(mut buf []u8, arena voidptr, s string) string {
-	$if prealloc {
-		if s != '' && !isnil(arena)
-			&& unsafe { prealloc_scope_owns(arena, voidptr(s.str)) } {
-			buf.clear()
-			unsafe { buf.push_many(s.str, s.len) }
-			return unsafe { tos(buf.data, buf.len) }
-		}
-	}
-	return s
 }
 
 // map_request points the raw request at the bytes fasthttp already parsed. Every

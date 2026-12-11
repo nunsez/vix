@@ -1,0 +1,78 @@
+module kit
+
+import vix
+
+// WorkerState is the application struct of this file. The tests drive the real
+// dispatch through the kit, so `vix.new` needs a state pointer even when it holds
+// nothing.
+@[heap]
+struct WorkerState {}
+
+// worker_app builds the application the tests serve: a route with two path
+// values, a header read and one state entry, so the three request slices the
+// worker seeds are all used.
+fn worker_app() !&vix.App {
+	app := vix.new(&WorkerState{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/users/{id}/posts/{post}', fn (mut c vix.Ctx) ! {
+			headers := c.req.headers()
+			c.req.set[WorkerState]('worker', &WorkerState{})
+			c.resp.append_header(.etag, 'W/"1"')!
+			c.resp.text('${c.req.param('id')}/${c.req.param('post')}/${headers.len}')
+		})!
+	})!
+	return app
+}
+
+// serve_once drives one request the way an adapter does — seed, dispatch, store,
+// serialize — and leaves the bytes in `out`.
+fn serve_once(app &vix.App, mut w Worker, mut out []u8) {
+	raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		path:    '/users/42/posts/7'.bytes()
+		headers: 'Accept: text/plain\r\nHost: example.com\r\n'.bytes()
+	}
+	mut c := vix.Ctx{}
+	w.seed(mut c)
+	app.serve_into(mut c, raw)
+	w.store(&c)
+	out.clear()
+	write_response(mut out, &c, raw.method)
+}
+
+// test_a_worker_serves_one_request_through_the_kit is the shape a second adapter
+// needs from the kit: a worker seeds a fresh context, the application fills it and
+// the serializer writes the response into a connection-like buffer, with no
+// adapter-specific code in between.
+fn test_a_worker_serves_one_request_through_the_kit() {
+	app := worker_app()!
+	mut w := new_worker()
+	mut out := []u8{}
+	serve_once(app, mut w, mut out)
+	response := out.bytestr()
+	assert response.starts_with('HTTP/1.1 200 OK\r\n'), response
+	assert response.ends_with('\r\n\r\n42/7/2'), response
+}
+
+// test_the_worker_keeps_the_arrays_between_requests pins the contract the seeding
+// exists for: the second request on a worker appends into the same arrays, so a
+// request costs no slice growth.
+fn test_the_worker_keeps_the_arrays_between_requests() {
+	app := worker_app()!
+	mut w := new_worker()
+	mut out := []u8{}
+	serve_once(app, mut w, mut out)
+	assert w.param_kvs.len == 2, 'expected two path values, got ${w.param_kvs.len}'
+	assert w.header_kvs.len == 2, 'expected two header entries, got ${w.header_kvs.len}'
+	assert w.state_kvs.len == 1, 'expected one state entry, got ${w.state_kvs.len}'
+	assert w.headers.len > 0, 'expected a response header block'
+	params := w.param_kvs.data
+	headers := w.header_kvs.data
+	state := w.state_kvs.data
+	block := w.headers.data
+	serve_once(app, mut w, mut out)
+	assert w.param_kvs.data == params, 'expected the path-value array to be reused'
+	assert w.header_kvs.data == headers, 'expected the header array to be reused'
+	assert w.state_kvs.data == state, 'expected the state array to be reused'
+	assert w.headers.data == block, 'expected the header block to be reused'
+}

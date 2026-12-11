@@ -1,0 +1,83 @@
+module kit
+
+import vix
+
+// Worker is the scratch an adapter keeps between the requests one worker thread
+// serves: the response header block, the three request slices a fresh `Ctx` is
+// seeded with, and the buffer that holds a file path across the request arena.
+// One instance belongs to one thread and is never shared, so an adapter that
+// builds a fresh context per request still allocates none of these slices.
+//
+// A `-prealloc` build keeps nothing but the file-path buffer: the slices and the
+// header block live in the request arena, so `seed` and `store` compile to
+// nothing and the chain allocates them there.
+@[heap]
+pub struct Worker {
+mut:
+	// headers is the response header block. It lives outside the arena because
+	// its capacity must survive the request; under `-prealloc` it is
+	// request-scoped instead and this field stays empty.
+	headers []u8
+	// path_buf holds the copy of an arena-owned file path, which the transport
+	// reads after the handler returned and the arena is freed.
+	path_buf []u8
+	// header_kvs, param_kvs and state_kvs are the request slices handed to the
+	// fresh `Ctx` of every request, so the dispatcher and the header accessor
+	// append into an array that already has the capacity. Under `-prealloc` they
+	// are never seeded: an array grown inside the request scope dies with it.
+	header_kvs []vix.HeaderKV
+	param_kvs  []vix.ParamKV
+	state_kvs  []vix.StateKV
+}
+
+// new_worker returns the scratch of one worker thread. An adapter calls it from
+// its transport's per-thread setup hook, once per thread, and passes the pointer
+// to every request that thread serves.
+pub fn new_worker() &Worker {
+	return &Worker{}
+}
+
+// seed hands the worker's slices to a fresh context before dispatch, so a request
+// that reads headers, carries path values and stores state grows no array of its
+// own. `store` must follow the request on every path, or the worker loses the
+// capacity it grew.
+//
+// Under `-prealloc` nothing is seeded: an array grown inside the request scope
+// dies with that scope, so the chain allocates these in the arena and the worker
+// keeps none of them.
+pub fn (mut w Worker) seed(mut c vix.Ctx) {
+	$if !prealloc {
+		c.resp.headers = w.headers
+		c.req.headers = w.header_kvs
+		c.req.params = w.param_kvs
+		c.req.state = w.state_kvs
+	}
+}
+
+// store takes the slices back from the context that grew them, so the next
+// request on this worker starts with the same arrays.
+pub fn (mut w Worker) store(c &vix.Ctx) {
+	$if !prealloc {
+		w.headers = c.resp.headers
+		w.header_kvs = c.req.headers
+		w.param_kvs = c.req.params
+		w.state_kvs = c.req.state
+	}
+}
+
+// stable_path returns `s` when it does not live in the request arena, and a copy
+// in the worker's reusable buffer when it does. Only the file path needs it: it
+// is the one response part the adapter reads after the handler returns, and the
+// arena is freed before the transport opens the file. The buffer belongs to the
+// worker, so the copy costs one growth per worker and no allocation per request.
+pub fn (mut w Worker) stable_path(arena voidptr, s string) string {
+	$if prealloc {
+		if s != '' && !isnil(arena)
+			&& unsafe { prealloc_scope_owns(arena, voidptr(s.str)) } {
+			w.path_buf.clear()
+			unsafe { w.path_buf.push_many(s.str, s.len) }
+			return unsafe { tos(w.path_buf.data, w.path_buf.len) }
+		}
+	}
+	return s
+}
