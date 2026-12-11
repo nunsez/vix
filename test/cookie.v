@@ -50,6 +50,29 @@ pub fn (mut c Client) cookie_jar(enable bool) &Client {
 	return c
 }
 
+// set_cookie stores a cookie in the jar, as if a response had set it, so a test
+// can start a client that is already logged in. It turns the jar on: a seeded
+// cookie that is never sent is the failure this method exists to prevent. The
+// rules are the ones a response follows — a path of `''` becomes `/`, a positive
+// `max_age` becomes an expiry and a negative one removes a matching cookie.
+//
+//	c.set_cookie('sid', token, vix.CookieOpts{})
+//	c.get('/dashboard')
+pub fn (mut c Client) set_cookie(name string, value string, opts vix.CookieOpts) &Client {
+	c.jar_enabled = true
+	c.store_cookie(Cookie{
+		name:      name
+		value:     value
+		path:      opts.path
+		domain:    opts.domain
+		max_age:   opts.max_age
+		secure:    opts.secure
+		http_only: opts.http_only
+		same_site: opts.same_site.header_value()
+	}, '/')
+	return c
+}
+
 // clear_cookies drops every cookie the client holds: the jar and the one-request
 // cookies set with `cookie`. It is the reset a test calls between users.
 pub fn (mut c Client) clear_cookies() {

@@ -157,3 +157,44 @@ fn test_clear_cookies_drops_the_jar() {
 	c.clear_cookies()
 	assert c.get('/echo').text() == '|||||'
 }
+
+fn test_set_cookie_seeds_the_jar_and_turns_it_on() {
+	mut c := new(cookie_fixture()!)
+	// No cookie_jar call: a seeded cookie is only useful if it is sent.
+	c.set_cookie('sid', 'seeded', vix.CookieOpts{})
+	assert c.get('/echo').text().starts_with('seeded|')
+}
+
+fn test_set_cookie_respects_the_path() {
+	mut c := new(cookie_fixture()!)
+	c.set_cookie('admin', 'yes', vix.CookieOpts{
+		path: '/admin'
+	})
+	assert c.get('/echo').text() == '|||||'
+	assert c.get('/admin/echo').text() == '|yes'
+}
+
+fn test_set_cookie_keeps_a_session_cookie_across_requests() {
+	mut c := new(cookie_fixture()!)
+	c.set_cookie('session', 'xyz', vix.CookieOpts{})
+	assert c.get('/echo').text().starts_with('||xyz|')
+	assert c.get('/echo').text().starts_with('||xyz|')
+}
+
+fn test_set_cookie_is_replaced_by_a_response() {
+	mut c := new(cookie_fixture()!)
+	c.set_cookie('sid', 'old', vix.CookieOpts{})
+	c.get('/set')
+	// The response set `sid=abc`; the jar follows the response, not the seed.
+	assert c.get('/echo').text().starts_with('abc|')
+}
+
+fn test_set_cookie_with_a_negative_max_age_removes() {
+	mut c := new(cookie_fixture()!)
+	c.set_cookie('sid', 'seeded', vix.CookieOpts{})
+	assert c.get('/echo').text().starts_with('seeded|')
+	c.set_cookie('sid', '', vix.CookieOpts{
+		max_age: -1
+	})
+	assert c.get('/echo').text() == '|||||'
+}
