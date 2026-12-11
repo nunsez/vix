@@ -245,6 +245,112 @@ fn test_the_header_count_stops_at_the_limit() {
 	assert header_count_upto('X-A: 1'.bytes(), 2) == 1, 'a block with no trailing newline still counts'
 }
 
+// header_count_reference is the plain byte loop `header_count_upto` must agree
+// with. It is written out here rather than called from the implementation, so a
+// change to the scan is checked against a shape that is obvious by inspection.
+fn header_count_reference(raw []u8, limit int) int {
+	mut count := 0
+	for i in 0 .. raw.len {
+		if raw[i] == `\n` {
+			count++
+			if count > limit {
+				return count
+			}
+		}
+	}
+	if raw.len > 0 && raw[raw.len - 1] != `\n` {
+		count++
+	}
+	return count
+}
+
+// assert_header_count compares the scan with the reference on both questions the
+// caller asks: the exact count under the limit and the "over the limit" verdict.
+// The count above the limit is `limit + 1` by contract, so it is not compared.
+fn assert_header_count(raw []u8, limit int) {
+	want := header_count_reference(raw, limit)
+	got := header_count_upto(raw, limit)
+	assert got > limit || got == want, 'block of ${raw.len} B, limit ${limit}: expected ${want}, got ${got}'
+	assert (got > limit) == (want > limit), 'block of ${raw.len} B, limit ${limit}: the verdict differs'
+}
+
+fn test_the_header_count_agrees_with_the_byte_loop() {
+	// Every length around the eight-byte word boundary, so the tail and the word
+	// path are both exercised on a block whose last line does and does not end
+	// with a newline.
+	for lines in 0 .. 12 {
+		block := 'X-A: 1\r\n'.repeat(lines).bytes()
+		for limit in [1, 2, 3, 100] {
+			assert_header_count(block, limit)
+		}
+		// the same block with the final newline removed
+		if block.len > 0 {
+			assert_header_count(block[..block.len - 1], 1)
+			assert_header_count(block[..block.len - 1], 2)
+			assert_header_count(block[..block.len - 1], 100)
+		}
+	}
+	assert_header_count([]u8{}, 1)
+	assert_header_count('\n'.bytes(), 1)
+	assert_header_count('\r\n'.bytes(), 1)
+}
+
+fn test_a_vertical_tab_after_a_newline_is_one_header() {
+	// The mask the classic zero-byte trick uses has a borrow that crosses a byte
+	// boundary: a `0x0b` right after a `\n` in the same word gets a marker of its
+	// own and counts twice. This pins the exact mask at every position in a word.
+	for at in 0 .. 16 {
+		mut block := []u8{len: 24, init: `a`}
+		block[at] = `\n`
+		block[at + 1] = 0x0b
+		for limit in [1, 2, 100] {
+			assert_header_count(block, limit)
+		}
+	}
+	// A run of them, which is the shape that propagates in the inexact mask.
+	block := '\n\x0b'.repeat(20).bytes()
+	assert_header_count(block, 5)
+	assert_header_count(block, 100)
+}
+
+fn test_the_header_count_survives_adversarial_bytes() {
+	// A deterministic fuzz over the bytes that matter to the mask. The coverage
+	// count is asserted, so the test cannot quietly stop generating the pattern
+	// that broke the first version of the scan.
+	mut seed := u64(0x2545F4914F6CDD1D)
+	mut adversarial := 0
+	for _ in 0 .. 20_000 {
+		seed ^= seed << 13
+		seed ^= seed >> 7
+		seed ^= seed << 17
+		length := int(seed % 64)
+		mut block := []u8{len: length}
+		for i in 0 .. length {
+			seed ^= seed << 13
+			seed ^= seed >> 7
+			seed ^= seed << 17
+			block[i] = match int(seed % 6) {
+				0 { u8(`\n`) }
+				1 { u8(0x0b) }
+				2 { u8(0x00) }
+				3 { u8(0x01) }
+				4 { u8(0xff) }
+				else { u8(seed % 256) }
+			}
+		}
+		for i in 0 .. length {
+			if block[i] == `\n` && i + 1 < length && block[i + 1] == 0x0b {
+				adversarial++
+				break
+			}
+		}
+		for limit in [1, 3, 100] {
+			assert_header_count(block, limit)
+		}
+	}
+	assert adversarial > 1000, 'the fuzz generated only ${adversarial} blocks with a newline before a 0x0b'
+}
+
 fn test_a_small_block_cannot_exceed_the_count_limit() {
 	// "a:\r\n" is the shortest header line, so a block of n bytes holds at most
 	// n / 4 + 1 lines and the dispatcher can skip the scan.

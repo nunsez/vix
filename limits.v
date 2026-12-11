@@ -157,19 +157,53 @@ fn (l Limits) busy_error() HttpError {
 // header_count_upto counts the lines of a raw header block, stopping as soon as
 // the count exceeds `limit`. The dispatcher only needs to know whether the limit
 // is broken, so a large block is never scanned to its end. A block that does not
-// end with a newline still counts its last line. It walks the block by index: an
-// element-wise `for b in raw` loop over `[]u8` is an order of magnitude slower.
+// end with a newline still counts its last line.
+//
+// The block is read eight bytes at a time, because a byte loop costs a load and
+// a branch per byte and this scan is on every request whose headers are longer
+// than a few hundred bytes. XORing a word against a repeated `\n` turns every
+// match into a zero byte, and the mask below marks those bytes without a branch:
+// `(d & 0x7f) + 0x7f` cannot carry out of a byte, so the high bit of each byte
+// says exactly whether that byte was a newline, and the multiply sums the eight
+// markers into the top byte of the product. The mask the classic zero-byte trick
+// uses is not exact: its borrow crosses a byte boundary, so a `\n` followed by
+// `0x0b` counts twice. This one has no borrow at all.
 fn header_count_upto(raw []u8, limit int) int {
+	repeated := u64(`\n`) * u64(0x0101010101010101)
+	low := u64(0x7f7f7f7f7f7f7f7f)
+	high := u64(0x8080808080808080)
+	ones := u64(0x0101010101010101)
 	mut count := 0
-	for i in 0 .. raw.len {
-		if raw[i] == `\n` {
+	mut offset := 0
+	size := raw.len
+	// The word path reads through the pointer, because a bounds check per byte
+	// costs more than the whole trick saves; the loop condition is the bound.
+	data := &u8(raw.data)
+	for offset + 8 <= size {
+		mut word := u64(0)
+		for i in 0 .. 8 {
+			word |= u64(unsafe { data[offset + i] }) << (u64(i) * 8)
+		}
+		diff := word ^ repeated
+		markers := ~((diff & low) + low) & high
+		count += int((markers >> 7) * ones >> 56)
+		if count > limit {
+			return limit + 1
+		}
+		offset += 8
+	}
+	// The tail is the byte loop: fewer than eight bytes are left, and the last
+	// line may have no newline at all.
+	for offset < size {
+		if unsafe { data[offset] } == `\n` {
 			count++
 			if count > limit {
-				return count
+				return limit + 1
 			}
 		}
+		offset++
 	}
-	if raw.len > 0 && raw[raw.len - 1] != `\n` {
+	if size > 0 && unsafe { data[size - 1] } != `\n` {
 		count++
 	}
 	return count
