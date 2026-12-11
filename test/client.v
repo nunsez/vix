@@ -37,6 +37,10 @@ mut:
 	// all. The client drops it after the response, which keeps it for
 	// `TestResponse.conn`.
 	conn vix.Conn = vix.Conn(unsafe { nil })
+	// jar_enabled turns the cookie jar on; jar holds the cookies it keeps between
+	// requests. Both are off and empty by default.
+	jar_enabled bool
+	jar         []Cookie
 }
 
 // new returns a client bound to `app`. The application must have its routes
@@ -164,6 +168,9 @@ pub fn (mut c Client) form(fields map[string]string) &Client {
 // next request starts clean.
 fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 	path, query := split_target(target)
+	if c.jar_enabled {
+		c.add_jar_cookies(path)
+	}
 	payload := c.payload.clone()
 	source := if c.stream_chunk > 0 {
 		vix.BodySource(vix.Streaming{
@@ -190,6 +197,7 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 	c.app.serve_into(mut c.ctx, raw)
 	response := c.ctx.resp.snapshot()
 	headers := c.ctx.resp.headers.clone()
+	c.store_response_cookies(headers, path)
 	conn := c.conn
 	c.headers.clear()
 	c.cookies.clear()
