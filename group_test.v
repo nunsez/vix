@@ -74,6 +74,36 @@ fn test_the_root_mount_point_adds_nothing() {
 	assert r.routes[0].path == '/users', r.routes[0].path
 }
 
+fn test_a_group_registers_its_root_with_an_empty_target() {
+	mut r := new_router()
+	r.group('/users', fn (mut g Group) ! {
+		g.get('', group_ok_handler)!
+	})!
+	assert r.routes.len == 1
+	assert r.routes[0].path == '/users', r.routes[0].path
+	assert r.trie.match(.get, '/users'.bytes()).kind == .hit
+	assert r.trie.match(.get, '/users/'.bytes()).kind == .not_found
+}
+
+fn test_a_group_root_with_a_slash_keeps_the_trailing_slash() {
+	mut r := new_router()
+	r.group('/users', fn (mut g Group) ! {
+		g.get('/', group_ok_handler)!
+	})!
+	assert r.routes[0].path == '/users/', r.routes[0].path
+	assert r.trie.match(.get, '/users/'.bytes()).kind == .hit
+	assert r.trie.match(.get, '/users'.bytes()).kind == .not_found
+}
+
+fn test_the_top_level_router_has_no_empty_target() {
+	mut r := new_router()
+	r.get('', group_ok_handler) or {
+		assert err.msg().contains('must start with /'), err.msg()
+		return
+	}
+	assert false, 'an empty path on the top-level router must be an error'
+}
+
 fn test_an_enum_route_is_relative_to_the_mount_point() {
 	mut r := new_router()
 	r.group('/api/v1', fn (mut g Group) ! {

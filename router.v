@@ -126,10 +126,20 @@ fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts
 		return error('the unknown method cannot be registered')
 	}
 	resolved := resolve_target[T](target)!
-	if resolved.path.len == 0 || resolved.path[0] != `/` {
+	// An empty target is the mount point itself, which is what a group needs to
+	// register its own root. Only a group with a prefix can answer it; the
+	// top-level router has no path to fall back to.
+	if resolved.path.len == 0 && chain.prefix == '' {
+		return error('route path `` must start with /')
+	}
+	if resolved.path.len > 0 && resolved.path[0] != `/` {
 		return error('route path `${resolved.path}` must start with /')
 	}
-	path := join_prefix(chain.prefix, resolved.path)
+	path := if resolved.path.len == 0 {
+		chain.prefix
+	} else {
+		join_prefix(chain.prefix, resolved.path)
+	}
 	mut name := opts.name
 	if resolved.name != '' {
 		if name != '' {

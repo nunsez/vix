@@ -12,6 +12,10 @@ module vix
 //		g.get(Route.users, users.index)!
 //	})!
 //
+// A route registered with an empty target answers the group root: `g.get('', index)`
+// is the mount point itself, while `g.get('/', index)` is the same path with a
+// trailing slash. The top-level router has no prefix, so `r.get('', h)` is an error.
+//
 // A captured pointer is listed without `mut` (`fn [log]`, not `fn [mut log]`).
 // A `mut` capture of a pointer variable holds the address of the variable, which
 // dies with the closure that created it, while the middleware it produced outlives that
@@ -85,7 +89,8 @@ pub fn (mut g Group) handle[T](method string, target T, h Handler, opts RouteOpt
 }
 
 // get registers a GET route in the group. The target is either a path relative to
-// the mount point or a member of a route-name enum.
+// the mount point or a member of a route-name enum. An empty target is the mount
+// point itself.
 pub fn (mut g Group) get[T](target T, h Handler, opts RouteOpts) !void {
 	return g.router.register(.get, target, h, opts, g.chain())
 }
