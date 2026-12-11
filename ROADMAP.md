@@ -2192,7 +2192,7 @@ and both are what the milestone exists for.
   `examples/sse` serves a browser page and publishes from a second route. The
   1 000-subscriber row is `benchmarks/sse.v` and the numbers are E168.
 
-- [ ] **10.3 Custom protocols and the documentation** (D138)
+- [x] **10.3 Custom protocols and the documentation** (D138)
   An example (a line-based echo and a small binary protocol) uses `Hub.attach` directly, so the
   byte-level contract is exercised by something other than WS and SSE. `README.md` gains the
   table of the three runtimes — inline `Stream` (holds a worker), `rt.serve` (a thread per
@@ -2200,6 +2200,22 @@ and both are what the milestone exists for.
 
   **Done when:** both examples build with `-prod` and are covered by a test; the README table
   cites the measured `E*` rows.
+
+  Delivered as `examples/echo` and `examples/binary`, two protocols on `Hub.attach` with no
+  plugin: a line protocol (`PING`/`ECHO`/`QUIT`) and a length-prefixed binary one (big-endian
+  `u32` length, then an opcode: `0x01` echo, `0x02` ping). Both take the connection with
+  `Ctx.detach()`, write their own `101` through it and post the attach to the loop (D144); the
+  per-connection state is a decoder the callbacks capture, and each closes the connection past
+  its own limit (`max_line`, `max_frame`), because the hub bounds the queued output and not the
+  bytes a protocol reassembles (D137). Each example splits `build` from `main` and ships a
+  `main_test.v` that serves the real routes on a free port and speaks the protocol over a
+  socket — the hub owns a descriptor, so the in-process client cannot reach it — covering a
+  command and a frame split across two writes, a message over the limit, and a close asserted as
+  `io.Eof`, so a read timeout cannot pass for one. `README.md` gained *Long-lived connections*:
+  the table of the three runtimes with their costs (inline `Stream` holds a worker, D85;
+  `rt.serve` one thread and about 36 KB per connection, E161; the hub about 4.5 KB per idle
+  connection, E162) and the hub's delivery numbers (E163, E168), and the stale "until a
+  connection takeover lands" limitation is gone, because the table answers it.
 
   **Public API:** none.
 

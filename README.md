@@ -189,10 +189,60 @@ is an optional number of milliseconds, `0` included; a negative one is an error.
 the `: ping` line a proxy needs to keep a quiet connection open. A producer that needs the raw
 bytes uses `c.resp.sse` and writes one whole event per `write`.
 
-**Limitation.** The producer runs inside the handler, so an open stream holds one worker thread
-for its whole life: the transport's pool is one thread per CPU, and a few long-lived streams can
-starve the rest of the application. Streams are for a finite body or a handful of subscribers
-until a connection takeover lands.
+**Limitation.** The producer runs inside the handler, so an open stream holds one worker for its
+whole life, and a few long-lived streams can starve the rest of the application. A connection that
+must outlive the request belongs to a runtime of its own — see the next section.
+
+## Long-lived connections
+
+Three runtimes can keep a connection open, and the choice is a cost decision:
+
+| runtime | what one connection costs | use it for |
+| --- | --- | --- |
+| inline `Stream` (`c.resp.stream`, `c.resp.sse_events`) | one worker for the whole body (D85) | a finite body, or a handful of subscribers |
+| `vix.rt` (`rt.serve` on a detached connection) | one OS thread and about 36 KB of resident set (E161) | up to a few hundred connections, or a protocol that blocks per connection |
+| `vix.hub` (`app.hub()`, `hub.attach`) | about 4.5 KB per idle connection (E162) | thousands of idle connections: WebSocket, SSE, a protocol of your own |
+
+The hub's numbers: 10 000 connections on one loop deliver 20 000 events/s at 66 % of one core
+with a publish p99 of 235 µs (E163), and 1 000 SSE subscribers cost 20.5 µs at p99 to enqueue
+one event (E168). At those counts a thread per connection is a resident stack per connection and
+a thread the collector stops for every collection.
+
+`examples/echo` and `examples/binary` are two protocols on `hub.attach` with no plugin: a line
+protocol and a length-prefixed binary one. Both take the connection, write the switch head
+themselves and hand the socket to the loop — the same three steps `plugin/ws` and `plugin/sse`
+take:
+
+```v
+fn handler(mut c vix.Ctx) ! {
+	mut conn := c.detach()!
+	conn.write(head) or { return }
+	if conn is hub.Conn {
+		hub_conn := conn as hub.Conn
+		state.loop.post(fn [hub_conn] (mut h hub.Hub) {
+			h.attach(hub_conn, hub.Handler{
+				on_data: fn (mut cl hub.Client, data []u8) {
+					cl.write(data) or {}
+				}
+			}) or {}
+		})
+	}
+}
+```
+
+No client library is needed to try one. The client sends its first command only after the
+switch head: the bytes the transport has already read belong to the HTTP request and do not
+survive the detach, so a client that pipelines them loses them.
+
+```sh
+v -o bin/echo run examples/echo &
+{ printf 'GET /echo HTTP/1.1\r\nHost: x\r\n\r\n'; sleep 1; printf 'PING\nECHO hi\nQUIT\n'; sleep 1; } | nc 127.0.0.1 8080
+```
+
+A protocol bounds its own messages: the hub bounds the queued output (`max_pending_bytes`), not
+the bytes a handler reassembles, so a line or a frame without a limit is an unbounded buffer in
+your code. Both examples close the connection past their limit, and both are covered by a socket
+test.
 
 ## Request ids
 
@@ -246,8 +296,9 @@ framework does.
 
 Pre-release. The core (routing, middleware, pipelines, `Ctx`, responses, the request body,
 limits, shutdown and the in-process test client), the `fasthttp` adapter (serializer, file and
-stream responses, the request arena) and the bundled middleware (static files, logger, request
-ids, CORS, timeout) are implemented, and every example builds. What is left for 0.1.0 is the
+stream responses, the request arena), the bundled middleware (static files, logger, request
+ids, CORS, timeout) and the long-lived-connection runtimes (`vix.rt`, `vix.hub` with the `ws`
+and `sse` plugins) are implemented, and every example builds. What is left for 0.1.0 is the
 API review, the changelog and the tag. The plan is in `ROADMAP.md`.
 
 ## Documentation
