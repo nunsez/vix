@@ -43,7 +43,11 @@ mut:
 
 // accept checks the bytes of one fragment and keeps the unfinished rune state.
 fn (mut state Utf8State) accept(bytes []u8) bool {
-	for byte in bytes {
+	// Index the slice instead of `for byte in bytes`: the latter compiles to a
+	// bounds-checked `array_get` call per byte, while `bytes[i]` is a direct load
+	// under `-prod`. This runs on every text payload, so the difference is real.
+	for i in 0 .. bytes.len {
+		byte := bytes[i]
 		if state.remaining > 0 {
 			if byte < state.lower || byte > state.upper {
 				return false
