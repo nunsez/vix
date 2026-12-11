@@ -24,26 +24,52 @@ const method_count = 7
 const methods = [Method.get, .post, .put, .patch, .delete, .head, .options]!
 
 // method_from maps a wire method name to its slot. Only the seven methods the
-// router can register are accepted. The name is folded into a stack buffer, so the
-// request path maps the adapter's bytes without building a string per request.
+// router can register are accepted. The bytes are compared in place with the case
+// bit set, so a mixed-case name costs the same as an upper-case one and nothing is
+// copied: the request path maps the adapter's bytes without building a string.
+@[direct_array_access]
 fn method_from(name []u8) !Method {
-	mut buf := [7]u8{}
-	if name.len == 0 || name.len > buf.len {
-		return error('unsupported method `${name.bytestr()}`')
+	match name.len {
+		3 {
+			if (name[0] | 32) == `g` && (name[1] | 32) == `e` && (name[2] | 32) == `t` {
+				return .get
+			}
+			if (name[0] | 32) == `p` && (name[1] | 32) == `u` && (name[2] | 32) == `t` {
+				return .put
+			}
+		}
+		4 {
+			if (name[0] | 32) == `p` && (name[1] | 32) == `o` && (name[2] | 32) == `s`
+				&& (name[3] | 32) == `t` {
+				return .post
+			}
+			if (name[0] | 32) == `h` && (name[1] | 32) == `e` && (name[2] | 32) == `a`
+				&& (name[3] | 32) == `d` {
+				return .head
+			}
+		}
+		5 {
+			if (name[0] | 32) == `p` && (name[1] | 32) == `a` && (name[2] | 32) == `t`
+				&& (name[3] | 32) == `c` && (name[4] | 32) == `h` {
+				return .patch
+			}
+		}
+		6 {
+			if (name[0] | 32) == `d` && (name[1] | 32) == `e` && (name[2] | 32) == `l`
+				&& (name[3] | 32) == `e` && (name[4] | 32) == `t` && (name[5] | 32) == `e` {
+				return .delete
+			}
+		}
+		7 {
+			if (name[0] | 32) == `o` && (name[1] | 32) == `p` && (name[2] | 32) == `t`
+				&& (name[3] | 32) == `i` && (name[4] | 32) == `o` && (name[5] | 32) == `n`
+				&& (name[6] | 32) == `s` {
+				return .options
+			}
+		}
+		else {}
 	}
-	for i, b in name {
-		buf[i] = if b >= `a` && b <= `z` { b - 32 } else { b }
-	}
-	return match unsafe { tos(&buf[0], name.len) } {
-		'GET' { .get }
-		'POST' { .post }
-		'PUT' { .put }
-		'PATCH' { .patch }
-		'DELETE' { .delete }
-		'HEAD' { .head }
-		'OPTIONS' { .options }
-		else { error('unsupported method `${name.bytestr()}`') }
-	}
+	return error('unsupported method `${name.bytestr()}`')
 }
 
 // request_method maps the wire method bytes to a slot for the dispatcher. A name the

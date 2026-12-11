@@ -112,6 +112,9 @@ fn test_one_handler_per_method() {
 fn test_method_from() {
 	assert method_from('GET'.bytes())! == .get
 	assert method_from('post'.bytes())! == .post
+	assert method_from('PUT'.bytes())! == .put
+	assert method_from('Put'.bytes())! == .put
+	assert method_from('delete'.bytes())! == .delete
 	assert method_from('Options'.bytes())! == .options
 	if _ := method_from('TRACE'.bytes()) {
 		assert false, 'TRACE is not a registerable method'
