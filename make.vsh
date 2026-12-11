@@ -85,7 +85,7 @@ const bench_tests = [
 	'json_bench_test.v',
 	'multipart_bench_test.v',
 	'adapter/fast/map_bench_test.v',
-	'adapter/fast/write_bench_test.v',
+	'adapter/kit/write_bench_test.v',
 	'middleware/cors/cors_bench_test.v',
 	'middleware/logger/logger_bench_test.v',
 	'middleware/request_id/request_id_bench_test.v',

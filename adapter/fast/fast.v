@@ -6,6 +6,7 @@ import strconv
 import sync
 import time
 import vix
+import vix.adapter.kit
 import vix.url
 
 const err_prefix = 'vix/fast: '
@@ -204,10 +205,10 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		mut bad := vix.Ctx{}
 		bad.resp.status = 400
 		bad.resp.text('malformed chunked request body')
-		write_response(mut out, &bad, w.raw.method)
+		kit.write_response(mut out, &bad, w.raw.method)
 		return .done
 	}
-	arena := arena_begin()
+	arena := kit.arena_begin()
 	mut ctx := vix.Ctx{}
 	ctx.resp.headers = w.headers
 	// The request slices come from the worker, so a request that reads a header,
@@ -235,7 +236,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		// detach hands it to whoever the handler chose, so the reactor gives the
 		// descriptor up and the worker must not reuse the wrapper. The arena is freed
 		// in both modes, so a detached handler has to copy anything it keeps.
-		arena_leave(arena)
+		kit.arena_leave(arena)
 		ctl.takeover_mode = if mode == .detach { .manual } else { .reusable }
 		ctl.should_close = mode == .takeover
 		// The wrapper does not survive the request in either mode: a detached handler
@@ -243,7 +244,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		// hand to a new connection, which must not inherit the wrapper's state.
 		w.conn = unsafe { nil }
 		w.raw.conn = vix.Conn(unsafe { nil })
-		arena_free_after(arena)
+		kit.arena_free_after(arena)
 		return .done
 	}
 	match served.resp.body {
@@ -251,68 +252,25 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			// The reactor opens the file after this function returns, so a path that
 			// lives in the arena is copied into the worker buffer before the scope is
 			// freed.
-			arena_leave(arena)
+			kit.arena_leave(arena)
 			path := stable_path(mut w.path_buf, arena, served.resp.body.path)
 			write_file(mut out, served, &w.raw, mut ctl, path)
-			arena_free_after(arena)
+			kit.arena_free_after(arena)
 		}
 		vix.Stream {
 			// The writer leaves the arena itself when it appends a head to the
 			// connection buffer and keeps it current while a takeover producer runs,
 			// so the producer's allocations are freed with the request.
 			write_stream(mut out, served, w.raw.method, req, mut ctl, arena)
-			arena_end(arena)
+			kit.arena_end(arena)
 		}
 		vix.Text {
-			arena_leave(arena)
-			write_response(mut out, served, w.raw.method)
-			arena_free_after(arena)
+			kit.arena_leave(arena)
+			kit.write_response(mut out, served, w.raw.method)
+			kit.arena_free_after(arena)
 		}
 	}
 	return .done
-}
-
-// arena_begin opens the per-request bump arena. It compiles to nothing without
-// `-prealloc`, so a default build has no scope to open or free.
-@[inline]
-fn arena_begin() voidptr {
-	$if prealloc {
-		return unsafe { prealloc_scope_begin() }
-	}
-	return unsafe { nil }
-}
-
-// arena_leave detaches the scope from the current thread without freeing it, so
-// the data stays readable while the response is serialized on the normal heap.
-@[inline]
-fn arena_leave(arena voidptr) {
-	$if prealloc {
-		if !isnil(arena) {
-			unsafe { prealloc_scope_leave(arena) }
-		}
-	}
-}
-
-// arena_free_after frees a scope that was already left. It is safe to call from
-// any thread and does nothing without `-prealloc`.
-@[inline]
-fn arena_free_after(arena voidptr) {
-	$if prealloc {
-		if !isnil(arena) {
-			unsafe { prealloc_scope_free_after(arena) }
-		}
-	}
-}
-
-// arena_end frees a scope that may be either current or already left. It is what
-// the stream path uses, because the writer decides when it has to leave.
-@[inline]
-fn arena_end(arena voidptr) {
-	$if prealloc {
-		if !isnil(arena) {
-			unsafe { prealloc_scope_end(arena) }
-		}
-	}
 }
 
 // stable_path returns `s` when it does not live in the request arena, and a copy

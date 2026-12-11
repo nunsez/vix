@@ -2353,18 +2353,42 @@ are private to `adapter/fast`; a second adapter would copy ~600 lines and drift.
 behaviour-neutral and is the precondition for phase 13.
 
 **Depends on:** phase 11 (the release freezes the core; the kit moves code, it does not change
-it).
+it). 12.1 ran before the freeze by the author's decision: the move is behaviour-neutral, and the
+surface it moves is smaller than the review 11.1 does.
 
 **Files:** `adapter/kit/{write.v,arena.v,worker.v}` (new), `adapter/fast/*`,
 `benchmarks/{e2e.v,wire/wire.v}`.
 
-- [ ] **12.1 Move the serializer and the arena helpers** (D141)
+- [x] **12.1 Move the serializer and the arena helpers** (D152)
   `head_size`, `put_head`, `write_response` and `arena_begin`/`arena_leave`/`arena_free_after`/
   `arena_end` move to `adapter/kit` as an exported API; `adapter/fast` keeps its `fasthttp` glue
   and calls the kit. No behaviour change: the byte-level tests move with the code.
 
   **Done when:** `v test .` is green, `benchmarks/e2e.v` lands within 2% of the pre-move row,
-  and `adapter/fast/write.v` is glue only.
+  and `adapter/fast/write.v` is glue only. — met by `adapter/kit/write_test.v`,
+  `adapter/kit/arena_test.v` and `adapter/fast/fast_test.v`. The serializer benchmark is
+  **26 ns/op** before and after the move, which is the row that measures this code; `e2e`
+  cannot resolve 2% on this host, where one row moves by 10–23% between two runs of the same
+  binary (pre-move `hello` 87.3 and 79.4 µs, post-move 80.5 and 83.3 µs), and the serializer is
+  0.03% of that row.
+
+  Delivered as `adapter/kit/write.v`, `adapter/kit/arena.v` and their tests. `write.v` holds
+  `Head`, `write_response`, `write_head`, `head_size` and `put_head` with the primitives they
+  need (`put_bytes`, `put_decimal`, `decimal_len`, `bodyless`, `is_head`, `status_line`,
+  `reason`), plus `resolve_content_type`/`has_header`, which are the `Content-Type` policy the
+  file and stream writers ask the serializer for. `arena.v` holds the four scope calls behind
+  `$if prealloc`, so the default build still compiles them to nothing. `adapter/fast/write.v`
+  keeps the `fasthttp` writers — the deferred file, the range resolver, the chunked stream and
+  its `net.TcpConn` wrapper — and calls `kit.` for every head; `stable_path` stays in `fast.v`,
+  because it copies into the worker buffer that 12.2 moves. The bench moved with the symbol:
+  `adapter/fast/write_bench_test.v` is now `adapter/kit/write_bench_test.v`, and `make.vsh`
+  follows it. `adapter/fast/fast_test.v` lost the eleven serializer tests and the two helpers
+  they used; the two arena tests were split — the scope test moved to the kit, the `stable_path`
+  one stayed with the adapter it still belongs to. The kit gained three tests the adapter never
+  had: `head_size` and `put_head` are written without a bounds check, so a table test sizes every
+  shape of head and writes it into a buffer of exactly that size (verified by breaking
+  `head_size` on purpose); and `has_header`/`resolve_content_type` became public, so the block
+  scan and the `Content-Type` policy they encode are pinned by a table now.
 
 - [ ] **12.2 The worker-buffer contract** (D139)
   The kit owns the per-worker scratch: the header block handed to `Ctx.resp.headers`, the
@@ -2637,7 +2661,8 @@ the row is a plan, not a decision.
 | D138 the SSE head is built by the runtime; SSE stays a layer on the hub | 8.5, 10.2, 10.3 |
 | D139 the adapter may pre-seed the request slices; the core keeps capacity | 7b.3, 12.2 |
 | D140 the request path borrows before it copies — the method and a header lookup | 7b.1, 7b.2 |
-| D141 the serializer, the arena lifecycle and the worker buffers live in `adapter/kit` | 12.1, 12.2 |
+| D141 the application owns the optional hub | 9.4 |
+| D152 the serializer and the arena lifecycle live in `adapter/kit` | 12.1, 12.2 |
 | D142 the own transport is an adapter over `serve_into` with N workers and no core API | 13.1–13.5 |
 | D143 WebSocket is a plugin on the hub; it owns the handshake and the framing | 10.1 |
 | D144 The hub's state is owned by the loop; `post`, `on_shutdown`, `write_owned`, `pending_limit` | 10.1 |
@@ -2794,7 +2819,7 @@ pub:
 
 ### Arena helpers a second adapter can share
 
-*(Superseded by D141: the kit lives in `adapter/kit`, not in the core, so `Ctx` needs no
+*(Superseded by D152: the kit lives in `adapter/kit`, not in the core, so `Ctx` needs no
 `$if prealloc` branch. Kept for the reasoning.)*
 
 `arena_begin`, `arena_leave`, `arena_free_after`, `arena_end` and `stable_path` are private to

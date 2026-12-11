@@ -7,6 +7,7 @@ import os
 import strconv
 import time
 import vix
+import vix.adapter.kit
 import vix.middleware.logger
 import vix.middleware.request_id
 
@@ -171,29 +172,15 @@ fn rss_kb() i64 {
 	}
 }
 
-// test_the_arena_owns_handler_allocations checks the primitive the request path
-// relies on: a scope collects what the handler allocates, the data survives
-// `leave`, and `free_after` releases it.
-fn test_the_arena_owns_handler_allocations() {
-	arena := arena_begin()
-	assert !isnil(arena), 'expected an arena under -prealloc'
-	n := 8
-	s := 'vix' + n.str()
-	assert unsafe { prealloc_scope_owns(arena, voidptr(s.str)) }, 'expected the string in the arena'
-	arena_leave(arena)
-	assert s == 'vix8', 'expected the data to survive leaving the arena'
-	arena_free_after(arena)
-}
-
 // test_stable_path_copies_only_an_arena_path checks the file-path half of the
 // arena rule: a path built from request data is copied into the worker's reusable
 // buffer, while a literal is returned as is.
 fn test_stable_path_copies_only_an_arena_path() {
-	arena := arena_begin()
+	arena := kit.arena_begin()
 	n := 3
 	arena_path := '/tmp/file' + n.str()
 	assert unsafe { prealloc_scope_owns(arena, voidptr(arena_path.str)) }, 'expected the path in the arena'
-	arena_leave(arena)
+	kit.arena_leave(arena)
 	mut buf := []u8{}
 	copied := stable_path(mut buf, arena, arena_path)
 	assert copied == arena_path, 'expected the same path, got "${copied}"'
@@ -202,7 +189,7 @@ fn test_stable_path_copies_only_an_arena_path() {
 	literal := '/static/app.css'
 	kept := stable_path(mut buf, arena, literal)
 	assert kept == literal, 'expected a literal unchanged, got "${kept}"'
-	arena_free_after(arena)
+	kit.arena_free_after(arena)
 }
 
 // response_header returns the value of `name` in a raw response head, or `''`.

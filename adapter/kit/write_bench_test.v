@@ -1,4 +1,4 @@
-module fast
+module kit
 
 import os
 import time
@@ -9,7 +9,7 @@ import vix
 // serialization only — no dispatch, no allocation for the buffer. It is gated
 // behind VIX_BENCH so that `v test .` stays fast:
 //
-//	env VIX_BENCH=1 v -prod -stats test adapter/fast/write_bench_test.v
+//	env VIX_BENCH=1 v -prod -stats test adapter/kit/write_bench_test.v
 const write_bench_iters = 1_000_000
 
 fn test_write_response_bench() {
