@@ -2347,7 +2347,7 @@ v -prod run benchmarks/hub_soak.v -- --seconds 60
 
 ---
 
-## Milestone M7 — Ergonomics (phases 14–20)
+## Milestone M7 — Ergonomics (phases 14–18, 20)
 
 *Runs before v0.1.0: every phase here adds public surface, and phase 11 freezes it.*
 
@@ -2358,7 +2358,7 @@ dev error page is a status and a message. None of these is a transport problem; 
 what an application feels like to build.
 
 **Numbering.** The phase numbers are chronological by addition, not by execution. The order is
-1–10, 14–20, then 11–13.
+1–10, 14–18, 20, then 11–13.
 
 **Gate**
 
@@ -2596,6 +2596,16 @@ v -prod build examples/...   # the example each phase adds
 
 ### Phase 19 — Jobs
 
+**Status: out of v0.1.0.** A job queue with retries, scheduling and a durable store is a separate
+library, not a web framework: the store is a database `vix` does not have, and everything 19.2
+asks for — `attempts`, a backoff, `scheduled_at`, a uniqueness key — is a queue's domain and not
+a transport's. What the framework owes an application here is the executor, and `pool` (D146) is
+it: `App.pool` plus `pool.submit(fn () !)` already queue background work from a handler. 19.3
+asked a restart to survive a *stubbed* durable store, which is the same contradiction in one
+sentence — the part that survives a restart is the part the framework would not own. The three
+tasks below are kept as the record of the plan, not as work; the shape moves to `v0.2 backlog`
+as a library over `vix.pool`. The estimate was ~400 lines.
+
 **Depends on:** phase 18 (the pool is the executor).
 
 **Files:** `plugin/jobs/`, `examples/jobs/`, tests.
@@ -2644,7 +2654,7 @@ v -prod build examples/...   # the example each phase adds
   `presence.Registry`, `presence.new`, `Registry.join`, `Registry.leave`, `Registry.list`.
 
 **Size:** 14.1 ~150 lines, 15.1 ~150, 16.1–16.3 ~450, 17.1 ~60, 18.1–18.3 ~350,
-19.1–19.3 ~400, 20.1–20.3 ~600.
+20.1–20.3 ~600.
 
 ---
 
@@ -2874,6 +2884,7 @@ v -prod run benchmarks/soak.v -- --seconds 60
 | TLS on a detached connection — the adapter would own a TLS conn | D24, D133 |
 | named routes: template helpers, `path_for` in HTML | D36 |
 | session, CSRF, auth helpers | deferred |
+| job queue — retries, scheduling and a durable store, as a separate library over `vix.pool` | D146, phase 19 |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | request scratch as a public feature | D30 |
 | `Date` response header: IMF-fixdate cached per worker, `send_date` option | deferred (engine feature; cf. viltrum) |
