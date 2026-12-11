@@ -2570,7 +2570,7 @@ v -prod build examples/...   # the example each phase adds
   **Public API:** `pool.Pool`, `pool.PoolOpts`, `pool.new`, `Pool.submit`, `Pool.close`,
   `App.pool`.
 
-- [ ] **18.4 The queue depth**
+- [ ] **18.4 The queue depth** — *deferred indefinitely, no date*
   `Pool.pending() int` — the jobs waiting plus the jobs running, so a caller can answer "shed or
   wait" before `submit` refuses the work.
 
@@ -2583,6 +2583,15 @@ v -prod build examples/...   # the example each phase adds
   Not in 0.1 because nothing in the framework reads it: `submit` already answers the only question
   the hot path asks. The addition waits for its consumer — a health endpoint or an adaptive
   shedder — so that the field it needs is the field it gets.
+
+  Deferred indefinitely by the author, and the task is not next in line. Two reasons beyond the
+  missing consumer. `submit` never waits, so "shed or wait" has no wait branch: the caller either
+  submits or does not, and `submit` already reports a full queue. And the sum is the wrong number
+  for the decision it is meant to serve — 8 running with an empty queue and 0 running with 8
+  queued both read as 8, while the first is throughput and the second is a stall; a shedder needs
+  the waiting count, a capacity probe needs the running one. A future task therefore revises the
+  shape (`waiting()` or `stats() (waiting, running)`) before it adds a field, and it starts by
+  naming its consumer.
 
 
 ### Phase 19 — Jobs
