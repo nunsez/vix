@@ -20,6 +20,11 @@ struct UrlForCase {
 	expected string
 }
 
+// RouteTableApp is the application struct of the route-table tests, so this file
+// compiles on its own as well as inside the package.
+@[heap]
+struct RouteTableApp {}
+
 fn link_handler(mut c Ctx) ! {
 	c.resp.text('ok')
 }
@@ -191,4 +196,77 @@ fn test_check_names_rejects_a_string() {
 		return
 	}
 	assert false, 'check_names must reject a string type'
+}
+
+fn test_route_table_reports_method_path_and_name() {
+	mut r := new_router()
+	r.get('/users', link_handler, name: 'users')!
+	r.post(LinkRoute.user, link_handler)!
+	r.delete('/users/{id}', link_handler)!
+	rows := r.route_table()
+	assert rows.len == 3
+	assert rows[0].method == .get
+	assert rows[0].path == '/users'
+	assert rows[0].name == 'users'
+	assert rows[0].has_params == false
+	assert rows[1].method == .post
+	assert rows[1].name == 'vix.LinkRoute.user'
+	assert rows[2].method == .delete
+	assert rows[2].path == '/users/{id}'
+	assert rows[2].name == ''
+}
+
+fn test_route_table_keeps_the_group_prefix() {
+	mut r := new_router()
+	r.group('/api/v1', fn (mut g Group) ! {
+		g.get('/users', link_handler, name: 'v1_users')!
+		g.get(LinkRoute.files, link_handler)!
+	})!
+	rows := r.route_table()
+	assert rows.len == 2
+	assert rows[0].path == '/api/v1/users'
+	assert rows[0].name == 'v1_users'
+	assert rows[1].path == '/api/v1/files/{*rest}'
+	assert rows[1].has_params
+}
+
+fn test_route_table_marks_a_wildcard_as_a_param() {
+	mut r := new_router()
+	r.get('/files/{*rest}', link_handler)!
+	r.get('/health', link_handler)!
+	assert r.route_table()[0].has_params
+	assert !r.route_table()[1].has_params
+}
+
+fn test_route_info_str_pads_the_method_and_appends_the_name() {
+	assert RouteInfo{
+		method: .options
+		path:   '/users'
+	}.str() == 'OPTIONS /users'
+	assert RouteInfo{
+		method: .get
+		path:   '/users/{id}'
+		name:   'vix.LinkRoute.user'
+	}.str() == 'GET     /users/{id}  vix.LinkRoute.user'
+}
+
+fn test_route_table_is_a_snapshot_of_the_router_value() {
+	mut r := new_router()
+	r.get('/a', link_handler)!
+	snapshot := r
+	r.get('/b', link_handler)!
+	assert snapshot.route_table().len == 1
+	assert r.route_table().len == 2
+}
+
+fn test_app_route_table_delegates_to_the_router() {
+	app := new(&RouteTableApp{})
+	app.routes(fn (mut r Router) ! {
+		r.get('/health', link_handler, name: 'health')!
+	})!
+	rows := app.route_table()
+	assert rows.len == 1
+	assert rows[0].method == .get
+	assert rows[0].path == '/health'
+	assert rows[0].name == 'health'
 }

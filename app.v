@@ -162,6 +162,17 @@ pub fn (a &App) path_for[T](name T, params map[string]string) !string {
 	return a.router.path_for(name, params)
 }
 
+// route_table returns every registered route in registration order: the method, the
+// pattern and the name. It is a read-only snapshot of the registration, so a
+// project's route listing is a loop over it:
+//
+//	for r in app.route_table() {
+//		println(r.str())
+//	}
+pub fn (a &App) route_table() []RouteInfo {
+	return a.router.route_table()
+}
+
 // url_for returns `base_url` followed by the path of the named route, so the
 // result is an absolute URL a client outside this request can follow — a link in
 // an email, a webhook payload, a canonical tag. `base_url` comes from

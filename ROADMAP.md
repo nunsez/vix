@@ -2312,6 +2312,183 @@ v -prod run benchmarks/hub_soak.v -- --seconds 60
 
 ---
 
+## Milestone M7 — Ergonomics (phases 14–20)
+
+*Runs before v0.1.0: every phase here adds public surface, and phase 11 freezes it.*
+
+**Why.** The core, the adapter, the runtimes and the protocols are done, but a Phoenix-shaped
+application is still assembled by hand: there is no route listing, no session or CSRF, no
+configuration convention, no bounded place to run blocking work, no channel abstraction and the
+dev error page is a status and a message. None of these is a transport problem; all of them are
+what an application feels like to build.
+
+**Numbering.** The phase numbers are chronological by addition, not by execution. The order is
+1–10, 14–20, then 11–13.
+
+**Gate**
+
+```
+v test .
+v check-md .
+v -prod build examples/...   # the example each phase adds
+```
+
+### Phase 14 — Route table
+
+**Depends on:** phase 2 (the route list and the name index).
+
+**Files:** `route.v`, `router.v`, `app.v`, tests, `README.md`.
+
+- [x] **14.1 The table** (D158)
+  `RouteInfo{method, path, name, has_params}` with `str()`, `Router.route_table()`,
+  `App.route_table()`, and a private `method` field on `RouteEntry`, because the method lived
+  only in the trie key. The listing itself is a project-side `routes.vsh`, not a framework
+  binary: a tool shipped by `vix` cannot import the application that owns the routes.
+
+  **Done when:** the table reports method, pattern, name and `has_params` for a top-level route,
+  a group route (prefix baked in) and an anonymous route; `str()` pads the method; a stale
+  `Router` copy reports the routes it has.
+
+  **Public API:** `RouteInfo`, `RouteInfo.str`, `Router.route_table`, `App.route_table`.
+
+### Phase 15 — Dev error page
+
+**Depends on:** phase 14 (the 404 hint reads the route table).
+
+**Files:** `error.v`, `error_dev.v` (new), tests, `README.md`.
+
+- [ ] **15.1 The page** (D159)
+  In `dev` only, the rendered error page carries the request id, the method, the target, the
+  matched route pattern and name, and for a 404 the three closest registered patterns by edit
+  distance. No request headers: `cookie` and `authorization` would land on a page. A stack trace
+  is not available — `recover()` returns only the message and the frames are already unwound —
+  so the page says so instead of pretending.
+
+  **Done when:** a dev 500 page names the route and the request id, a prod page keeps the status
+  and the code only, a 404 suggests a near pattern, and a page built from a message with HTML in
+  it is escaped.
+
+  **Public API:** none.
+
+### Phase 16 — Session, CSRF and auth
+
+**Depends on:** phase 4 (the cookie API and the test client's cookie jar).
+
+**Files:** `middleware/session/`, `middleware/csrf/`, `examples/auth/`, tests.
+
+- [ ] **16.1 Session** (D160)
+  A `Store` interface and a signed-cookie store as the default: HMAC-SHA256, base64url, a `ttl`,
+  `rotate()` against fixation. The session lives in the request state (`Request.set`), never in a
+  new `Ctx` field, and is reached through `session.current(mut c)`.
+- [ ] **16.2 CSRF** (D161)
+  A token bound to the session, checked on every unsafe method from `X-CSRF-Token` or the
+  `_csrf_token` form field, answered as a 403 `csrf`. A missing session middleware is a clear
+  500, not a silent pass.
+- [ ] **16.3 Auth** (D162)
+  Not a generator and not a user table: `auth.login`, `auth.current[T]`, `auth.require(loader)`
+  over the session, plus an example that shows the pattern end to end.
+
+  **Done when:** a test client logs in and keeps the session across requests; a rotated session
+  invalidates the old cookie; an unsafe request without the token is a 403 and with it passes; a
+  request with no session middleware fails with a message that names the middleware.
+
+  **Public API:** `session.Store`, `session.CookieStore`, `session.MemoryStore`,
+  `session.current`, `session.middleware`, `csrf.middleware`, `csrf.token`, `auth.login`,
+  `auth.current`, `auth.require`, `auth.middleware`.
+
+### Phase 17 — Configuration convention
+
+**Depends on:** nothing (documentation and one example).
+
+**Files:** `examples/config/`, `README.md`, `SPECIFICATION.md`.
+
+- [ ] **17.1 The convention** (D163)
+  One function per application, `fn config(env vix.Env) !vix.Options`, called from `main`, with
+  the environment read through `Options.from_env` and the required secrets through `os.getenv`
+  plus an explicit failure. No config file, no loader, no `Config` type: `Options` is what the
+  framework reads and the rest is the application's.
+
+  **Done when:** the example builds with `-prod`, boots with no environment (defaults), and
+  fails with a message that names the missing variable when a secret is absent.
+
+  **Public API:** none.
+
+### Phase 18 — Worker pool
+
+**Depends on:** phase 9 (the loop and the `stop` order it defines).
+
+**Files:** `pool/{pool.v,pool_test.v}`, `app.v`, `benchmarks/`, tests.
+
+- [ ] **18.1 The pool** (D146)
+  `pool.new(PoolOpts) !&Pool`, `submit(fn () !) !`, `close()`, a per-job recover frame, a bounded
+  queue and the 4096-worker ceiling.
+- [ ] **18.2 The application owns it**
+  `App.pool(opts) !&pool.Pool`, closed by `App.stop` after the hub under the same
+  `shutdown_timeout`, with a stuck job reported instead of waited for.
+- [ ] **18.3 The numbers**
+  A hub benchmark with a 50 ms blocking job per message keeps the loop's p99 unchanged; the row
+  is an `E*` entry.
+
+  **Done when:** a full queue returns an error instead of hanging; a panicking job does not stop
+  the pool; `stop` drains within the deadline; the loop's p99 does not move.
+
+  **Public API:** `pool.Pool`, `pool.PoolOpts`, `pool.new`, `Pool.submit`, `Pool.close`,
+  `App.pool`.
+
+### Phase 19 — Jobs
+
+**Depends on:** phase 18 (the pool is the executor).
+
+**Files:** `plugin/jobs/`, `examples/jobs/`, tests.
+
+- [ ] **19.1 Queue and store** (D164)
+  `jobs.new(pool, opts)` with a `Store` interface: enqueue, take, complete, retry, and a
+  `MemoryStore` as the default. Persistence needs a database the framework does not have, so a
+  durable store is an interface a project fills.
+- [ ] **19.2 Retries and scheduling**
+  `attempts`, an exponential backoff, a `scheduled_at` for a delayed job, and a uniqueness key so
+  a repeated enqueue is one job.
+- [ ] **19.3 The example**
+  An example that enqueues, retries a failing job and survives a restart with the durable store
+  stubbed out.
+
+  **Done when:** a failing job is retried `attempts` times with a growing delay and then dead; a
+  job scheduled in the future runs after the delay on an injected clock; a duplicate key is one
+  job; `stop` drains the queue.
+
+  **Public API:** `jobs.Job`, `jobs.Opts`, `jobs.Store`, `jobs.MemoryStore`, `jobs.new`,
+  `Queue.enqueue`, `Queue.close`.
+
+### Phase 20 — Channels and presence
+
+**Depends on:** phase 10 (`plugin/ws` and the hub's pub/sub).
+
+**Files:** `plugin/channel/`, `plugin/presence/`, `examples/chat/`, tests.
+
+- [ ] **20.1 Channel** (D165)
+  A channel is a topic plus `on_join(WsRequest) !JoinResult`, `on_message` and `on_leave`, built
+  on `ws.WsHandler`; `broadcast(topic, msg)` serializes once and publishes. The envelope is
+  fixed — `{"event", "payload", "ref"}` — with the payload as raw JSON and a typed
+  `decode[T]` at the edge.
+- [ ] **20.2 Presence**
+  A refcount of `topic + member` under a mutex, updated on join, leave and `on_close`, with a
+  `presence_diff` broadcast on every change and a full `presence_state` on join. Single process
+  only, and the docs say so: V has no distribution.
+- [ ] **20.3 The example and the limits**
+  A chat example on `plugin/channel`, and the README table of what a channel is not.
+
+  **Done when:** two clients join a topic and both receive a broadcast; a join refused by
+  `on_join` closes the connection with a code; presence reports a member as online on join and
+  offline on a socket close that sends no leave; a diff reaches a subscriber that joined later.
+
+  **Public API:** `channel.Channel`, `channel.new`, `Channel.broadcast`, `channel.decode`,
+  `presence.Registry`, `presence.new`, `Registry.join`, `Registry.leave`, `Registry.list`.
+
+**Size:** 14.1 ~150 lines, 15.1 ~150, 16.1–16.3 ~450, 17.1 ~60, 18.1–18.3 ~350,
+19.1–19.3 ~400, 20.1–20.3 ~600.
+
+---
+
 ## Release
 
 ### Phase 11 — Release 0.1.0
@@ -2689,8 +2866,9 @@ the row is a plan, not a decision.
 | D143 WebSocket is a plugin on the hub; it owns the handshake and the framing | 10.1 |
 | D144 The hub's state is owned by the loop; `post`, `on_shutdown`, `write_owned`, `pending_limit` | 10.1 |
 | D145 The WS surface carries the handshake and the close; bad close and oversized message are errors | 10.1 |
-| D146 blocking work runs on a bounded application-owned worker pool | — (unscheduled) |
+| D146 blocking work runs on a bounded application-owned worker pool | 18.1–18.3 |
 | D147 SSE on the hub is a plugin; a stream is a handle, its head is the runtime's, a heartbeat is a tick with no traffic | 10.2 |
+| D158 the route table is a read-only snapshot of the registration and it carries the method | 14.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
@@ -2705,10 +2883,8 @@ cannot be derived from traffic. The document is a startup artefact served by an 
 
 Core additions:
 
-- `RouteEntry.method` — a private field; the method currently lives only in the trie key, so
-  the table cannot be reconstructed without it.
-- `pub struct RouteInfo { path, method, name }`, `Router.route_table() []RouteInfo`, and
-  `App.route_table()` delegating to it. Startup/read only.
+- *(delivered by 14.1, D158)* `RouteEntry.method`, `pub struct RouteInfo { method, path, name,
+  has_params }`, `Router.route_table()` and `App.route_table()`.
 - `Router.pattern_for[T](name T) !string` — `path_for` without filling placeholders, so a
   documented path cannot drift from the registered one.
 

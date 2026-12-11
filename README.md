@@ -306,6 +306,34 @@ because the global chain wraps the dispatcher. `render_error` clears the respons
 the body on `Accept` and hides the message outside `VIX_ENV=dev`, so the group answers like the
 framework does.
 
+## Route table
+
+`app.route_table()` returns every registered route in registration order: the method, the
+pattern as registered (a group prefix is already baked in), the name and whether the pattern
+carries a parameter. It is a read-only snapshot, so a route listing is a loop in your own
+project — a tool shipped by `vix` could not import the application that owns the routes:
+
+```v
+// routes.vsh — run with `v routes.vsh`
+import myapp
+
+fn main() {
+	app := myapp.build() or { panic(err) }
+	for r in app.route_table() {
+		println(r.str())
+	}
+}
+```
+
+```
+GET     /health
+POST    /users
+GET     /users/{id}  users.Route.show
+```
+
+The same table is what a dev-mode 404 hint and a document generator read; neither reaches into
+the router.
+
 ## Status
 
 Pre-release. The core (routing, middleware, pipelines, `Ctx`, responses, the request body,

@@ -87,6 +87,49 @@ pub fn (r &Router) route_names() []string {
 	return names
 }
 
+// RouteInfo is one row of the route table: the method, the pattern as registered
+// (a group prefix is already baked in), the name it can be looked up by (empty for
+// an anonymous route) and whether the pattern carries a parameter. It is a copy of
+// what the router stored, so a caller prints it, diffs it or feeds it to a document
+// generator without reaching into the matcher.
+pub struct RouteInfo {
+pub:
+	method     Method
+	path       string
+	name       string
+	has_params bool
+}
+
+// str returns the row as one line: the method padded to seven characters, the
+// pattern, and the name when the route has one.
+//
+//	GET     /users/{id}  users.Route.user
+pub fn (r RouteInfo) str() string {
+	mut out := '${r.method.str():-7} ${r.path}'
+	if r.name != '' {
+		out += '  ${r.name}'
+	}
+	return out
+}
+
+// route_table returns every registered route in registration order: the method, the
+// pattern and the name. It is a startup read, the input of a route listing, a
+// dev-mode 404 hint and a document generator, and it never touches the trie. A
+// `Router` is a value, so a copy taken before a later registration reports the
+// routes it actually has.
+pub fn (r &Router) route_table() []RouteInfo {
+	mut rows := []RouteInfo{cap: r.routes.len}
+	for e in r.routes {
+		rows << RouteInfo{
+			method:     e.method
+			path:       e.path
+			name:       e.name
+			has_params: e.has_params
+		}
+	}
+	return rows
+}
+
 // check_names reports every member of a route-name enum that has no registered
 // route. It is meant for startup: a route that was renamed or dropped becomes a
 // failed boot that names the member instead of a 404 in production.

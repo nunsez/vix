@@ -29,13 +29,16 @@ pub:
 	middleware []Middleware
 }
 
-// RouteEntry is one registered route: the pattern, the composed handler and the
-// name it can be looked up by (empty for an anonymous route). The handler already
-// includes the route middleware, which are composed at registration. The pattern is
-// kept parsed as well, so the dispatcher extracts the path values of a hit
-// without the matcher carrying a parameter slice through its recursion;
-// `has_params` lets a static route skip that step entirely.
+// RouteEntry is one registered route: the method, the pattern, the composed handler
+// and the name it can be looked up by (empty for an anonymous route). The handler
+// already includes the route middleware, which are composed at registration. The
+// pattern is kept parsed as well, so the dispatcher extracts the path values of a
+// hit without the matcher carrying a parameter slice through its recursion;
+// `has_params` lets a static route skip that step entirely. `method` is stored here
+// as well as in the trie key, because `route_table` reports a registration and the
+// key is not readable back.
 struct RouteEntry {
+	method     Method
 	path       string
 	name       string
 	handler    Handler = unsafe { nil }
@@ -157,6 +160,7 @@ fn (mut r Router) register[T](method Method, target T, h Handler, opts RouteOpts
 	composed := r.compose_route(chain, opts.middleware, h)!
 	r.trie.insert(method, path, r.routes.len)!
 	r.routes << RouteEntry{
+		method:     method
 		path:       path
 		name:       name
 		handler:    composed
