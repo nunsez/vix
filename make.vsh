@@ -72,7 +72,7 @@ fn cmd(args ...string) imp.FlowFn {
 // only, each one the command an `E*` entry in `SPECIFICATION.md` cites. `soak` is not here:
 // it runs for a minute and is its own flow.
 const bench_programs = ['ctx', 'dispatch', 'middleware', 'links', 'scratch', 'e2e', 'rt_soak',
-	'sse']
+	'pool_loop', 'sse']
 
 // bench_tests are the benchmarks of private internals. Each file lives in the module that
 // owns the symbol it measures, so the `-path` mapping of the test flow is needed for the

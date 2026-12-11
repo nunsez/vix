@@ -2551,15 +2551,39 @@ v -prod build examples/...   # the example each phase adds
   method could take the name the plan gives it; the rename is private and `Ctx.scratch[T]` is
   unchanged. `benchmarks/ctx.v` and `benchmarks/middleware.v` were re-run after the change and
   moved by nothing (middleware: 9 ns/op for three layers, unchanged).
-- [ ] **18.3 The numbers**
+- [x] **18.3 The numbers**
   A hub benchmark with a 50 ms blocking job per message keeps the loop's p99 unchanged; the row
   is an `E*` entry.
 
   **Done when:** a full queue returns an error instead of hanging; a panicking job does not stop
-  the pool; `stop` drains within the deadline; the loop's p99 does not move.
+  the pool; `stop` drains within the deadline; the loop's p99 does not move. — met by
+  `benchmarks/pool_loop.v`, recorded as E171.
+
+  Delivered as `benchmarks/pool_loop.v` and added to `bench_programs`, so `v make.vsh bench` runs
+  it. Three modes — idle, inline `time.sleep(50ms)`, and the same sleep submitted to an 8-worker
+  pool — over one 2 s window with 40 messages every 10 ms; a second hub connection with a 1 ms
+  tick reports the loop's own turn. Idle p99 1809 µs, inline p99 852050 µs, pooled p99 2876 µs;
+  five repeats kept the pooled row inside the idle row's spread. The benchmark gates on the claim:
+  the inline mode has to show the block, and the pooled mode has to stay within 5 ms of idle and
+  an order of magnitude below inline.
 
   **Public API:** `pool.Pool`, `pool.PoolOpts`, `pool.new`, `Pool.submit`, `Pool.close`,
   `App.pool`.
+
+- [ ] **18.4 The queue depth**
+  `Pool.pending() int` — the jobs waiting plus the jobs running, so a caller can answer "shed or
+  wait" before `submit` refuses the work.
+
+  **Done when:** the number is a snapshot that does not take the worker lock, and a test shows it
+  at zero on an idle pool, at the queued count while a worker is blocked, and back to zero after
+  `close`.
+
+  **Public API:** `Pool.pending`.
+
+  Not in 0.1 because nothing in the framework reads it: `submit` already answers the only question
+  the hot path asks. The addition waits for its consumer — a health endpoint or an adaptive
+  shedder — so that the field it needs is the field it gets.
+
 
 ### Phase 19 — Jobs
 
