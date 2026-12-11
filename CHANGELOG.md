@@ -12,6 +12,19 @@ The first release is `0.1.0`.
 
 ### Added
 
+- **`Request.form()` parses both form encodings and caches the result.** `vix.Form` carries
+  `fields []FormField` and `files []Part`; `value(name) ?string`, `has(name)` and
+  `file(name) ?Part` are the accessors. A urlencoded body is percent-decoded (`+` is a space),
+  a multipart body reuses `Request.multipart()`, and a file part stays a `Part` so `save` and
+  `bytes` work. A body of another type with bytes is `400 invalid_form`; a request with no body
+  is an empty form. The body is read once, like `body_str`/`multipart`, and a second `form()`
+  call returns the cache.
+- **The test client can keep cookies between requests.** `test.Client.cookie_jar(true)` stores
+  `Set-Cookie` under the browser's path rules, `clear_cookies()` drops the jar and the
+  one-request cookies, and `test.TestResponse.cookies() []test.Cookie` parses every
+  `Set-Cookie` value with its `Path`, `Domain`, `Max-Age`, `Expires`, `Secure`, `HttpOnly` and
+  `SameSite` attributes. The jar is off by default; an explicit `cookie()` wins for one
+  request.
 - **Server-sent events have an encoder.** `vix.SSEEvent{id, event, data, retry}` and
   `vix.SSESender` (`vix.sse_sender(mut w)`, `send(event)`, `comment(text)`) write the
   event-stream format from a buffer that is reused per event, so a stream allocates nothing
@@ -30,6 +43,20 @@ The first release is `0.1.0`.
 
 ### Changed
 
+- **A group registers its own root with `g.get('', h)`.** The empty target is the mount point
+  itself; `g.get('/', h)` keeps the trailing slash and registers `prefix + '/'`, and the
+  top-level `r.get('', h)` stays an error. The rule is in `Router.register`, so every verb and
+  `handle` follows it.
+- **`Response.file()` sets the guessed MIME type at build time.** A snapshot and the in-process
+  test client now see the same `Content-Type` the adapter writes; an explicit `Content-Type`
+  header still wins, and an unknown extension is `application/octet-stream`.
+- **The parsed-form pointer grows `Request` by 8 B.** `sizeof(Request)` is 264 B and
+  `sizeof(Ctx)` 392 B. Under the default Boehm GC both layouts fit the same 512 B block, so the
+  per-request allocation does not change; a `-prealloc` build pays the arena alignment.
+- **`Request.set` and `Response.text` state their contracts.** `set` says a value must outlive
+  the request and that `&T{}` is heap-allocated, while a pointer to a stack local dangles;
+  `text` says its content type is the builder default and an explicit `Content-Type` header
+  wins.
 - **`Request.body_str()` returns `!string`, and `Request.raw_body()` is removed.** The body
   is read once: a second read is a `500 body_consumed` instead of an empty body. A body over
   `max_body_size` is the usual `413`, whether it was buffered or streamed. A handler that

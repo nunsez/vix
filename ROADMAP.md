@@ -1,6 +1,6 @@
 # vix — Roadmap
 
-Sequential plan from an empty repository to `v0.1.0`. The order is phases 0–7b, then M5
+Sequential plan from an empty repository to `v0.1.0`. The order is phases 0–7c, then M5
 (phases 8–10) for long-lived connections, then the release (phase 11); M6 (phases 12–13), the
 own transport, follows the release.
 
@@ -8,7 +8,7 @@ Decisions are referenced as `D*`, measured facts as `E*`; both live in `SPECIFIC
 
 ## Progress
 
-**95 tasks** across 6 milestones and the release. Ticking a box is the only status tracking
+**100 tasks** across 6 milestones and the release. Ticking a box is the only status tracking
 this project has: update it in the same commit that completes the work — a box ticked without
 a green gate is a lie. `[x]` is done, `[~]` is deferred with no date, `[-]` is removed or
 superseded (kept for history), `[ ]` is open.
@@ -66,7 +66,8 @@ Global rules:
 | 6b | M4 | request body: stream-ready source, `io.Writer`, multipart, JSON | 7 | `v test .` + `body_str` cost recorded | body path on the hot path |
 | 7 | M4 | examples, docs, benchmarks, CI | 4 | every example `-prod` builds | — |
 | 7b | M4 | hot-path allocations: method, header lookup, pre-seeded slices | 3 | 0 B/op on the no-middleware row | another copy on the path |
-| 8 | M5 | ownership transfer: `Conn`, takeover/detach, spawn runtime | 5 | `Ctx` 384 B, 200-connection soak | hot-path branch |
+| 7c | M4 | downstream ergonomics: forms, group root, file MIME, cookie jar | 5 | `v test .` + form benchmark | a second body reader |
+| 8 | M5 | ownership transfer: `Conn`, takeover/detach, spawn runtime | 5 | `Ctx` 392 B, 200-connection soak | hot-path branch |
 | 9 | M5 | `vix/hub`: own epoll + kqueue reactor | 5 | 10k idle conns, bounded RSS on both OS | loop correctness |
 | 10 | M5 | WS and SSE on the hub, custom protocols | 3 | WS conformance, SSE heartbeat | protocol scope |
 | 11 | Release | release 0.1.0 | 3 | API review, tag | — |
@@ -1725,6 +1726,84 @@ env VIX_BENCH=1 v -prod test .
 
 **Size:** ~120 lines + tests. The B/op of the no-middleware row is recorded as an `E*`; a
 regression over 20% blocks the phase.
+
+---
+
+## Phase 7c — Downstream ergonomics
+
+**Why now.** A downstream application (`waifulist2`) wrote its own form loader, its own
+`Set-Cookie` parser and its own cookie jar, and could not register a group root without
+duplicating the prefix outside the closure. None of those is a feature of the application; each
+is a hole in the framework's request and test surface. The phase closes them before M5 adds more
+surface that would have to keep the same workarounds.
+
+**Depends on:** phase 6b (the body path and `multipart`), phase 7b (the context budget is
+measured).
+
+**Files:** `form.v` (new), `ctx.v`, `group.v`, `router.v`, `response.v`, `test/cookie.v` (new),
+`test/client.v`, `test/response.v`, `state.v`, tests, benchmarks.
+
+- [x] **7c.1 A form is one accessor over both encodings** (D148)
+  `Request.form() !Form` parses urlencoded and multipart bodies into `Form{fields, files}` and
+  caches the result in `Request.form_ptr`; `Form.value(name) ?string`, `Form.has(name)` and
+  `Form.file(name) ?Part` are the accessors. A body of another type is `400 invalid_form`; a
+  request with no body is an empty form; the body is read once, like `body_str`/`multipart`.
+
+  **Done when:** both encodings, an empty form, a non-form body and a second read are pinned by
+  tests, and the cached/parse rows are recorded in `form_bench_test.v`. — met by `form_test.v`
+  and E170.
+
+  Delivered with the pointer field and not a state entry: both layouts fit the same 512 B Boehm
+  block, so the default build pays no per-request allocation (E169), and the request path does
+  not move. `value` returns `?string` so a missing field and an empty one stay distinct.
+
+- [x] **7c.2 A group registers its root with an empty target** (D149)
+  `g.get('', h)` registers the group prefix itself; `g.get('/', h)` keeps the trailing slash and
+  registers `prefix + '/'`; `r.get('', h)` on the top-level router stays an error. The rule is in
+  `Router.register`, so every verb and `handle` follows it.
+
+  **Done when:** the root, the trailing-slash spelling, a nested root and the top-level refusal
+  are pinned by `group_test.v`.
+
+- [x] **7c.3 `Response.file()` sets the guessed MIME type** (D150)
+  `file(path)` assigns `c.content_type = mime_for(path)`; `content_type_set` stays false, so an
+  explicit `Content-Type` header still wins, and an unknown extension is
+  `application/octet-stream`.
+
+  **Done when:** a snapshot and the in-process client see the type the adapter writes, and a
+  test pins that an explicit header overrides it. — met by `response_test.v` and
+  `test/client_test.v`.
+
+- [x] **7c.4 The test client has an opt-in cookie jar** (D151)
+  `Client.cookie_jar(true)` stores `Set-Cookie` between requests, `Client.clear_cookies()` drops
+  the jar and the one-request cookies, and `TestResponse.cookies() []Cookie` parses every
+  `Set-Cookie` value. Path matching, default path, `Max-Age`/`Expires` deletion and the explicit
+  `cookie()` override are the browser rules the in-process client can honor; `Domain` and
+  `Secure` are recorded, not filtered.
+
+  **Done when:** the jar-off default, a session cookie, a path-scoped cookie, deletion by both
+  attributes and the explicit override are pinned by `test/cookie_test.v`.
+
+- [x] **7c.5 The two accessor contracts are written down**
+  `Request.set` says that a value must outlive the request and that `&T{}` is heap-allocated,
+  while a pointer to a stack local is not rejected and dangles. `Response.text` says that its
+  content type is the builder default and an explicit `Content-Type` header wins. No runtime
+  check is added: the compiler cannot prove the lifetime, and a check would cost the hot path.
+
+  **Done when:** `v doc` renders both comments and the comments state the contract, not the
+  implementation.
+
+**Gate**
+
+```
+v test .
+env VIX_BENCH=1 v -prod -stats test form_bench_test.v
+v -prod run benchmarks/dispatch.v
+v -prod run benchmarks/e2e.v
+```
+
+**Size:** ~450 lines of code + tests. `Ctx` is 392 B; the 8 B fit the same allocator block under
+the default GC (E169), and the form parse is 2144 B/op on a 70 B body (E170).
 
 ---
 

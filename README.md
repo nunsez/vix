@@ -101,10 +101,12 @@ in a reverse proxy or a load balancer and point it at the adapter's address.
 
 ## Reading a body
 
-The body is read once, through one of three accessors, and all enforce
+The body is read once, through one of four accessors, and all enforce
 `Limits.max_body_size`: a body over the limit is a `413` before the handler sees it.
 
-- `body_str` returns the whole body as a string. Use it for a form payload.
+- `form` parses an `application/x-www-form-urlencoded` or `multipart/form-data` body into a
+  `Form` and caches it. Use it for a form, whether it carries a file or not.
+- `body_str` returns the whole body as a string. Use it for a payload that is not a form.
 - `body_reader` returns an `io.Reader`. Use it for a body consumed as it arrives.
 - `json` decodes a JSON body into `T` without the copy
   `json2.decode[T](c.req.body_str()!)` makes: a buffered body is decoded from a view of the
@@ -113,6 +115,17 @@ The body is read once, through one of three accessors, and all enforce
 ```v
 fn echo(mut c vix.Ctx) ! {
 	c.resp.text(c.req.body_str()!)
+}
+
+fn signup(mut c vix.Ctx) ! {
+	form := c.req.form()!
+	name := form.value('name') or { '' }
+	avatar := form.file('avatar') or {
+		c.resp.text('hello ${name}')
+		return
+	}
+	avatar.save('uploads')!
+	c.resp.text('hello ${name}, ${avatar.file_name}')
 }
 
 fn create(mut c vix.Ctx) ! {
@@ -136,10 +149,11 @@ fn count(mut c vix.Ctx) ! {
 ```
 
 A second read of the same body is a `500`, not an empty body: a handler uses one accessor,
-never two, and `json` counts as a read. A `multipart/form-data` body has its own accessor,
-`c.req.multipart()`, which parses the form and hands each part to the handler;
-[`examples/upload`](examples/upload/main.v) is a working form with a field and a file saved
-to the temp directory.
+never two, and `json` and `form` count as a read. `Form.value` returns `?string`, so a missing
+field and an empty one are different answers; `Form.file` returns the upload as a `Part`, so
+`save` and `bytes` work. A handler that needs the parts in wire order instead of by name uses
+`c.req.multipart()`; [`examples/upload`](examples/upload/main.v) is a working form with a
+field and a file saved to the temp directory.
 
 A buffered body is parsed in place, so a part is a view into it and nothing is copied. A
 streamed one is parsed as it arrives: a part stays in memory up to

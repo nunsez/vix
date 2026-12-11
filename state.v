@@ -9,6 +9,10 @@ module vix
 // holds a value is overwritten in place, so `get` never returns a stale entry.
 // Keys are namespaced by convention (`'users.user'`) and declared as
 // module-level consts to avoid collisions between middleware.
+//
+// The value must outlive the request. `&T{}` is heap-allocated, so the common
+// form is safe; a pointer to a stack local is not rejected by the compiler and
+// becomes dangling when its frame returns.
 pub fn (mut c Request) set[T](key string, v &T) {
 	typ := typeof[T]().name
 	for i, kv in c.state {
