@@ -14,6 +14,11 @@ struct State {
 mut:
 	online u64
 	hits   u64
+	// loop is the hub a WebSocket connection is attached to. It is set once,
+	// before `run` starts serving, and every handler reads it from the state:
+	// a `Ctx` handler as `c.app[State]().loop`, a WebSocket callback through
+	// the state it captured.
+	loop &hub.Hub = unsafe { nil }
 }
 
 // joined registers a connection and returns how many are online now.
@@ -52,9 +57,10 @@ ws.onmessage = (e) => {
 // `Ctx`: the context belongs to the request and is gone once the handler detaches
 // the connection. `Ws` carries the handshake request (`Ws.request`) but not the
 // application, so everything a callback needs is captured here — the state, and
-// `app` itself if a callback needs `url_for` or the options.
-fn ws_handler(loop &hub.Hub, state &State) vix.Handler {
-	return ws.new(loop, ws.WsHandler{
+// `app` itself if a callback needs `url_for` or the options. The hub is not a
+// separate capture either: it is a field of the state.
+fn ws_handler(state &State) vix.Handler {
+	return ws.new(state.loop, ws.WsHandler{
 		on_open:    fn [state] (mut w ws.Ws) {
 			w.write_text('welcome, ${state.joined()} online') or {}
 		}
@@ -72,16 +78,17 @@ fn ws_handler(loop &hub.Hub, state &State) vix.Handler {
 }
 
 fn main() {
-	state := &State{}
+	mut state := &State{}
 	mut app := vix.new(state)
-	loop := app.hub()!
-	app.routes(fn [loop, state] (mut r vix.Router) ! {
-		r.get('/ws', ws_handler(loop, state))!
+	state.loop = app.hub()!
+	app.routes(fn [state] (mut r vix.Router) ! {
+		r.get('/ws', ws_handler(state))!
 		r.get('/', fn (mut c vix.Ctx) ! {
 			c.resp.html(page)
 		})!
 		r.get('/stats', fn (mut c vix.Ctx) ! {
-			// The same state pointer the WebSocket callbacks captured.
+			// The same state pointer the WebSocket callbacks captured. The loop is
+			// reached the same way: `c.app[State]().loop`.
 			online, hits := c.app[State]().snapshot()
 			c.resp.text('online: ${online}, hits: ${hits}')
 		})!
