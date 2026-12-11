@@ -117,3 +117,17 @@ fn find_query_value(raw []u8, name string) ?[]u8 {
 	}
 	return none
 }
+
+// safe_return_to returns `raw` when it is a local path a redirect may target,
+// and none otherwise. It is the `Location` guard: a redirect that returns the
+// user to where they came from must not leave the host.
+//
+// `raw` is a decoded value, the form `Request.query` and `Form.value` return. A
+// value that is not local is refused, never rewritten, so a caller decides what
+// to do instead:
+//
+//	return_to := vix.safe_return_to(c.req.query('return_to')) or { '/dashboard' }
+//	c.resp.redirect(return_to)!
+pub fn safe_return_to(raw string) ?string {
+	return url.local_path(raw)
+}

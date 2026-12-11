@@ -55,6 +55,33 @@ pub fn percent_decode_path(raw string) ?string {
 	return out.bytestr()
 }
 
+// local_path returns `raw` when it is a local path a redirect may target, and
+// none otherwise. `raw` is a decoded value, the form `Request.query` and
+// `Form.value` return; it is not decoded again. The check is the one a browser
+// applies when it resolves a `Location`: the value must start with a single `/`
+// and must not carry a backslash or a control byte. A backslash is a `/` for a
+// special scheme, so `/\host` is a scheme-relative redirect, and a leading
+// control byte or space is stripped before the value is parsed, so `" //host"`
+// is one too. A space inside the value is kept, because a decoded query may
+// contain one.
+//
+//	target := url.local_path(c.req.query('return_to')) or { '/dashboard' }
+pub fn local_path(raw string) ?string {
+	if raw.len == 0 || raw[0] != `/` {
+		return none
+	}
+	if raw.len > 1 && raw[1] == `/` {
+		return none
+	}
+	for i in 0 .. raw.len {
+		b := raw[i]
+		if b < 0x20 || b == 0x7f || b == `\\` {
+			return none
+		}
+	}
+	return raw
+}
+
 // append_url_encoded appends `value` percent-encoded, leaving only the characters
 // RFC 3986 calls unreserved. `keep_slash` leaves `/` literal, which is what a
 // wildcard route value needs to span several segments.

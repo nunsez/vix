@@ -70,3 +70,17 @@ fn test_append_url_encoded_keeps_a_slash_for_a_wildcard() {
 	append_url_encoded(mut buf, 'a/b c', true)
 	assert buf.bytestr() == 'a/b%20c', 'got "${buf.bytestr()}"'
 }
+
+fn test_local_path_keeps_a_local_path() {
+	for raw in ['/', '/dashboard', '/users?page=2', '/#top', '/a b', '/../x', '/a%2Fb'] {
+		assert local_path(raw)? == raw, 'refused "${raw}"'
+	}
+}
+
+fn test_local_path_refuses_a_non_local_value() {
+	for raw in ['', 'dashboard', '//evil.com', '///evil.com', '/\\evil.com', '\\\\evil.com',
+		'\\/evil.com', 'https://evil.com', 'javascript:alert(1)', '?page=2', ' //evil.com', '/a\\b',
+		'/a\tb', '/a\r\nX-Injected: 1', '/a\x00b', '/a\x7fb'] {
+		assert local_path(raw) == none, 'accepted "${raw}"'
+	}
+}
