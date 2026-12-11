@@ -68,6 +68,7 @@ Subdirectories are submodules and must declare their own module name:
 | `uuidv7/` | `module uuidv7` | `import vix.uuidv7` |
 | `rt/` | `module rt` | `import vix.rt` |
 | `plugin/ws/` | `module ws` | `import vix.plugin.ws` |
+| `plugin/sse/` | `module sse` | `import vix.plugin.sse` |
 | `test/` | `module test` | `import vix.test` |
 | `examples/hello/` | `module main` | — |
 

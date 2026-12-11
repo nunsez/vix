@@ -1,0 +1,493 @@
+module sse
+
+import net
+import time
+import vix
+import vix.adapter.fast
+import vix.hub
+import vix.test
+
+// TestConn is a connected socket with both contracts a stream needs: the byte
+// stream of `vix.Conn` and the descriptor of `hub.Conn`. An adapter bridges the
+// two the same way.
+struct TestConn {
+mut:
+	conn &net.TcpConn
+}
+
+fn (c &TestConn) fd() int {
+	return c.conn.handle
+}
+
+fn (mut c TestConn) read(mut buf []u8) !int {
+	return c.conn.read(mut buf)
+}
+
+fn (mut c TestConn) write(data []u8) !int {
+	return c.conn.write(data)
+}
+
+fn (mut c TestConn) close() ! {
+	c.conn.close()!
+}
+
+fn (mut c TestConn) set_read_timeout(d time.Duration) {
+	c.conn.set_read_timeout(d)
+}
+
+fn (mut c TestConn) set_write_timeout(d time.Duration) {
+	c.conn.set_write_timeout(d)
+}
+
+// Clock is a clock a test advances itself, so a heartbeat is driven without a
+// real sleep.
+struct Clock {
+mut:
+	ms i64
+}
+
+// Pair is a connected TCP pair: `server` is the side the hub owns and `peer` is
+// the side the test reads.
+struct Pair {
+mut:
+	listener &net.TcpListener
+	peer     &net.TcpConn
+	server   &net.TcpConn
+}
+
+fn tcp_pair() !Pair {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	mut peer := net.dial_tcp(addr.str())!
+	mut server := listener.accept()!
+	return Pair{
+		listener: listener
+		peer:     peer
+		server:   server
+	}
+}
+
+fn (mut p Pair) close() {
+	p.peer.close() or {}
+	p.listener.close() or {}
+}
+
+// read_n reads exactly `n` bytes with a timeout, so a missing delivery fails the
+// test instead of hanging it.
+fn read_n(mut conn &net.TcpConn, n int) !string {
+	conn.set_read_timeout(2 * time.second)
+	mut out := []u8{cap: n}
+	mut buf := []u8{len: n}
+	for out.len < n {
+		got := conn.read(mut buf)!
+		if got == 0 {
+			break
+		}
+		out << buf[..got]
+	}
+	return out.bytestr()
+}
+
+// read_head reads the response head and returns it with the blank line.
+fn read_head(mut conn &net.TcpConn) !string {
+	conn.set_read_timeout(2 * time.second)
+	mut acc := []u8{}
+	mut buf := []u8{len: 1024}
+	for {
+		n := conn.read(mut buf)!
+		if n <= 0 {
+			return error('connection closed before the head ended')
+		}
+		acc << buf[..n]
+		text := acc.bytestr()
+		if text.contains('\r\n\r\n') {
+			return text
+		}
+	}
+}
+
+// peer_closed reports whether the peer end saw the connection close without a
+// byte in between: a refusal must close the socket and write nothing.
+fn peer_closed(mut conn &net.TcpConn) bool {
+	conn.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 16}
+	n := conn.read(mut buf) or { return true }
+	return n == 0
+}
+
+fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
+	mut clock := &Clock{
+		ms: 1000
+	}
+	mut h := hub.new(
+		now: fn [clock] () i64 {
+			return clock.ms
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	mut events := attach(h, TestConn{
+		conn: pair.server
+	}, topics: ['news'], heartbeat: 100 * time.millisecond)!
+	head := read_head(mut pair.peer)!
+	assert head.starts_with('HTTP/1.1 200 OK'), 'expected a 200 head, got "${head}"'
+	assert head.contains('Content-Type: text/event-stream'), 'wrong type in "${head}"'
+	assert head.contains('Cache-Control: no-cache'), 'missing Cache-Control in "${head}"'
+	assert head.contains('Connection: close'), 'missing Connection in "${head}"'
+	assert !head.contains('Content-Length'), 'a stream must not announce a length: "${head}"'
+
+	// A send before the loop ran is held by the sink and flushed by the attach,
+	// so a handler can send without racing the registration.
+	events.send(vix.SSEEvent{
+		data: 'before'
+	})!
+	h.poll_once(10 * time.millisecond)!
+	first := read_n(mut pair.peer, 14)!
+	assert first == 'data: before\n\n', 'expected the queued event, got "${first}"'
+
+	events.send(vix.SSEEvent{
+		id:    '1'
+		event: 'tick'
+		data:  'one\ntwo'
+	})!
+	h.poll_once(10 * time.millisecond)!
+	second := read_n(mut pair.peer, 39)!
+	assert second == 'id: 1\nevent: tick\ndata: one\ndata: two\n\n', 'expected one multi-line event, got "${second}"'
+
+	events.send(vix.SSEEvent{
+		event: 'tick'
+		data:  'three'
+	})!
+	h.poll_once(10 * time.millisecond)!
+	third := read_n(mut pair.peer, 25)!
+	assert third == 'event: tick\ndata: three\n\n', 'expected the third event, got "${third}"'
+
+	// The tick at 1100 sees the traffic since the attach and writes no comment.
+	clock.ms = 1100
+	h.poll_once(10 * time.millisecond)!
+	// Nothing went out since that tick, so the one at 1200 writes the comment.
+	clock.ms = 1200
+	h.poll_once(10 * time.millisecond)!
+	// A tick writes after the turn has already drained its wakes, so the bytes
+	// leave on the next turn. That is one loop iteration, not a lost heartbeat.
+	h.poll_once(10 * time.millisecond)!
+	beat := read_n(mut pair.peer, 3)!
+	assert beat == ':\n\n', 'expected a heartbeat comment, got "${beat}"'
+}
+
+fn test_a_publish_reaches_a_subscribed_stream() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	attach(h, TestConn{
+		conn: pair.server
+	}, topics: ['news'])!
+	read_head(mut pair.peer)!
+	h.poll_once(10 * time.millisecond)!
+	message := vix.SSEEvent{
+		event: 'news'
+		data:  'hi'
+	}.encode()!
+	h.publish('news', message.bytes())
+	h.poll_once(10 * time.millisecond)!
+	published := read_n(mut pair.peer, 22)!
+	assert published == 'event: news\ndata: hi\n\n', 'expected the published event, got "${published}"'
+}
+
+fn test_retry_is_the_first_field_of_the_stream() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	attach(h, TestConn{
+		conn: pair.server
+	}, retry: 3000)!
+	read_head(mut pair.peer)!
+	h.poll_once(10 * time.millisecond)!
+	delay := read_n(mut pair.peer, 13)!
+	assert delay == 'retry: 3000\n\n', 'expected the retry field, got "${delay}"'
+}
+
+fn test_the_stream_stops_when_the_client_disconnects() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	mut events := attach(h, TestConn{
+		conn: pair.server
+	})!
+	read_head(mut pair.peer)!
+	h.poll_once(10 * time.millisecond)!
+	pair.peer.close()!
+	mut refused := false
+	for _ in 0 .. 50 {
+		h.poll_once(2 * time.millisecond)!
+		events.send(vix.SSEEvent{
+			data: 'x'
+		}) or {
+			refused = true
+			break
+		}
+	}
+	assert refused, 'a send after the client hung up still succeeded'
+}
+
+fn test_attach_refuses_a_head_it_cannot_build() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	conn := TestConn{
+		conn: pair.server
+	}
+	attach(h, conn, status: 100) or {
+		assert err.msg().contains('200..599'), 'expected a status error, got "${err.msg()}"'
+		closed := peer_closed(mut pair.peer)
+		assert closed, 'a refused stream must close the connection'
+		return
+	}
+	assert false, 'a 1xx status must be refused'
+}
+
+fn test_attach_refuses_a_header_the_head_owns() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	conn := TestConn{
+		conn: pair.server
+	}
+	attach(h, conn,
+		headers: [
+			vix.HeaderKV{
+				key:   'Content-Length'
+				value: '10'
+			},
+		]
+	) or {
+		assert err.msg().contains('Content-Length'), 'expected an owned-header error, got "${err.msg()}"'
+		return
+	}
+	assert false, 'a Content-Length header must be refused'
+}
+
+fn test_attach_refuses_a_negative_retry() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	conn := TestConn{
+		conn: pair.server
+	}
+	attach(h, conn, retry: -1) or {
+		assert err.msg().contains('negative'), 'expected a retry error, got "${err.msg()}"'
+		closed := peer_closed(mut pair.peer)
+		assert closed, 'a refused stream must close the connection'
+		return
+	}
+	assert false, 'a negative retry must be refused'
+}
+
+fn test_attach_refuses_a_connection_the_loop_cannot_watch() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	attach(h, test.MemoryConn{}) or {
+		assert err.msg().contains('cannot be attached'), 'expected a connection error, got "${err.msg()}"'
+		return
+	}
+	assert false, 'a connection without a descriptor must be refused'
+}
+
+fn test_send_is_safe_from_two_threads() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	mut events := attach(h, TestConn{
+		conn: pair.server
+	})!
+	read_head(mut pair.peer)!
+	h.poll_once(10 * time.millisecond)!
+	mut expected := []string{cap: 100}
+	mut total := 0
+	for t in 0 .. 2 {
+		for i in 0 .. 50 {
+			payload := 'data: t${t}-${i}'
+			expected << payload
+			total += payload.len + 2
+		}
+	}
+	done := chan bool{cap: 2}
+	for t in 0 .. 2 {
+		spawn fn [events, t, done] () {
+			for i in 0 .. 50 {
+				events.send(vix.SSEEvent{
+					data: 't${t}-${i}'
+				}) or {}
+			}
+			done <- true
+		}()
+	}
+	_ := <-done
+	_ := <-done
+	// The two threads only queued; one turn of the loop writes every byte they
+	// left in the queue.
+	h.poll_once(10 * time.millisecond)!
+	mut got := []u8{cap: total}
+	mut buf := []u8{len: 4096}
+	pair.peer.set_read_timeout(2 * time.second)
+	for got.len < total {
+		n := pair.peer.read(mut buf)!
+		if n == 0 {
+			break
+		}
+		got << buf[..n]
+	}
+	assert got.len == total, 'expected ${total} bytes, got ${got.len}'
+	mut written := []string{cap: 100}
+	for chunk in got.bytestr().split('\n\n') {
+		if chunk != '' {
+			written << chunk
+		}
+	}
+	expected.sort()
+	written.sort()
+	assert written.len == expected.len, 'expected ${expected.len} whole events, got ${written.len}'
+	for i, event in expected {
+		assert written[i] == event, 'event ${i}: expected "${event}", got "${written[i]}"'
+	}
+}
+
+// AppState is the application state of the route test. The stream is kept there
+// so the test can send from the HTTP side, which is what a real application does.
+@[heap]
+struct AppState {
+mut:
+	loop &hub.Hub = unsafe { nil }
+}
+
+fn free_addr() !string {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	listener.close()!
+	return addr.str()
+}
+
+fn run_server(app &vix.App, done chan string) {
+	mut message := ''
+	app.run(fast.new()) or { message = err.msg() }
+	done <- message
+}
+
+fn wait_listening(addr string, done chan string) !bool {
+	for _ in 0 .. 200 {
+		mut message := ''
+		if done.try_pop(mut message) == .success {
+			return false
+		}
+		mut conn := net.dial_tcp(addr) or {
+			time.sleep(10 * time.millisecond)
+			continue
+		}
+		conn.close()!
+		return true
+	}
+	return error('the server did not start on ${addr}')
+}
+
+// start_sse builds the application the way an application does: the loop is
+// created before the routes and a handler reads it from the state.
+fn start_sse() !(&vix.App, string, chan string) {
+	for _ in 0 .. 5 {
+		mut state := &AppState{}
+		app := vix.new(state)
+		state.loop = app.hub()!
+		app.routes(fn [state] (mut r vix.Router) ! {
+			r.get('/events', fn [state] (mut c vix.Ctx) ! {
+				mut conn := c.detach()!
+				mut events := attach(state.loop, conn, topics: ['news'], heartbeat: time.second)!
+				events.send(vix.SSEEvent{
+					data: 'welcome'
+				})!
+			})!
+			r.post('/publish', fn [state] (mut c vix.Ctx) ! {
+				body := c.req.body_str()!
+				message := vix.SSEEvent{
+					data: body
+				}.encode()!
+				state.loop.publish('news', message.bytes())
+				c.resp.text('ok')
+			})!
+		})!
+		addr := free_addr()!
+		app.listen(addr)
+		mut done := chan string{}
+		spawn run_server(app, done)
+		if wait_listening(addr, done)! {
+			return app, addr, done
+		}
+	}
+	return error('could not bind a free port after 5 attempts')
+}
+
+fn test_a_route_detaches_into_a_stream() {
+	app, addr, done := start_sse()!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 200 OK'), 'expected a 200 head, got "${head}"'
+	assert head.contains('Content-Type: text/event-stream'), 'wrong type in "${head}"'
+	welcome := read_n(mut conn, 15)!
+	assert welcome == 'data: welcome\n\n', 'expected the greeting, got "${welcome}"'
+
+	mut client := net.dial_tcp(addr)!
+	client.set_read_timeout(2 * time.second)
+	client.write_string('POST /publish HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi')!
+	answer := read_head(mut client)!
+	assert answer.starts_with('HTTP/1.1 200'), 'expected the publish to answer 200, got "${answer}"'
+	client.close()!
+	event := read_n(mut conn, 10)!
+	assert event == 'data: hi\n\n', 'expected the published event, got "${event}"'
+	conn.close()!
+}

@@ -2116,7 +2116,7 @@ and both are what the milestone exists for.
 
 **Depends on:** phase 9.
 
-**Files:** `plugin/ws/` (new submodule), `sse.v`, `hub/`, examples, tests.
+**Files:** `plugin/ws/` and `plugin/sse/` (new submodules), `sse.v`, `hub/`, examples, tests.
 
 - [x] **10.1 `plugin/ws`** (D143)
   The handshake is the plugin's: validate `Upgrade`/`Connection`/`Sec-WebSocket-Version`, compute
@@ -2162,7 +2162,7 @@ and both are what the milestone exists for.
 
   **Public API:** `ws.new`, `ws.WsHandler`, `ws.Ws`, `ws.WsMessage`, `ws.WsRequest`.
 
-- [ ] **10.2 SSE on the hub** (D138)
+- [x] **10.2 SSE on the hub** (D138, D147)
   `sse.attach(hub, conn, opts)` writes the head of 8.5, registers the connection, and encodes
   each event with `SSEEvent.encode_into` (D132) into a `Client.write`; a heartbeat comment goes
   out on `opts.heartbeat` when nothing else has, so a proxy does not drop an idle stream. A
@@ -2174,7 +2174,23 @@ and both are what the milestone exists for.
   stops on the client's disconnect, and serves 1 000 subscribers from one publish with a
   bounded p99 (a new `E*`).
 
-  **Public API:** `sse.attach`, `sse.Opts`.
+  **Public API:** `sse.attach`, `sse.Opts`, `sse.Stream`.
+
+  Delivered as `plugin/sse` (D147): `module sse`, `import vix.plugin.sse`, the counterpart of
+  `plugin/ws`. The task's *Files* line named the root `sse.v` while its *Public API* named a
+  `sse` package; the package wins, because D9 puts a user-facing package under `plugin/` and
+  `ws` set the precedent, and the root `sse.v` keeps the encoder and the inline path. `attach`
+  takes a `vix.Conn` (it writes the head, so it needs `write`), refuses one that is not also a
+  `hub.Conn`, and posts the registration to the loop (D144). The stream holds the bytes a
+  handler wrote before the loop ran, so `attach` followed by `send` needs no ordering rule; the
+  encoder is reached through an `io.Writer` over `Client.write`, so there is no second `data:`
+  writer. The heartbeat is a tick that follows a period with no other output, which is what an
+  injected clock can drive. `sse_test.v` covers the head, three events, the pre-attach queue,
+  the heartbeat on an injected clock, a publish to a subscribed stream, `retry`, the disconnect,
+  two threads sending into one stream, the four refusals (each one also closes the connection,
+  because a detached one has no other owner) and a route that detaches through the adapter;
+  `examples/sse` serves a browser page and publishes from a second route. The
+  1 000-subscriber row is `benchmarks/sse.v` and the numbers are E168.
 
 - [ ] **10.3 Custom protocols and the documentation** (D138)
   An example (a line-based echo and a small binary protocol) uses `Hub.attach` directly, so the
@@ -2532,6 +2548,7 @@ the row is a plan, not a decision.
 | D144 The hub's state is owned by the loop; `post`, `on_shutdown`, `write_owned`, `pending_limit` | 10.1 |
 | D145 The WS surface carries the handshake and the close; bad close and oversized message are errors | 10.1 |
 | D146 blocking work runs on a bounded application-owned worker pool | — (unscheduled) |
+| D147 SSE on the hub is a plugin; a stream is a handle, its head is the runtime's, a heartbeat is a tick with no traffic | 10.2 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
