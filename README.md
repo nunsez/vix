@@ -363,6 +363,35 @@ request anonymous, logs the line and does not touch the session, so a transient 
 a client out. [`examples/auth`](examples/auth/main.v) is the whole flow: a form with a CSRF token,
 a password check, a guarded page and a logout.
 
+## Configuration
+
+There is no config module and no config file: the application writes one function that returns
+`vix.Options`, and `main` calls it before it starts.
+
+```v
+fn config() !vix.Options {
+	opts := vix.Options{}.from_env()! // VIX_ENV, VIX_ADDR, VIX_BASE_URL, VIX_WORKERS
+	env := opts.env or { vix.Env.dev }
+	mut resolved := opts
+	if resolved.addr == '' {
+		resolved.addr = if env == .prod { ':8080' } else { '127.0.0.1:8080' }
+	}
+	return resolved
+}
+
+fn main() {
+	app := vix.new(&State{})
+	app.configure(config()!)
+	app.run(fast.new())!
+}
+```
+
+The environment fills what the code leaves unset, a value written in code wins over the
+environment, and a required secret is read with an error that names it, so a missing one stops the
+process at startup instead of at the first request that needs it. A test calls the same function
+through the `build` it already uses, so a broken deployment fails the same way in both. See
+[`examples/config`](examples/config/main.v).
+
 ## Panic recovery
 
 A panic in a handler does not reach the transport: the dispatcher catches it, logs it and

@@ -2493,14 +2493,21 @@ v -prod build examples/...   # the example each phase adds
 
 **Files:** `examples/config/`, `README.md`, `SPECIFICATION.md`.
 
-- [ ] **17.1 The convention** (D163)
-  One function per application, `fn config(env vix.Env) !vix.Options`, called from `main`, with
-  the environment read through `Options.from_env` and the required secrets through `os.getenv`
-  plus an explicit failure. No config file, no loader, no `Config` type: `Options` is what the
-  framework reads and the rest is the application's.
+- [x] **17.1 The convention** (D163)
+  One function per application, `fn config() !vix.Options`, called from `main`, with the
+  environment read through `Options.from_env` and the required secrets through `os.getenv` plus an
+  explicit failure. No config file, no loader, no `Config` type: `Options` is what the framework
+  reads and the rest is the application's.
 
   **Done when:** the example builds with `-prod`, boots with no environment (defaults), and
-  fails with a message that names the missing variable when a secret is absent.
+  fails with a message that names the missing variable when a secret is absent. — met by
+  `examples/config/main_test.v`.
+
+  Delivered as `examples/config/main.v`. The function takes no argument: the run mode is a field
+  of `Options`, so `Options.from_env()` resolves it and `config` reads it back, which removes the
+  circular `config(env)` signature this plan sketched. The example also shows the run mode driving
+  a security default — `secure: env == .prod` on the session cookie — and a `required(name)`
+  helper that fails with the variable's name instead of a fallback secret in the code.
 
   **Public API:** none.
 
@@ -2974,6 +2981,7 @@ the row is a plan, not a decision.
 | D160 a session is request-scoped state behind a `Store`, and the cookie store is the default | 16.1 |
 | D161 csrf is a session-bound token, checked on every unsafe method | 16.2 |
 | D162 auth is a session id, a loader and two middlewares | 16.3 |
+| D163 config is a convention that returns `vix.Options`, not a module | 17.1 |
 
 ## Deferred design note — OpenAPI (v0.2)
 
