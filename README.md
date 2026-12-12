@@ -21,8 +21,25 @@ vix is designed around a few ideas:
 V 0.5.3 or newer, and nothing else: the core imports only the V standard library, and the
 `fasthttp` adapter imports `fasthttp` and no other module.
 
-vix is not on VPM yet. Clone it into `~/.vmodules/vix` and `import vix` resolves. The import
-does not depend on the directory name, so a worktree or an extracted release tarball works too.
+```sh
+v install nunsez.vix
+```
+
+The package is `nunsez.vix` and the module inside it is `vix`, so the import is the package
+path while the symbols keep their short name:
+
+```v ignore
+import nunsez.vix
+
+fn main() {
+	println(vix.mime_for('app.css'))
+}
+```
+
+A clone into `~/.vmodules/vix` is imported as `vix` instead: `vix/alias.v` resolves
+`import vix` to the module root, so the import does not depend on the directory name and a
+worktree or an extracted release tarball works too. The examples in this repository use that
+form: there the checkout is the module.
 
 ## Quickstart
 
@@ -64,8 +81,9 @@ fn test_hello() {
 ```
 
 `v run .` serves it on `http://127.0.0.1:8080/`; `v test .` runs the test. More programs are in
-[`examples/`](examples): a controller-and-group API with a test, a static mount, a third-party
-middleware, and an upload form.
+[`examples/`](examples): a controller-and-group API, a static mount, a third-party middleware,
+an upload form, a configuration convention, a session with login and CSRF, and the long-lived
+protocols — server-sent events, a WebSocket, a chat room, and two custom protocols on the hub.
 
 ## Things that bite
 
@@ -489,15 +507,18 @@ the router.
 
 ## Status
 
-Pre-release. The core (routing, middleware, pipelines, `Ctx`, responses, the request body,
-limits, shutdown and the in-process test client), the `fasthttp` adapter (serializer, file and
-stream responses, the request arena), the bundled middleware (static files, logger, request
-ids, CORS, timeout) and the long-lived-connection runtimes (`vix.rt`, `vix.hub` with the `ws`
-and `sse` plugins) are implemented, and every example builds. What is left for 0.1.0 is the
-API review, the changelog and the tag. The plan is in `ROADMAP.md`.
+`0.1.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
+body, limits, shutdown and the in-process test client), the `fasthttp` adapter (serializer,
+file and stream responses, the request arena), eight middleware packages (static files,
+logger, request ids, CORS, timeout, session, CSRF, auth), the worker pool and the
+long-lived-connection runtimes (`vix.rt`, `vix.hub` with the `ws` and `sse` plugins) are
+implemented, and every example builds. `CHANGELOG.md` records the release; the constraints
+that matter are in *Things that bite*, and the deferred work is in the `v0.2` backlog of
+`ROADMAP.md`.
 
 ## Documentation
 
 - [`SPECIFICATION.md`](SPECIFICATION.md) — normative architecture decisions and measured facts.
 - [`ROADMAP.md`](ROADMAP.md) — phase-by-phase plan and gates.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — the gate, style, tests and commit rules.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — the gate, the style, the tests and the commits.
+- [`CHANGELOG.md`](CHANGELOG.md) — what each release contains.
