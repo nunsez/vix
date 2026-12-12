@@ -4,3 +4,7 @@
 # GitHub highlights them. Code that must be verified lives in examples/ and is
 # built by the gate.
 /README.md
+
+# `bin/docs` is the output of the `docs` flow of `make.vsh`: vdoc renders a doc comment as
+# prose and its example blocks are not checked snippets, and the folder is not committed.
+/bin/

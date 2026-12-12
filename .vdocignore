@@ -1,0 +1,5 @@
+# `vix/alias.v` is `module vix` too, so vdoc discovers it as a module of its own and writes
+# its page to `vix.md` — after the root module's page, which it then overwrites with an empty
+# one. The alias carries no symbols; excluding the directory keeps the root module's docs.
+# The `docs` flow of `make.vsh` fails when this rule is lost.
+/vix

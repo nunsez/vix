@@ -37,11 +37,17 @@ fn main() {
 		flow: cmd('v', 'check-md', '.', '-hide-warnings')
 	)
 	ctx.add_flow(
+		id:   'docs'
+		help: 'fail if the API docs lose the root module'
+		flow: docs
+	)
+	ctx.add_flow(
 		id:   'check'
-		help: 'the fast gate: no-thread-state, check-md, fmt, vet, test'
+		help: 'the fast gate: no-thread-state, check-md, docs, fmt, vet, test'
 		pre:  [
 			imp.FlowDep{ id: 'no-thread-state' },
 			imp.FlowDep{ id: 'check-md' },
+			imp.FlowDep{ id: 'docs' },
 			imp.FlowDep{ id: 'fmt' },
 			imp.FlowDep{ id: 'vet' },
 			imp.FlowDep{ id: 'test' },
@@ -102,6 +108,22 @@ fn bench(_ imp.Flow) ! {
 	os.setenv('VIX_BENCH', '1', true)
 	for file in bench_tests {
 		imp.system_args(['v', '-path', module_path, '-prod', '-stats', 'test', file])!
+	}
+}
+
+// docs renders the API into `bin/docs` and fails when the root module's page is gone.
+// `vix/alias.v` is `module vix` too and vdoc names a page after the module, so the alias
+// overwrites `vix.md` unless `.vdocignore` excludes it; the anchors below are the cheap
+// proof that the page is the root module's and not the alias's empty one.
+fn docs(_ imp.Flow) ! {
+	imp.system_args(['v', 'doc', '-m', '-f', 'md', '-o', 'bin/docs', '.'])!
+	page := os.read_file('bin/docs/vix.md') or {
+		return error('bin/docs/vix.md was not generated: ${err}')
+	}
+	for anchor in ['## Ctx', '## Request', '## Response', '## path_for'] {
+		if !page.contains(anchor) {
+			return error('bin/docs/vix.md has no `${anchor}`; the alias overwrote the root module')
+		}
 	}
 }
 
