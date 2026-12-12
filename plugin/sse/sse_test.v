@@ -47,12 +47,14 @@ mut:
 }
 
 // Pair is a connected TCP pair: `server` is the side the hub owns and `peer` is
-// the side the test reads.
+// the side the test reads. `reader` is `peer` with a carry buffer, so a read that
+// returns more than the caller asked for loses nothing.
 struct Pair {
 mut:
 	listener &net.TcpListener
 	peer     &net.TcpConn
 	server   &net.TcpConn
+	reader   Reader
 }
 
 fn tcp_pair() !Pair {
@@ -64,6 +66,9 @@ fn tcp_pair() !Pair {
 		listener: listener
 		peer:     peer
 		server:   server
+		reader:   Reader{
+			conn: peer
+		}
 	}
 }
 
@@ -72,38 +77,61 @@ fn (mut p Pair) close() {
 	p.listener.close() or {}
 }
 
-// read_n reads exactly `n` bytes with a timeout, so a missing delivery fails the
-// test instead of hanging it.
-fn read_n(mut conn &net.TcpConn, n int) !string {
-	conn.set_read_timeout(2 * time.second)
+// Reader reads a response off a connection. A socket read returns whatever has
+// arrived, which may be more than the caller asked for: a handler writes a
+// stream's head and its first event back to back, and the two often share one
+// segment. The carry buffer keeps the excess, so the next read starts where the
+// previous one stopped.
+struct Reader {
+mut:
+	conn  &net.TcpConn
+	carry []u8
+}
+
+// fill reads one more chunk into the carry buffer.
+fn (mut r Reader) fill() ! {
+	mut buf := []u8{len: 4096}
+	n := r.conn.read(mut buf)!
+	if n <= 0 {
+		return error('connection closed')
+	}
+	r.carry << buf[..n]
+}
+
+// read_head reads the response head and returns it with the blank line. Bytes
+// after the blank line stay in the carry buffer.
+fn (mut r Reader) read_head() !string {
+	r.conn.set_read_timeout(2 * time.second)
+	for {
+		idx := r.carry.bytestr().index('\r\n\r\n') or { -1 }
+		if idx >= 0 {
+			head := r.carry[..idx + 4].bytestr()
+			r.carry = r.carry[idx + 4..].clone()
+			return head
+		}
+		r.fill()!
+	}
+}
+
+// read_n reads exactly `n` bytes with a timeout, taking what the carry buffer
+// already holds first, so a missing delivery fails the test instead of hanging it.
+fn (mut r Reader) read_n(n int) !string {
+	r.conn.set_read_timeout(2 * time.second)
 	mut out := []u8{cap: n}
+	if r.carry.len > 0 {
+		take := if r.carry.len < n { r.carry.len } else { n }
+		out << r.carry[..take]
+		r.carry = r.carry[take..].clone()
+	}
 	mut buf := []u8{len: n}
 	for out.len < n {
-		got := conn.read(mut buf)!
+		got := r.conn.read(mut buf)!
 		if got == 0 {
 			break
 		}
 		out << buf[..got]
 	}
 	return out.bytestr()
-}
-
-// read_head reads the response head and returns it with the blank line.
-fn read_head(mut conn &net.TcpConn) !string {
-	conn.set_read_timeout(2 * time.second)
-	mut acc := []u8{}
-	mut buf := []u8{len: 1024}
-	for {
-		n := conn.read(mut buf)!
-		if n <= 0 {
-			return error('connection closed before the head ended')
-		}
-		acc << buf[..n]
-		text := acc.bytestr()
-		if text.contains('\r\n\r\n') {
-			return text
-		}
-	}
 }
 
 // peer_closed reports whether the peer end saw the connection close without a
@@ -113,6 +141,21 @@ fn peer_closed(mut conn &net.TcpConn) bool {
 	mut buf := []u8{len: 16}
 	n := conn.read(mut buf) or { return true }
 	return n == 0
+}
+
+// test_a_head_and_the_first_event_in_one_segment proves the reader keeps the
+// bytes after the head: a handler writes a stream's head and its first event back
+// to back, and the kernel may deliver them in one segment.
+fn test_a_head_and_the_first_event_in_one_segment() ! {
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	pair.server.write_string('HTTP/1.1 200 OK\r\n\r\n' + 'data: welcome\n\n')!
+	head := pair.reader.read_head()!
+	assert head == 'HTTP/1.1 200 OK\r\n\r\n', 'expected only the head, got "${head}"'
+	event := pair.reader.read_n(15)!
+	assert event == 'data: welcome\n\n', 'expected the event that shared the head segment, got "${event}"'
 }
 
 fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
@@ -134,7 +177,7 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 	mut events := attach(h, TestConn{
 		conn: pair.server
 	}, topics: ['news'], heartbeat: 100 * time.millisecond)!
-	head := read_head(mut pair.peer)!
+	head := pair.reader.read_head()!
 	assert head.starts_with('HTTP/1.1 200 OK'), 'expected a 200 head, got "${head}"'
 	assert head.contains('Content-Type: text/event-stream'), 'wrong type in "${head}"'
 	assert head.contains('Cache-Control: no-cache'), 'missing Cache-Control in "${head}"'
@@ -147,7 +190,7 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 		data: 'before'
 	})!
 	h.poll_once(10 * time.millisecond)!
-	first := read_n(mut pair.peer, 14)!
+	first := pair.reader.read_n(14)!
 	assert first == 'data: before\n\n', 'expected the queued event, got "${first}"'
 
 	events.send(vix.SSEEvent{
@@ -156,7 +199,7 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 		data:  'one\ntwo'
 	})!
 	h.poll_once(10 * time.millisecond)!
-	second := read_n(mut pair.peer, 39)!
+	second := pair.reader.read_n(39)!
 	assert second == 'id: 1\nevent: tick\ndata: one\ndata: two\n\n', 'expected one multi-line event, got "${second}"'
 
 	events.send(vix.SSEEvent{
@@ -164,7 +207,7 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 		data:  'three'
 	})!
 	h.poll_once(10 * time.millisecond)!
-	third := read_n(mut pair.peer, 25)!
+	third := pair.reader.read_n(25)!
 	assert third == 'event: tick\ndata: three\n\n', 'expected the third event, got "${third}"'
 
 	// The tick at 1100 sees the traffic since the attach and writes no comment.
@@ -176,7 +219,7 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 	// A tick writes after the turn has already drained its wakes, so the bytes
 	// leave on the next turn. That is one loop iteration, not a lost heartbeat.
 	h.poll_once(10 * time.millisecond)!
-	beat := read_n(mut pair.peer, 3)!
+	beat := pair.reader.read_n(3)!
 	assert beat == ':\n\n', 'expected a heartbeat comment, got "${beat}"'
 }
 
@@ -192,7 +235,7 @@ fn test_a_publish_reaches_a_subscribed_stream() ! {
 	attach(h, TestConn{
 		conn: pair.server
 	}, topics: ['news'])!
-	read_head(mut pair.peer)!
+	pair.reader.read_head()!
 	h.poll_once(10 * time.millisecond)!
 	message := vix.SSEEvent{
 		event: 'news'
@@ -200,7 +243,7 @@ fn test_a_publish_reaches_a_subscribed_stream() ! {
 	}.encode()!
 	h.publish('news', message.bytes())
 	h.poll_once(10 * time.millisecond)!
-	published := read_n(mut pair.peer, 22)!
+	published := pair.reader.read_n(22)!
 	assert published == 'event: news\ndata: hi\n\n', 'expected the published event, got "${published}"'
 }
 
@@ -216,9 +259,9 @@ fn test_retry_is_the_first_field_of_the_stream() ! {
 	attach(h, TestConn{
 		conn: pair.server
 	}, retry: 3000)!
-	read_head(mut pair.peer)!
+	pair.reader.read_head()!
 	h.poll_once(10 * time.millisecond)!
-	delay := read_n(mut pair.peer, 13)!
+	delay := pair.reader.read_n(13)!
 	assert delay == 'retry: 3000\n\n', 'expected the retry field, got "${delay}"'
 }
 
@@ -234,7 +277,7 @@ fn test_the_stream_stops_when_the_client_disconnects() ! {
 	mut events := attach(h, TestConn{
 		conn: pair.server
 	})!
-	read_head(mut pair.peer)!
+	pair.reader.read_head()!
 	h.poll_once(10 * time.millisecond)!
 	pair.peer.close()!
 	mut refused := false
@@ -342,7 +385,7 @@ fn test_send_is_safe_from_two_threads() ! {
 	mut events := attach(h, TestConn{
 		conn: pair.server
 	})!
-	read_head(mut pair.peer)!
+	pair.reader.read_head()!
 	h.poll_once(10 * time.millisecond)!
 	mut expected := []string{cap: 100}
 	mut total := 0
@@ -475,19 +518,25 @@ fn test_a_route_detaches_into_a_stream() {
 	mut conn := net.dial_tcp(addr)!
 	conn.set_read_timeout(2 * time.second)
 	conn.write_string('GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')!
-	head := read_head(mut conn)!
+	mut reader := Reader{
+		conn: conn
+	}
+	head := reader.read_head()!
 	assert head.starts_with('HTTP/1.1 200 OK'), 'expected a 200 head, got "${head}"'
 	assert head.contains('Content-Type: text/event-stream'), 'wrong type in "${head}"'
-	welcome := read_n(mut conn, 15)!
+	welcome := reader.read_n(15)!
 	assert welcome == 'data: welcome\n\n', 'expected the greeting, got "${welcome}"'
 
 	mut client := net.dial_tcp(addr)!
 	client.set_read_timeout(2 * time.second)
 	client.write_string('POST /publish HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi')!
-	answer := read_head(mut client)!
+	mut client_reader := Reader{
+		conn: client
+	}
+	answer := client_reader.read_head()!
 	assert answer.starts_with('HTTP/1.1 200'), 'expected the publish to answer 200, got "${answer}"'
 	client.close()!
-	event := read_n(mut conn, 10)!
+	event := reader.read_n(10)!
 	assert event == 'data: hi\n\n', 'expected the published event, got "${event}"'
 	conn.close()!
 }
