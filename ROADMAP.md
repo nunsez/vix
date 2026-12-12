@@ -1,15 +1,15 @@
 # vix — Roadmap
 
-The plan to `v0.1.0` and the record of what is done. Phases 0–10, 12, 14–18 and 20 are
-finished; what remains for the release is 11.3, and the own transport (13) follows it.
-Phase 19 is out of v0.1.
+The plan and the record of what is done. `v0.1.0` is released: phases 0–12, 14–18 and 20 are
+finished. What remains is the own transport (13), which replaces `fasthttp`; phase 19 is out
+of v0.1 and becomes a library over `vix.pool`.
 
 Decisions are `D*`, measured facts `E*`; both live in `SPECIFICATION.md`. A finished task is
 one line here — the argument behind it is the decision it cites, not a paragraph.
 
 ## Progress
 
-**118 tasks** — 105 done, 10 open, 1 deferred, 2 removed.
+**118 tasks** — 106 done, 9 open, 1 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -27,7 +27,7 @@ regression over 20% in a benchmark blocks the change.
 | M5 Long-lived connections | 8–10 | done: takeover, `rt`, `hub`, WS, SSE |
 | M6 Own transport | 12–13 | kit done; the HTTP/1.1 transport is open |
 | M7 Ergonomics | 14–18, 20 | done except `18.4` |
-| Release | 11 | API review and changelog done; the tag is open |
+| Release | 11 | done: API review, changelog, tag, VPM |
 
 ---
 
@@ -43,11 +43,6 @@ regression over 20% in a benchmark blocks the change.
 
   **Done when:** running the generator on `examples/api` reproduces the checked-in file byte for
   byte.
-
-### Phase 11 — Release 0.1.0
-
-- [ ] **11.3 Tag and publish**
-  `git tag -a v0.1.0`, publish to VPM.
 
 ### Phase 13 — Own HTTP/1.1 transport
 
@@ -356,6 +351,7 @@ The tasks are kept as the record of the plan; the shape moves to the backlog as 
   (D5, D153)
 - [x] **11.2 Changelog and spec** — a 0.1.0 entry at the level of packages, R1–R8 closed with
   their state at 0.1.0, R4 recounted
+- [x] **11.3 Tag and publish** — `v0.1.0` tagged and published to VPM as `nunsez.vix`
 
 ### Phase 12 — Adapter kit
 
