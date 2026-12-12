@@ -1,6 +1,6 @@
 # vix — Design Specification
 
-Status: **draft, pre-0.1** · Created: 2026-06-06 · Updated: 2026-12-12
+Status: **0.1.0** · Created: 2026-06-06 · Updated: 2026-12-12
 
 Single source of truth for vix: one row per decision (`D*`) and per measured fact (`E*`).
 Nothing may contradict a row here. A new fact or decision is a new row; an old one is marked
@@ -414,20 +414,25 @@ None. A new decision is a new dated row; an old one is marked superseded, never 
 ## 5. Risks and known gaps
 
 Severity: **H** can force an architectural change, **M** costs rework, **L** is an annoyance.
-Resolved: R1 (D54), G1 (D78), G2 (D76, E105), G3 (D106), G4 (D85), G6 (D70, D88), G8 (D36).
+Every risk that was open during the build is closed here with its state at 0.1.0; a new one
+starts a new row.
 
-| # | Risk | Sev | Mitigation |
+Closed: R1 (D54), R2 (D93, E75), R3 (the `unsafe` is two functions in `state.v`, and no V GC
+mode moves an object), R5 (the DX story is pipelines, typed errors, the test client and
+`ctx.*` sugar; manual parsing stays, D25), R6 (D158), G1 (D78), G2 (D76, E105), G3 (D106),
+G4 (D85), G6 (D70, D88), G8 (D36). Moved to the `v0.2` backlog: R7, R8.
+
+R4, the surface of "core only" (D5), is settled by measurement instead of a budget: 6541
+lines at the repository root and 18 581 across every non-test source, in 18 submodules that
+the root does not import. A program that imports `vix` links the root module and nothing else,
+so D5 holds for the dependency graph; the line count is what the middleware a release has to
+ship costs, and each package is an opt-in import.
+
+| # | Risk | Sev | State at 0.1.0 |
 | --- | --- | --- | --- |
-| R2 | `Ctx` reuse is an unenforceable contract *(the knob is gone, D93; the risk is a handler storing `&ctx`)* | M | borrowed data never escapes `Ctx` (D47, D51); the `expired` flag panics (E75) |
-| R3 | `voidptr` state breaks under a precise or moving GC | M | `unsafe` in two functions; a canary test under GC stress |
-| R4 | "Core only" (D5) against the real v0.1 surface: 6541 lines at the repository root and 17 093 across every non-test source, not a core | H | the API is frozen before new modules; `validate` is already out (D33) |
-| R5 | D1 says DX-first while D25 says manual parsing | M | the DX story leans on pipelines, typed errors, the test client and `ctx.*` sugar |
-| R6 | Centralized routes cost route metadata and auto-OpenAPI | M | named routes in v0.1 (D36); the builder in v0.2 (D35) |
-| R7 | `validate` is the first heavy comptime module, and V comptime bugs are real (E15) | M | keep it isolated, one compile test per schema kind |
-| R8 | OpenAPI metadata duplicated between routes and the builder drifts | M | one declaration later, or a test that cross-checks paths |
-| R9 | A future M:N scheduler breaks every per-thread assumption at once | H | D65 states the obligations now; `-prealloc` degrades to unsupported instead of corrupting |
-| R10 | `-prealloc` is unsupported on the kqueue backend: the append handler gets a fresh `out` buffer per request that is never reclaimed (9.24 KB/req for a 2-byte response, 28.88 KB for 4 KB) | M | `fast.run` refuses the combination, the adapter's `-prealloc` tests are Linux-only; the fix is the own transport (D142) |
-| G5 | `HEAD` is not routed to the `GET` route of the same path | L | a `HEAD` route is registered explicitly; the adapter half is D85 |
-| G7 | Trailing-slash redirect defaults | L | an opt-in middleware, not a default |
-| G9 | An around middleware cannot change the status of a started `Stream` | L | documented; the pre-header half is D79 |
-| G10 | A library that lazily initialises a process-global inside a request allocates it in the arena, which `-prealloc` frees — `json2` does this for encode and decode (E117, D128) | M | a warmup call before the server starts; the fix belongs in `json2` |
+| R9 | A future M:N scheduler breaks every per-thread assumption at once | H | open: D65 states the obligations, and `-prealloc` degrades to unsupported instead of corrupting |
+| R10 | `-prealloc` is unsupported on the kqueue backend: the append handler gets a fresh `out` buffer per request that is never reclaimed (9.24 KB/req for a 2-byte response, 28.88 KB for 4 KB) | M | open: `fast.run` refuses the combination, the adapter's `-prealloc` tests are Linux-only; the fix is the own transport (D142) |
+| G5 | `HEAD` is not routed to the `GET` route of the same path | L | open: a `HEAD` route is registered explicitly; the adapter half is D85 |
+| G7 | Trailing-slash redirect defaults | L | open: an opt-in middleware, not a default |
+| G9 | An around middleware cannot change the status of a started `Stream` | L | open: documented; the pre-header half is D79 |
+| G10 | A library that lazily initialises a process-global inside a request allocates it in the arena, which `-prealloc` frees — `json2` does this for encode and decode (E117, D128) | M | open: a warmup call before the server starts; the fix belongs in `json2` |
