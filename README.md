@@ -43,6 +43,10 @@ form: there the checkout is the module.
 
 ## Quickstart
 
+The import below is `vix`, the checkout form described in *Install*. A package installed with
+`v install nunsez.vix` is imported as `import nunsez.vix` instead, while its symbols are still
+spelled `vix.`; the rest of the program is the same.
+
 ```v
 import vix
 import vix.adapter.fast
