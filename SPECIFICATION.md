@@ -155,7 +155,7 @@ that added it — this file keeps the decision, the number and the command that 
 | E118 | E2E over one keep-alive loopback connection: hello 75.7–77.1 µs/op, JSON 77.4–79.7, five middleware 77.5–79.2, one param 76.3–77.9. | `v -prod run benchmarks/e2e.v` |
 | E119 | 60 s at 5000 req/s: p50 74 µs, p99 104 (second half 100); live heap 4.45 MB, min = max after warmup; RSS +1008 KB. `-prealloc`: p99 108, RSS growth is the BSD append path (E115). | `v -prod run benchmarks/soak.v -- --seconds 60` |
 | E120 | With the response on the context: `sizeof(Ctx)` 376 B, `sizeof(Response)` 64 B, `&Ctx{}` 87 ns, `reset()` 6 ns; `ctx_test.v` pins 384. | `v -prod run benchmarks/ctx.v` |
-| E121 | Cross-framework, Linux arm64, pipelined µs/req on `/` and `/plugs`: `vfast_bare` 0.226/0.227, `vix_gc` 0.340/0.508, `vix_prealloc` 0.589/0.707, `go_fasthttp` 0.313/0.494, `veb_prealloc` 1.573/1.957, `go_nethttp` 2.469/3.161, `veb_gc` 3.424/4.299. | `benchmarks/compare/run-linux.sh` |
+| E121 | *(superseded by E175)* Cross-framework, Linux arm64, pipelined µs/req on `/` and `/plugs`: `vfast_bare` 0.226/0.227, `vix_gc` 0.340/0.508, `vix_prealloc` 0.589/0.707, `go_fasthttp` 0.313/0.494, `veb_prealloc` 1.573/1.957, `go_nethttp` 2.469/3.161, `veb_gc` 3.424/4.299. | `benchmarks/compare/run-linux.sh` |
 | E122 | `append_header(.etag, ...)` costs 26 ns, `append_header_custom('X-Plug-1', ...)` 32 ns. | `v -prod run benchmarks/ctx.v` |
 | E123 | The bounded header-count check moves `/` from 0.335 to 0.320 µs/req; `/plugs` unchanged. | `benchmarks/compare/run-linux.sh` |
 | E124 | Four single-byte searches vs one byte loop: 1-byte value 11 vs 6 ns, 56-byte cookie 16 vs 37, 292-byte CSP 26 vs 148. | `v -prod run benchmarks/ctx.v` |
@@ -208,6 +208,7 @@ that added it — this file keeps the decision, the number and the command that 
 | E172 | One field through `form_value` costs 267.1 ns / 1264 B against 528.8 / 2144 for `form()` and reading one field; a cached `form_value` costs 3.1 ns / 0 B against 4.0 / 0 for a cached `form()`. | `VIX_BENCH=1 v -prod -stats test form_bench_test.v` |
 | E173 | Static guards under the route mount: `static_compressible` 3–16 ns, `static_quality` 53–58 ns (browser value) / 15–16 (`gzip`), against `gzip.compress` 8.8–9.2 µs and a whole mount request 5.28–5.4 µs. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 | E174 | The startup index serves a 760 B file in 767–771 ns against 5281–5285 for a per-request lookup and 144–149 for no mount; indexing costs 2284–2326 ns and 667–684 B per file. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
+| E175 | Cross-framework rerun at `662f0ff`, Linux arm64, pipelined µs/req on `/` and `/plugs`: `vfast_bare` 0.224/0.228, `vix_gc` 0.332/0.506, `vix_prealloc` 0.526/0.660, `go_fasthttp` 0.312/0.497, `veb_prealloc` 1.525/1.653, `go_nethttp` 2.490/3.136, `veb_gc` 3.416/3.810; request/response `/` in req/s: `vfast_bare` 362 136, `vix_gc` 323 851, `go_fasthttp` 270 957. The `veb` rows moved 11–16% against E121 although `veb_app.v` changed only by a rename. | `benchmarks/compare/run-linux.sh` |
 
 ---
 
