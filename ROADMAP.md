@@ -106,7 +106,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
 
 - [x] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
-  path. An application picks the server by calling `viper.serve(mut app, viper.Options{...})`
+  path. An application picks the server by calling `viper.serve(mut app)`
   in place of `app.run(fast.new())`, so the handler does not change and `Options` gains no
   field. `-prealloc` stays opt-in and measured (E121).
 
@@ -118,7 +118,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   a 413 from the declared length, before a byte of it is read; the header count and size are
   431, the connection limit is a 503 on accept. `benchmarks/e2e.v` measures both servers on the
   same routes and the same client, and an application picks viper by calling
-  `viper.serve(mut app, viper.Options{...})` in place of `app.run(fast.new())`. The `-prealloc`
+  `viper.serve(mut app)` in place of `app.run(fast.new())`. The `-prealloc`
   request scope is wired into the loop (D183), so a `-prealloc` build measures the arena the
   adapter measures. Open: the e2e row needs a quiet machine to be recorded.
 
