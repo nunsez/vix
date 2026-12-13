@@ -33,6 +33,23 @@ fn socket_app() !&vix.App {
 			time.sleep(150 * time.millisecond)
 			c.resp.text('slow')
 		})!
+		r.get('/stream', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.Stream{
+				produce: fn (mut w io.Writer) ! {
+					w.write('one'.bytes())!
+					w.write('two'.bytes())!
+					w.write('three'.bytes())!
+				}
+			}
+		})!
+		r.get('/take', fn (mut c vix.Ctx) ! {
+			mut conn := c.takeover()!
+			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nraw!'.bytes())!
+		})!
+		r.get('/detach', fn (mut c vix.Ctx) ! {
+			mut conn := c.detach()!
+			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbye'.bytes())!
+		})!
 	})!
 	return app
 }
@@ -137,6 +154,21 @@ fn (mut c Client) response(head_only bool) !Response {
 			return error('closed before a response: "${c.buf}"')
 		}
 		c.buf += chunk[..n].bytestr()
+	}
+}
+
+// read_to_end reads until the server closes the connection, which is what a
+// chunked response does: its framing says where the body ends, not how long it is.
+fn (mut c Client) read_to_end() string {
+	mut text := c.buf
+	c.buf = ''
+	mut chunk := []u8{len: 4096}
+	for {
+		n := c.conn.read(mut chunk) or { return text }
+		if n == 0 {
+			return text
+		}
+		text += chunk[..n].bytestr()
 	}
 }
 
@@ -360,6 +392,48 @@ fn test_two_workers_serve_two_requests_at_once() {
 	assert elapsed < 280 * time.millisecond, 'two workers took ${elapsed} for two sleeping requests'
 	first.close()
 	second.close()
+	t.stop()!
+}
+
+fn test_a_stream_body_is_chunked() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /stream HTTP/1.1\r\nHost: a\r\n\r\n')!
+	raw := c.read_to_end()
+	assert raw.contains('Transfer-Encoding: chunked'), raw
+	assert raw.contains('\r\n\r\n3\r\none\r\n3\r\ntwo\r\n5\r\nthree\r\n0\r\n\r\n'), raw
+	c.close()
+	t.stop()!
+}
+
+fn test_a_taken_connection_is_written_by_the_handler() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /take HTTP/1.1\r\nHost: a\r\n\r\n')!
+	// The transport writes no response of its own: every byte here is the handler's.
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.body == 'raw!', served.body
+	assert c.eof(), 'a takeover closes the connection when the handler returns'
+	c.close()
+	t.stop()!
+}
+
+fn test_a_detached_connection_stays_open() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.conn.set_read_timeout(200 * time.millisecond)
+	c.write('GET /detach HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(false)!
+	assert served.body == 'bye', served.body
+	// A detach leaves the descriptor to whoever the handler gave it to, so the
+	// transport neither writes nor closes it: the client sees a connection that
+	// stays open instead of an end of stream.
+	assert !c.eof(), 'a detached connection was closed by the transport'
+	c.close()
 	t.stop()!
 }
 

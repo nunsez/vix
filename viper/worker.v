@@ -5,11 +5,20 @@ module viper
 #include <sys/socket.h>
 
 import hub
+import io
 import net
 import sync.stdatomic
 import time
 import vix
 import vix.adapter.kit
+
+// stream_terminator ends a chunked body, and its absence is how a client learns
+// that a producer failed after the head was already on the wire.
+const stream_terminator = '0\r\n\r\n'
+
+// stream_write_timeout bounds a write to a client that stopped reading while a
+// stream was being produced.
+const stream_write_timeout = 30 * time.second
 
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
@@ -59,7 +68,149 @@ mut:
 	st          ConnState
 	ctx         vix.Ctx
 	scratch     &kit.Worker = unsafe { nil }
-	closing     bool
+	// vconn is the connection a handler may take. It is one heap value per
+	// connection, so a request that does not take it allocates nothing.
+	vconn   &ViperConn = unsafe { nil }
+	closing bool
+}
+
+// ViperConn is the connection of a request as a handler sees it. It delegates to
+// the `net` connection of the same descriptor, which waits for the socket with a
+// timeout instead of blocking, so a handler that took the connection cannot hang a
+// worker for ever.
+struct ViperConn {
+mut:
+	conn net.TcpConn
+}
+
+fn (mut c ViperConn) read(mut buf []u8) !int {
+	return c.conn.read(mut buf)
+}
+
+fn (mut c ViperConn) write(data []u8) !int {
+	return c.conn.write(data)
+}
+
+fn (c &ViperConn) close() ! {
+	return c.conn.close()
+}
+
+fn (mut c ViperConn) set_read_timeout(d time.Duration) {
+	c.conn.set_read_timeout(d)
+}
+
+fn (mut c ViperConn) set_write_timeout(d time.Duration) {
+	c.conn.set_write_timeout(d)
+}
+
+// conn_from builds the `net` connection of a descriptor the transport owns. The
+// descriptor stays non-blocking: `read` and `write` wait for it with their
+// timeout, which is what lets a taken connection be closed from another thread.
+fn conn_from(fd int) net.TcpConn {
+	net.set_blocking(fd, false) or {}
+	return net.TcpConn{
+		sock:          net.TcpSocket{
+			Socket: net.Socket{
+				handle: fd
+			}
+		}
+		handle:        fd
+		is_blocking:   false
+		read_timeout:  stream_write_timeout
+		write_timeout: stream_write_timeout
+	}
+}
+
+// StreamWriter frames each chunk a producer writes and pushes it to the socket at
+// once, because a stream is only useful if the client sees the bytes before the
+// body ends.
+struct StreamWriter {
+mut:
+	fd  int
+	buf []u8
+}
+
+// write sends one chunk and reports it as written. A zero-length chunk would end
+// the body, so it is not written at all.
+fn (mut w StreamWriter) write(chunk []u8) !int {
+	if chunk.len == 0 {
+		return 0
+	}
+	w.buf.clear()
+	put_hex(mut w.buf, chunk.len)
+	w.buf << `\r`
+	w.buf << `\n`
+	unsafe { w.buf.push_many(chunk.data, chunk.len) }
+	w.buf << `\r`
+	w.buf << `\n`
+	if !write_all(w.fd, w.buf) {
+		return error('viper: the client is gone')
+	}
+	return chunk.len
+}
+
+// put_hex appends the lowercase hexadecimal spelling of `n` without leading
+// zeros, which is the chunk-size field of chunked framing.
+fn put_hex(mut out []u8, n int) {
+	mut digits := [16]u8{}
+	mut i := digits.len
+	mut value := n
+	for value > 0 {
+		i--
+		digit := u8(value & 0xf)
+		digits[i] = if digit < 10 { digit + `0` } else { digit + (`a` - 10) }
+		value >>= 4
+	}
+	if i == digits.len {
+		out << `0`
+		return
+	}
+	unsafe { out.push_many(&digits[i], digits.len - i) }
+}
+
+// write_all writes every byte of `data` to a descriptor, and reports whether it
+// did. A stream runs on a blocking descriptor, so a short write is a failure and
+// not a would-block.
+fn write_all(fd int, data []u8) bool {
+	mut sent := 0
+	for sent < data.len {
+		n := int(C.send(fd, unsafe { &u8(data.data) + sent }, uint(data.len - sent), C.MSG_NOSIGNAL))
+		if n > 0 {
+			sent += n
+			continue
+		}
+		if n < 0 && C.errno == C.EINTR {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// produce_guarded runs a stream producer under a recover frame and reports whether
+// it returned instead of panicking. A panic after the head is on the wire cannot
+// become an error response, so the missing terminator is the only signal the client
+// gets.
+fn produce_guarded(mut writer StreamWriter, produce vix.StreamProducer) bool {
+	mut completed := false
+	stream_frame(mut writer, produce, &completed)
+	return completed
+}
+
+fn stream_frame(mut writer StreamWriter, produce vix.StreamProducer, completed &bool) {
+	defer {
+		if msg := recover() {
+			eprintln('vix/viper: panic in a stream producer: ${msg}')
+		}
+	}
+	mut out := io.Writer(&writer)
+	produce(mut out) or {
+		eprintln('vix/viper: stream producer failed: ${err.msg()}')
+		return
+	}
+	unsafe {
+		*completed = true
+	}
 }
 
 // new_worker creates a worker with its own loop.
@@ -123,6 +274,11 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	c.fd = fd
 	c.last = h.now()
 	c.st.raw.remote_addr = peer_addr(conn)
+	if isnil(c.vconn) {
+		c.vconn = &ViperConn{}
+	}
+	c.vconn.conn = conn_from(fd)
+	c.st.raw.conn = c.vconn
 	w.conns[c.id] = c
 	h.watch(hub.Watch{
 		id:       c.id
@@ -254,10 +410,12 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 		c.scratch.seed(mut c.ctx)
 		w.srv.app.serve_into(mut c.ctx, &c.st.raw)
 		c.scratch.store(&c.ctx)
-		if c.ctx.resp.takeover_mode() != .none {
-			// A handler that took the connection writes its own bytes, so this loop
-			// writes none and the descriptor ends here.
-			w.finish(mut h, mut c)
+		mode := c.ctx.resp.takeover_mode()
+		if mode != .none {
+			// The handler owns the descriptor: the transport writes no response, and
+			// only a takeover closes it. The connection object is not recycled,
+			// because whoever holds it still points at this descriptor.
+			w.take(mut h, mut c, mode == .takeover)
 			return
 		}
 		// The client is told the connection ends here, so a proxy in front of it
@@ -269,6 +427,10 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 		match c.ctx.resp.body {
 			vix.Text {
 				kit.write_response(mut c.out, &c.ctx, c.st.raw.method)
+			}
+			vix.Stream {
+				w.stream(mut h, mut c)
+				return
 			}
 			else {
 				w.error(mut h, mut c, vix.fail(
@@ -390,6 +552,79 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	c.closing = false
 	c.ctx.reset()
 	w.free << c
+}
+
+// take hands a connection to the handler that claimed it. A takeover closes the
+// descriptor when the handler returns, a detach leaves it open for whoever the
+// handler gave it to, and neither recycles the connection object, because the
+// handler still holds a connection that names this descriptor.
+fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
+	h.unwatch(c.id) or {}
+	if c.id in w.conns {
+		w.conns.delete(c.id)
+		stdatomic.sub_u64(&w.srv.conns, 1)
+	}
+	if close {
+		c.conn.close() or {}
+	}
+	c.st.raw.conn = vix.Conn(unsafe { nil })
+	c.conn = unsafe { nil }
+	c.vconn = unsafe { nil }
+}
+
+// stream answers a `Stream` body. The head and every chunk go straight to the
+// socket, because the client is waiting for bytes and not for the end of the body.
+// The producer writes from this thread, so the descriptor goes back to blocking for
+// the duration: the loop cannot turn while the body is being produced, and a stream
+// is a takeover of the connection in everything but name.
+fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn) {
+	produce := match c.ctx.resp.body {
+		vix.Stream { c.ctx.resp.body.produce }
+		else { vix.StreamProducer(unsafe { nil }) }
+	}
+	if isnil(produce) {
+		w.error(mut h, mut c, vix.fail(
+			status:  500
+			code:    'no_stream'
+			message: 'a stream response carries no producer'
+		))
+		return
+	}
+	with_body := !kit.bodyless(c.ctx.resp.status) && !kit.is_head(c.st.raw.method)
+	head := kit.Head{
+		status:       c.ctx.resp.status
+		headers:      c.ctx.resp.headers
+		content_type: kit.resolve_content_type(c.ctx.resp.headers, c.ctx.resp.content_type_or(c.ctx.resp.content_type),
+			'application/octet-stream')
+		chunked:      with_body
+		close:        with_body
+	}
+	mut head_bytes := []u8{cap: 512}
+	kit.write_head(mut head_bytes, head)
+	if !with_body {
+		// A HEAD and a bodyless status end at the empty line, so the connection
+		// stays with the loop and no producer runs.
+		c.out << head_bytes
+		if w.flush(mut h, mut c) && c.closing {
+			w.finish(mut h, mut c)
+		}
+		return
+	}
+	net.set_blocking(c.fd, true) or {}
+	// Whatever an earlier pipelined response left unsent goes first, so the stream
+	// does not overtake it.
+	if !write_all(c.fd, c.out[c.sent..]) || !write_all(c.fd, head_bytes) {
+		w.take(mut h, mut c, true)
+		return
+	}
+	mut writer := StreamWriter{
+		fd:  c.fd
+		buf: []u8{cap: 1024}
+	}
+	if produce_guarded(mut writer, produce) {
+		write_all(c.fd, stream_terminator.bytes())
+	}
+	w.take(mut h, mut c, true)
 }
 
 // close_all ends every connection this worker serves and stops its loop. It runs
