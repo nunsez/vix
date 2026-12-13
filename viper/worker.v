@@ -400,6 +400,11 @@ fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 
 // serve parses and answers the requests in the buffer, and stops when the buffer
 // holds only part of one or when the output is already backed up.
+//
+// Under `-prealloc` every request runs inside one `prealloc_scope` arena: what the
+// handler allocates is freed in one step after the response is written. The scope
+// is left before anything reaches the connection buffer, which outlives the request
+// and must not grow inside a scope that is about to be freed.
 fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 	for {
 		code := c.scan.feed(c.read[..c.filled], mut c.st.raw, w.srv.limits)
@@ -450,6 +455,7 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 		c.st.raw.source = vix.Buffered{
 			data: unsafe { c.read[c.scan.body_at..body_end] }
 		}
+		arena := kit.arena_begin()
 		c.scratch.seed(mut c.ctx)
 		w.srv.app.serve_into(mut c.ctx, &c.st.raw)
 		c.scratch.store(&c.ctx)
@@ -459,6 +465,7 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 			// only a takeover closes it. The connection object is not recycled,
 			// because whoever holds it still points at this descriptor.
 			w.take(mut h, mut c, mode == .takeover)
+			release_arena(mut c, arena)
 			return
 		}
 		// The client is told the connection ends here, so a proxy in front of it
@@ -469,18 +476,22 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 		}
 		match c.ctx.resp.body {
 			vix.Text {
+				kit.arena_leave(arena)
 				kit.write_response(mut c.out, &c.ctx, c.st.raw.method)
 			}
 			vix.File {
-				if !w.file(mut h, mut c) {
+				if !w.file(mut h, mut c, arena) {
+					release_arena(mut c, arena)
 					return
 				}
 			}
 			vix.Stream {
-				w.stream(mut h, mut c)
+				w.stream(mut h, mut c, arena)
+				release_arena(mut c, arena)
 				return
 			}
 		}
+		release_arena(mut c, arena)
 		// The next request starts where this one ended, so the bytes it left move
 		// to the front and the parser starts over on them.
 		remaining := c.filled - consumed
@@ -507,6 +518,16 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 	if w.flush(mut h, mut c) && c.closing {
 		w.finish(mut h, mut c)
 	}
+}
+
+// release_arena frees the request scope and detaches the reused context from it.
+// The scope may be current — a stream producer ran inside it — or already left, and
+// `arena_end` handles both. The context lives on the connection and outlives the
+// request, so the slices it borrowed from the scope are dropped here; without that
+// the next request would append into memory the arena already reclaimed.
+fn release_arena(mut c LoopConn, arena voidptr) {
+	kit.arena_end(arena)
+	c.scratch.detach(mut c.ctx)
 }
 
 // flush writes what the socket takes and re-arms the interest. It reports whether
@@ -617,12 +638,17 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 // The producer writes from this thread, so the descriptor goes back to blocking for
 // the duration: the loop cannot turn while the body is being produced, and a stream
 // is a takeover of the connection in everything but name.
-fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn) {
+//
+// The request scope stays current while the producer runs, so what it allocates is
+// freed with the request; the scope is left before the head reaches the connection
+// buffer, and `serve` frees it once the body is out.
+fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 	produce := match c.ctx.resp.body {
 		vix.Stream { c.ctx.resp.body.produce }
 		else { vix.StreamProducer(unsafe { nil }) }
 	}
 	if isnil(produce) {
+		kit.arena_leave(arena)
 		w.error(mut h, mut c, vix.fail(
 			status:  500
 			code:    'no_stream'
@@ -643,7 +669,9 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn) {
 	kit.write_head(mut head_bytes, head)
 	if !with_body {
 		// A HEAD and a bodyless status end at the empty line, so the connection
-		// stays with the loop and no producer runs.
+		// stays with the loop and no producer runs. The connection buffer outlives
+		// the request, so the scope is left before the head goes into it.
+		kit.arena_leave(arena)
 		c.out << head_bytes
 		if w.flush(mut h, mut c) && c.closing {
 			w.finish(mut h, mut c)

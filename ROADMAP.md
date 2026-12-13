@@ -118,9 +118,9 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   a 413 from the declared length, before a byte of it is read; the header count and size are
   431, the connection limit is a 503 on accept. `benchmarks/e2e.v` measures both servers on the
   same routes and the same client, and an application picks viper by calling
-  `viper.serve(mut app, viper.Options{...})` in place of `app.run(fast.new())`. Open: the
-  `-prealloc` request scope is not wired into the loop yet, so a `-prealloc` build saves less
-  than it does on the adapter, and the e2e row needs a quiet machine to be recorded.
+  `viper.serve(mut app, viper.Options{...})` in place of `app.run(fast.new())`. The `-prealloc`
+  request scope is wired into the loop (D183), so a `-prealloc` build measures the arena the
+  adapter measures. Open: the e2e row needs a quiet machine to be recorded.
 
 - [ ] **13.4 The comparison** (D176)
   `benchmarks/e2e.v` gains viper and the row is recorded against `vfast_bare`

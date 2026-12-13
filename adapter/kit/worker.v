@@ -65,6 +65,20 @@ pub fn (mut w Worker) store(c &vix.Ctx) {
 	}
 }
 
+// detach drops the request slices a reused context still points at. Under
+// `-prealloc` they were grown inside the request scope, which is freed by the time
+// the response has been written, so a context that keeps them would append into
+// memory the arena already reclaimed. The default build keeps them: `seed` and
+// `store` hand the worker's own arrays back and forth.
+pub fn (mut w Worker) detach(mut c vix.Ctx) {
+	$if prealloc {
+		c.resp.headers = []
+		c.req.headers = []
+		c.req.params = []
+		c.req.state = []
+	}
+}
+
 // stable_path returns `s` when it does not live in the request arena, and a copy
 // in the worker's reusable buffer when it does. Only the file path needs it: it
 // is the one response part the adapter reads after the handler returns, and the

@@ -37,11 +37,17 @@ struct RangeSpec {
 // It reports whether the connection is still usable. A file the handler promised
 // but the transport cannot read is a `500` and ends the connection, because the
 // response the handler built cannot be delivered.
-fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn) bool {
-	path := match c.ctx.resp.body {
+//
+// The request scope is left before anything is appended to the connection buffer,
+// which outlives the request, and the path is copied out of the scope first: the
+// file is opened and sent after the handler returned, while the head still reads
+// the header block the handler built in that scope.
+fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn, arena voidptr) bool {
+	kit.arena_leave(arena)
+	path := c.scratch.stable_path(arena, match c.ctx.resp.body {
 		vix.File { c.ctx.resp.body.path }
 		else { '' }
-	}
+	})
 	info := os.stat(path) or {
 		eprintln('vix/viper: cannot serve "${path}": ${err.msg()}')
 		w.error(mut h, mut c, vix.fail(
