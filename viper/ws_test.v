@@ -1,0 +1,135 @@
+module viper
+
+import io
+import net
+import time
+import vix
+import vix.plugin.ws
+
+// The socket test of the hub seam: a handler detaches its connection and the
+// plugin attaches it to the application's loop. `viper` serves on its own loops,
+// so the only thing that can break here is the connection a handler hands over —
+// the loop needs its descriptor, and a connection without one cannot be watched.
+
+// WsState is the application state of this test. The plugin does not read it; the
+// application needs a pointer so its routes have the shape of a real one.
+@[heap]
+struct WsState {}
+
+fn free_addr() !string {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!
+	listener.close()!
+	return addr.str()
+}
+
+fn serve_ws(mut app vix.App, done chan string) {
+	mut message := ''
+	serve(mut app) or { message = err.msg() }
+	done <- message
+}
+
+fn wait_listening(addr string, done chan string) !bool {
+	for _ in 0 .. 200 {
+		mut message := ''
+		if done.try_pop(mut message) == .success {
+			return false
+		}
+		mut conn := net.dial_tcp(addr) or {
+			time.sleep(10 * time.millisecond)
+			continue
+		}
+		conn.close() or {}
+		return true
+	}
+	return error('the server did not start on ${addr}')
+}
+
+// start binds an application with a WebSocket route to a free port and waits until
+// it answers. A port taken between `free_addr` and the bind makes `run` return an
+// error; that attempt is retried with a fresh app.
+fn start_ws() !(&vix.App, string, chan string) {
+	for _ in 0 .. 5 {
+		mut app := vix.new(&WsState{})
+		loop := app.hub()!
+		app.routes(fn [loop] (mut r vix.Router) ! {
+			r.get('/ws', ws.new(loop, ws.WsHandler{
+				on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
+					w.write_text(msg.data.bytestr()) or {}
+				}
+			}))!
+		})!
+		addr := free_addr()!
+		app.listen(addr)
+		mut done := chan string{}
+		spawn serve_ws(mut app, done)
+		if wait_listening(addr, done)! {
+			return app, addr, done
+		}
+	}
+	return error('could not bind a free port after 5 attempts')
+}
+
+// read_head reads one response head, the empty line included.
+fn read_head(mut conn net.TcpConn) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 1024}
+	for {
+		n := conn.read(mut buf)!
+		if n <= 0 {
+			return error('connection closed before the head was complete')
+		}
+		acc << buf[..n]
+		text := acc.bytestr()
+		if text.contains('\r\n\r\n') {
+			return text
+		}
+	}
+}
+
+// read_text_frame reads one text frame and returns its payload. The server does
+// not mask, and the test sends a message short enough for the one-byte length.
+fn read_text_frame(mut conn net.TcpConn) !string {
+	mut head := []u8{len: 2}
+	io.read_full(mut conn, mut head)!
+	if head[0] != 0x81 {
+		return error('expected a text frame, got the first byte ${head[0]}')
+	}
+	if (head[1] & 0x80) != 0 || head[1] > 125 {
+		return error('expected a short unmasked frame, got the length byte ${head[1]}')
+	}
+	mut payload := []u8{len: head[1]}
+	io.read_full(mut conn, mut payload)!
+	return payload.bytestr()
+}
+
+// masked_text frames `text` the way a client must: one masked text frame, with
+// the mask of RFC 6455 applied to every byte.
+fn masked_text(text string) []u8 {
+	mask := [u8(0x37), 0xfa, 0x21, 0x3d]
+	bytes := text.bytes()
+	mut frame := []u8{cap: bytes.len + 6}
+	frame << u8(0x81)
+	frame << u8(0x80 | u8(bytes.len))
+	frame << mask
+	for i, b in bytes {
+		frame << b ^ mask[i % 4]
+	}
+	return frame
+}
+
+fn test_a_detached_connection_reaches_the_hub() {
+	app, addr, done := start_ws()!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /ws HTTP/1.1\r\nHost: ${addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 101 Switching Protocols\r\n'), head
+	conn.write(masked_text('hello'))!
+	reply := read_text_frame(mut conn)!
+	conn.close() or {}
+	assert reply == 'hello', 'expected the hub to echo the message, got "${reply}"'
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}

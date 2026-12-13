@@ -98,6 +98,13 @@ fn (c &ViperConn) close() ! {
 	return c.conn.close()
 }
 
+// fd returns the descriptor the connection reads and writes. A loop watches a
+// connection by its number, so a handler that detached it can hand it to `hub`
+// and the loop owns the socket from then on.
+fn (c &ViperConn) fd() int {
+	return c.conn.sock.handle
+}
+
 fn (mut c ViperConn) set_read_timeout(d time.Duration) {
 	c.conn.set_read_timeout(d)
 }
