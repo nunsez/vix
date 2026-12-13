@@ -16,6 +16,12 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   blocks on the read end, so a shutdown starts immediately and an idle process wakes no
   timer.
 
+### Documentation
+
+- `staticfiles.StaticOpts.prefix` and `serve` state the cost of a root mount: without a
+  prefix and without `scan` the middleware probes the filesystem for every `GET` and
+  `HEAD`, which is cheap on a local disk and expensive on a network or virtiofs root.
+
 ## [0.1.0] - 2026-12-12
 
 The first release. `README.md` is the guide to what it does and what it does not;

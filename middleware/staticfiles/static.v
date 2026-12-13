@@ -67,7 +67,11 @@ pub:
 	// prefix is the URL prefix the middleware answers under, such as `/assets`. It is
 	// stripped from the request path before the file is looked up, so a request
 	// for `/assets/app.css` reads `<root>/app.css`. An empty prefix serves the
-	// root at the application root.
+	// root at the application root, which is the expensive form: every `GET` and
+	// `HEAD` of the application may name a file, so the middleware probes the
+	// filesystem once per request. A prefix costs a string compare and `scan`
+	// costs a map lookup instead, and a mount whose root lives on a network or
+	// virtiofs filesystem wants one of them.
 	prefix string
 	// index is the file served for a request that names a directory. An empty
 	// value disables directory requests instead of listing them.
@@ -148,6 +152,10 @@ mut:
 // `HEAD` to the `GET` route of the same path:
 //
 //	app.use(staticfiles.serve(root: 'public')!)
+//
+// Mount a tree per top-level directory rather than at the application root when the
+// URLs allow it: a prefixed mount rejects a path outside its prefix before it touches
+// the disk, while a root mount has to ask the filesystem about every request.
 pub fn serve(opts StaticOpts) !vix.Middleware {
 	if opts.root == '' {
 		return error('vix.middleware.staticfiles: a static root is required')
