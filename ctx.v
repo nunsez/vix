@@ -32,10 +32,11 @@ pub mut:
 	conn Conn = Conn(unsafe { nil })
 	// remote_addr is the address the connection was accepted from, as a bare IP
 	// literal: no port and no brackets. The core never imports `net`, so the
-	// adapter fills it, and an adapter that would have to pay a syscall per request
-	// fills it only when `Options.trusted_proxy` is set, because that is the only
-	// setting that reads it. Empty means "unknown", which is what the in-process
-	// client reports unless a test names a peer.
+	// adapter fills it, and what the lookup costs decides how often: an adapter that
+	// captures the address when it accepts the connection fills it always, while one
+	// that must ask the kernel per request does that only when
+	// `Options.trusted_proxy` is set. Empty means "unknown", which is what the
+	// in-process client reports unless a test names a peer.
 	remote_addr string
 	// body_taken records that the body has been handed to the handler. The body
 	// is read once, and the flag is what turns a second read into an error instead

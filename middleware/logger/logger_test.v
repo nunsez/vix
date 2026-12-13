@@ -82,6 +82,38 @@ fn test_a_request_is_reported_with_its_route_pattern() {
 	assert e.request_id == '', 'expected no id, got "${e.request_id}"'
 }
 
+// The address is the value `Request.client_ip` answers, so the logger shows the
+// client behind a trusted proxy and no address at all when the adapter recorded no
+// peer.
+fn test_the_client_address_comes_from_a_trusted_proxy() {
+	rec := &LogRecorder{}
+	mut app := logger_app(rec, '')!
+	app.configure(trusted_proxy: ['127.0.0.1/32'])
+	mut client := test.new(app)
+	client.peer('127.0.0.1').header_custom('X-Forwarded-For', '198.51.100.4').get('/health')
+	assert rec.entries.len == 1, 'expected one entry, got ${rec.entries.len}'
+	assert rec.entries[0].client_ip == '198.51.100.4', 'expected the forwarded client, got "${rec.entries[0].client_ip}"'
+}
+
+fn test_the_peer_is_the_address_when_the_chain_is_empty() {
+	rec := &LogRecorder{}
+	mut app := logger_app(rec, '')!
+	app.configure(trusted_proxy: ['127.0.0.1/32'])
+	mut client := test.new(app)
+	client.peer('127.0.0.1').get('/health')
+	assert rec.entries.len == 1, 'expected one entry, got ${rec.entries.len}'
+	assert rec.entries[0].client_ip == '127.0.0.1', 'expected the peer, got "${rec.entries[0].client_ip}"'
+}
+
+fn test_no_peer_reports_no_address() {
+	rec := &LogRecorder{}
+	app := logger_app(rec, '')!
+	mut client := test.new(app)
+	client.header_custom('X-Forwarded-For', '198.51.100.4').get('/health')
+	assert rec.entries.len == 1, 'expected one entry, got ${rec.entries.len}'
+	assert rec.entries[0].client_ip == '', 'expected no address, got "${rec.entries[0].client_ip}"'
+}
+
 fn test_the_request_id_comes_from_the_request_header() {
 	rec := &LogRecorder{}
 	app := logger_app(rec, 'X-Request-Id')!
@@ -144,6 +176,7 @@ struct LogLine {
 	status      int
 	duration_ns i64
 	request_id  string
+	client_ip   string
 	bytes       int
 	error       string
 }
@@ -156,6 +189,7 @@ fn test_log_json_writes_one_object_with_every_key() {
 		status:     201
 		duration:   1250
 		request_id: 'req-7'
+		client_ip:  '203.0.113.7'
 	})
 	decoded := json2.decode[LogLine](line)!
 	assert decoded.method == 'POST', 'expected POST, got "${decoded.method}"'
@@ -164,6 +198,7 @@ fn test_log_json_writes_one_object_with_every_key() {
 	assert decoded.status == 201, 'expected 201, got ${decoded.status}'
 	assert decoded.duration_ns == 1250, 'expected 1250 ns, got ${decoded.duration_ns}'
 	assert decoded.request_id == 'req-7', 'expected "req-7", got "${decoded.request_id}"'
+	assert decoded.client_ip == '203.0.113.7', 'expected the address, got "${decoded.client_ip}"'
 	assert decoded.time.ends_with('Z'), 'expected an RFC 3339 UTC timestamp, got "${decoded.time}"'
 	assert decoded.bytes == 0, 'expected no bytes, got ${decoded.bytes}'
 	assert decoded.error == '', 'expected no error, got "${decoded.error}"'
@@ -312,10 +347,11 @@ fn test_log_text_line_carries_the_error_bytes_route_and_id() {
 		status:     500
 		duration:   1250
 		request_id: 'req-7'
+		client_ip:  '203.0.113.7'
 		bytes:      42
 		error:      'db down\nretry'
 	})
-	expected := 'GET /users/42 500 ${time.Duration(1250).str()} error="db down\\nretry" bytes=42 route=/users/{id} id=req-7'
+	expected := 'GET /users/42 500 ${time.Duration(1250).str()} error="db down\\nretry" bytes=42 route=/users/{id} id=req-7 ip=203.0.113.7'
 	assert line == expected, 'expected "${expected}", got "${line}"'
 	assert line.count('\n') == 0, 'expected the message quoted on one line, got "${line}"'
 }

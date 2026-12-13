@@ -16,15 +16,20 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   (`['10.0.0.0/8', '::1/128']`). A peer outside the list is the client and its forwarding headers
   are ignored; a peer inside it has its `X-Forwarded-For` chain walked from the right. A malformed
   CIDR fails `run`. The adapter fills `RawRequest.remote_addr` only when the list is set, so a
-  deployment without a proxy pays neither the syscall nor the bytes (D172–D174, E176).
+  deployment without a proxy pays neither the syscall nor the bytes.
 - **`Client.peer`** on the in-process test client, so a trusted-proxy handler is tested without a
   socket.
+- **The log line carries the client address.** `LogEntry.client_ip` is what `Request.client_ip`
+  answers — the peer, or the client a trusted proxy forwarded — the text sink writes it as
+  `ip=…`, and `log_json` adds a `client_ip` key that is always present. It is empty when the
+  adapter recorded no peer, which is what an adapter does when the lookup would cost a syscall
+  per request.
 
 ### Changed
 
 - **An event stream tells the proxy not to buffer it.** `Response.sse` and `rt.sse_head` write
   `X-Accel-Buffering: no`, which nginx honours and every other proxy ignores; a caller that
-  supplies the header itself is refused instead of writing a duplicate (D175).
+  supplies the header itself is refused instead of writing a duplicate.
 - **The signal watcher blocks instead of polling.** `App.run` creates a pipe, the
   termination handler raises an atomic flag and writes one byte into it, and the watcher
   blocks on the read end, so a shutdown starts immediately and an idle process wakes no

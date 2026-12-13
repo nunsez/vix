@@ -210,6 +210,7 @@ that added it — this file keeps the decision, the number and the command that 
 | E174 | The startup index serves a 760 B file in 767–771 ns against 5281–5285 for a per-request lookup and 144–149 for no mount; indexing costs 2284–2326 ns and 667–684 B per file. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 | E175 | Cross-framework rerun at `662f0ff`, Linux arm64, pipelined µs/req on `/` and `/plugs`: `vfast_bare` 0.224/0.228, `vix_gc` 0.332/0.506, `vix_prealloc` 0.526/0.660, `go_fasthttp` 0.312/0.497, `veb_prealloc` 1.525/1.653, `go_nethttp` 2.490/3.136, `veb_gc` 3.416/3.810; request/response `/` in req/s: `vfast_bare` 362 136, `vix_gc` 323 851, `go_fasthttp` 270 957. The `veb` rows moved 11–16% against E121 although `veb_app.v` changed only by a rename. | `benchmarks/compare/run-linux.sh` |
 | E176 | The peer address costs 24 B of `RawRequest` — 336 → 360 B — and nothing in the hot path: `Ctx` 392 B, `Request` 264 B, `Response` 128 B unchanged. The adapter pays one `getpeername` per request and only when `Options.trusted_proxy` is set. | `v -prod run benchmarks/ctx.v` |
+| E177 | The peer lookup through `net.peer_addr_from_socket_handle` costs 361 ns and the rendered literal 474 ns, against 340 ns for a whole request (E121); the same numbers hold under `-gc none`, so it is the call and not the collector. A per-request lookup therefore stays opt-in. | `v -prod run benchmarks/peer_addr.v` |
 
 ---
 
@@ -392,6 +393,7 @@ that added it — this file keeps the decision, the number and the command that 
 | D174 | The peer address reaches the core through `RawRequest.remote_addr`, and an adapter fills it only when `trusted_proxy` is set. | the lookup is a `getpeername` syscall (E176); the default deployment pays nothing for a setting it does not use |
 | D175 | Both event-stream helpers write `X-Accel-Buffering: no`, and a caller that supplies the header itself is refused. | nginx buffers a stream by default and turns it into one burst; every other proxy ignores the header |
 | D176 | The own transport is `adapter/own`: a hand-written parser that fills `RawRequest` from subslices of the read buffer, one accept loop with `Options.workers` threads on the phase-9 loop, and `Body.File` as a sendfile with an offset. TLS and HTTP/2 stay out and become separate adapters over the same `serve_into`. | `fasthttp` frames a chunked request without decoding it (E116), streams a file only from offset 0, refuses `-prealloc` on kqueue (R10) and carries a race in its BSD backend (E111) |
+| D177 | An adapter fills `RawRequest.remote_addr` whenever the peer is cheap to obtain — once per connection, as the own transport does on accept — and asks the kernel per request only on demand (`Options.trusted_proxy`). The logger reads the address on every request, so the field is not tied to one setting. | a per-request lookup costs more than the request it decorates (E177), so the rule has to describe the cheap path rather than the only path |
 
 ---
 

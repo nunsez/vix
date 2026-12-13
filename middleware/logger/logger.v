@@ -18,8 +18,13 @@ import vix
 // `bytes` is the length of a `Text` body and `0` for a file or a stream, which the
 // middleware does not measure, and for a failed request, whose body is the error page
 // the renderer writes after the chain returns. `error` is the message of the error the
-// chain returned, or the panic message, and `''` on success. A sink treats the entry as
-// read-only.
+// chain returned, or the panic message, and `''` on success.
+//
+// `client_ip` is the address `Request.client_ip` answers: the peer, or the client a
+// trusted proxy forwarded. It is `''` when the adapter recorded no peer, which is the
+// default of an adapter that would pay a syscall per request for it, so a deployment
+// behind a proxy fills it and a direct one needs an adapter that captures the address
+// when it accepts the connection. A sink treats the entry as read-only.
 pub struct LogEntry {
 pub mut:
 	method     string
@@ -28,6 +33,7 @@ pub mut:
 	status     int
 	duration   time.Duration
 	request_id string
+	client_ip  string
 	bytes      int
 	error      string
 }
@@ -103,8 +109,9 @@ pub fn new(opts LogOpts) vix.Middleware {
 		return fn [emit, header, mut out, next] (mut c vix.Ctx) ! {
 			start := time.sys_mono_now()
 			mut entry := LogEntry{
-				method: c.req.method().str()
-				path:   c.req.path()
+				method:    c.req.method().str()
+				path:      c.req.path()
+				client_ip: c.req.client_ip() or { '' }
 			}
 			// A panic unwinds past a middleware, so without this frame the request that
 			// failed hardest would be the one the log never mentions. The frame costs a
@@ -189,7 +196,8 @@ pub fn log_text(e &LogEntry, mut out io.Writer) {
 }
 
 // log_text_line formats one entry as `METHOD PATH STATUS DURATION`, followed by the
-// route pattern and the request id when they exist.
+// error, the body length, the route pattern, the request id and the client address
+// when they exist.
 fn log_text_line(e &LogEntry) string {
 	mut sb := strings.new_builder(128)
 	log_text_into(e, mut sb)
@@ -199,8 +207,9 @@ fn log_text_line(e &LogEntry) string {
 // log_text_into appends the text line to `sb`. The buffer is sized for a typical
 // entry by the caller, so a line does not grow while it is written. A field that
 // carries no information is left out: no `error` on success, no `bytes` for a body
-// the middleware does not measure. The error message is quoted like a JSON string, so
-// a message with a newline still leaves one line per request.
+// the middleware does not measure, no `ip` when the adapter recorded no peer. The error
+// message is quoted like a JSON string, so a message with a newline still leaves one
+// line per request.
 fn log_text_into(e &LogEntry, mut sb strings.Builder) {
 	sb.write_string2(e.method, ' ')
 	sb.write_string2(e.path, ' ')
@@ -221,12 +230,16 @@ fn log_text_into(e &LogEntry, mut sb strings.Builder) {
 	if e.request_id != '' {
 		sb.write_string2(' id=', e.request_id)
 	}
+	if e.client_ip != '' {
+		sb.write_string2(' ip=', e.client_ip)
+	}
 }
 
 // log_json is the structured sink: one JSON object and its terminator per request,
 // written to `out`, with the timestamp in RFC 3339, the method, the path, the route
-// pattern, the request id, the status, the duration in nanoseconds, the body length
-// and the error message. Every key is always present, so a collector sees one schema.
+// pattern, the request id, the client address, the status, the duration in
+// nanoseconds, the body length and the error message. Every key is always present, so
+// a collector sees one schema.
 // The object is assembled field by field
 // rather than by encoding a struct: the struct encoder initializes a field cache on
 // its first call, and under `-prealloc` a first call inside a request puts that cache
@@ -265,6 +278,8 @@ fn log_json_into(e &LogEntry, mut sb strings.Builder) {
 	log_json_string(e.route, mut sb)
 	sb.write_string(',"request_id":')
 	log_json_string(e.request_id, mut sb)
+	sb.write_string(',"client_ip":')
+	log_json_string(e.client_ip, mut sb)
 	sb.write_string(',"status":')
 	sb.write_decimal(i64(e.status))
 	sb.write_string(',"duration_ns":')

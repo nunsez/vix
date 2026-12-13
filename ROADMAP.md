@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**125 tasks** — 113 done, 8 open, 2 deferred, 2 removed.
+**126 tasks** — 114 done, 8 open, 2 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -72,14 +72,16 @@ loop substrate of phase 9 and the kit of phase 12.
 
 - [ ] **13.2 The connection loop** (D176)
   One `accept` loop and `Options.workers` threads, each with the phase-9 loop and its own
-  read/write buffers: keep-alive, pipelining, `Connection: close`, idle and header timeouts. A
-  response goes through the kit serializer into the connection's output buffer; `Body.File` is
-  sendfile, `Body.Stream` is chunked and holds the connection, and `Takeover`/`detach` hands the
-  fd to the handler.
+  read/write buffers: keep-alive, pipelining, `Connection: close`, idle and header timeouts, and
+  the peer address captured once on `accept`, so `Request.client_ip` answers without a syscall
+  per request (E177). A response goes through the kit serializer into the connection's output
+  buffer; `Body.File` is sendfile, `Body.Stream` is chunked and holds the connection, and
+  `Takeover`/`detach` hands the fd to the handler.
 
   **Done when:** a socket test drives keep-alive, pipelining and a takeover on one connection;
   10k requests over 64 connections recycle every buffer and leak no memory; `App.stop` drains
-  within the timeout.
+  within the timeout; and the peer address is read once per connection, which the `E*` row for
+  the transport shows.
 
 - [ ] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
@@ -379,6 +381,8 @@ deployment is the address of the client and a stream the proxy does not buffer.*
 - [x] **21.2 `X-Accel-Buffering: no` on every event stream** — both helpers, one header (D175)
 - [x] **21.3 The deployment section** — a Caddyfile, the three nginx settings a default block
   gets wrong, and the client address (D172)
+- [x] **21.4 The client address in the log** — `LogEntry.client_ip`, `ip=` in the text line and
+  a `client_ip` key in the JSON, empty when the adapter recorded no peer (D177, E177)
 
 ---
 
