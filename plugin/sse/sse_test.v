@@ -115,6 +115,8 @@ fn (mut r Reader) read_head() !string {
 
 // read_n reads exactly `n` bytes with a timeout, taking what the carry buffer
 // already holds first, so a missing delivery fails the test instead of hanging it.
+// Each read asks only for the bytes still missing, so it cannot take the start of
+// the next event.
 fn (mut r Reader) read_n(n int) !string {
 	r.conn.set_read_timeout(2 * time.second)
 	mut out := []u8{cap: n}
@@ -123,8 +125,8 @@ fn (mut r Reader) read_n(n int) !string {
 		out << r.carry[..take]
 		r.carry = r.carry[take..].clone()
 	}
-	mut buf := []u8{len: n}
 	for out.len < n {
+		mut buf := []u8{len: n - out.len}
 		got := r.conn.read(mut buf)!
 		if got == 0 {
 			break

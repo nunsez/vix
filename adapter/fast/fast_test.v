@@ -608,19 +608,20 @@ fn read_response(mut conn net.TcpConn) !string {
 	}
 }
 
-// read_head reads one response head, which is all a HEAD response carries.
+// read_head reads one response head, which is all a HEAD response carries. It
+// reads one byte at a time so it cannot consume the first bytes of a body or of
+// a takeover echo that arrives in the same segment as the head.
 fn read_head(mut conn net.TcpConn) !string {
 	mut acc := []u8{}
-	mut buf := []u8{len: 4096}
+	mut buf := []u8{len: 1}
 	for {
 		n := conn.read(mut buf)!
 		if n <= 0 {
 			return error('connection closed before the head was complete')
 		}
 		acc << buf[..n]
-		text := acc.bytestr()
-		if text.contains('\r\n\r\n') {
-			return text
+		if acc.len >= 4 && acc[acc.len - 4..].bytestr() == '\r\n\r\n' {
+			return acc.bytestr()
 		}
 	}
 }
@@ -644,18 +645,20 @@ fn read_responses(mut conn net.TcpConn, count int) !string {
 }
 
 // read_exact reads exactly `count` bytes from the connection, so a takeover test
-// compares the echo instead of whatever one read happened to return.
+// compares the echo instead of whatever one read happened to return. Each read
+// asks only for the bytes still missing, so it cannot take the start of the next
+// frame or message.
 fn read_exact(mut conn net.TcpConn, count int) !string {
-	mut acc := []u8{}
-	mut buf := []u8{len: 4096}
+	mut acc := []u8{cap: count}
 	for acc.len < count {
+		mut buf := []u8{len: count - acc.len}
 		n := conn.read(mut buf)!
 		if n <= 0 {
 			return error('connection closed after ${acc.len} of ${count} bytes')
 		}
 		acc << buf[..n]
 	}
-	return acc[..count].bytestr()
+	return acc.bytestr()
 }
 
 // test_takeover_writes_through_the_connection_and_closes_it drives a handler that

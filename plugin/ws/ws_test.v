@@ -85,18 +85,21 @@ fn handshake_request(path string, key string, version string, extra string) stri
 	return 'GET ${path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: ${version}\r\n${extra}\r\n'
 }
 
+// read_head reads the response head and stops at its blank line. It reads one
+// byte at a time so it cannot consume bytes that follow the head: a server that
+// writes a frame right after the handshake would otherwise lose it here and the
+// caller would wait for a frame that was already read.
 fn read_head(mut conn net.TcpConn) !string {
 	mut acc := []u8{}
-	mut buf := []u8{len: 1024}
+	mut buf := []u8{len: 1}
 	for {
 		n := conn.read(mut buf)!
 		if n <= 0 {
 			return error('connection closed before the response head')
 		}
 		acc << buf[..n]
-		text := acc.bytestr()
-		if text.contains('\r\n\r\n') {
-			return text
+		if acc.len >= 4 && acc[acc.len - 4..].bytestr() == '\r\n\r\n' {
+			return acc.bytestr()
 		}
 	}
 }

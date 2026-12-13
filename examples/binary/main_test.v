@@ -94,14 +94,15 @@ fn (mut p Peer) read_until(delim string) !string {
 	}
 }
 
-// read_n reads exactly `n` bytes.
+// read_n reads exactly `n` bytes. Each read asks only for the bytes still
+// missing, so it cannot take the start of the next frame.
 fn (mut p Peer) read_n(n int) ![]u8 {
 	mut out := []u8{cap: n}
 	take := if p.carry.len < n { p.carry.len } else { n }
 	out << p.carry[..take]
 	p.carry = p.carry[take..].clone()
-	mut buf := []u8{len: n}
 	for out.len < n {
+		mut buf := []u8{len: n - out.len}
 		got := p.conn.read(mut buf)!
 		if got <= 0 {
 			return error('connection closed after ${out.len} of ${n} bytes')

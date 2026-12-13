@@ -59,12 +59,13 @@ mut:
 }
 
 // read_n reads exactly `n` bytes from a peer with a timeout, so a test fails on a
-// missing delivery instead of hanging.
+// missing delivery instead of hanging. Each read asks only for the bytes still
+// missing, so it cannot take the start of the next delivery.
 fn read_n(mut conn &net.TcpConn, n int) !string {
 	conn.set_read_timeout(2 * time.second)
 	mut out := []u8{cap: n}
-	mut buf := []u8{len: n}
 	for out.len < n {
+		mut buf := []u8{len: n - out.len}
 		got := conn.read(mut buf)!
 		if got == 0 {
 			break
