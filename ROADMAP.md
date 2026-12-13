@@ -92,17 +92,23 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   within the timeout; and the peer address is read once per connection, which the `E*` row for
   the transport shows.
 
+  **State:** the accept loop, the per-connection read/serve/write loop, keep-alive, pipelining,
+  the idle and header timeouts, the connection limit and `Text` bodies are in
+  `viper/{viper.v,serve.v}`, with a socket test per shape in `viper/serve_test.v`. A request
+  that produces a `File`, a `Stream` or a takeover is answered with a 500 and the connection
+  closes; the worker threads and the drain of `App.stop` are next.
+
 - [ ] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
-  path. An application picks the server by passing `viper.new()` to `App.run` instead of
-  `fast.new()`, so the handler does not change and `Options` gains no field. `-prealloc` stays
-  opt-in and measured (E121).
+  path. An application picks the server by calling `viper.serve(mut app, viper.Options{...})`
+  in place of `app.run(fast.new())`, so the handler does not change and `Options` gains no
+  field. `-prealloc` stays opt-in and measured (E121).
 
-  **Done when:** every limit trips with its status on the own adapter too, and the e2e
-  benchmark reports both transports side by side.
+  **Done when:** every limit trips with its status on viper too, and the e2e benchmark reports
+  both transports side by side.
 
 - [ ] **13.4 The comparison** (D176)
-  `benchmarks/e2e.v` gains the own transport and the row is recorded against `vfast_bare`
+  `benchmarks/e2e.v` gains viper and the row is recorded against `vfast_bare`
   (0.226), `vix_gc` (0.340) and `go_fasthttp` (0.313) of E121 on the same host.
 
   **Done when:** the numbers are `E*` entries with the command and the flags, and a regression
