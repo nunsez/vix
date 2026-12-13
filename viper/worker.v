@@ -316,12 +316,17 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 		w.finish(mut h, mut c)
 		return
 	}
-	space := c.read.len - c.filled
+	mut space := c.read.len - c.filled
 	if space == 0 {
-		// The head or the body of the request does not fit in the buffer, and the
-		// stage it reached names the status the client gets.
-		w.refuse(mut h, mut c)
-		return
+		// The buffer is full. It grows while the stage the request reached still
+		// fits the limits, and the status the stage names is the answer once it
+		// cannot: a head over the header ceiling is a 431, a body over the body
+		// ceiling is a 413.
+		if !w.grow(mut c) {
+			w.refuse(mut h, mut c)
+			return
+		}
+		space = c.read.len - c.filled
 	}
 	n := int(C.recv(c.fd, unsafe { &u8(c.read.data) + c.filled }, uint(space), 0))
 	if n <= 0 {
@@ -337,6 +342,30 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 	c.filled += n
 	c.last = h.now()
 	w.serve(mut h, mut c)
+}
+
+// grow doubles the read buffer while the request in it may still fit within the
+// limits. It reports whether the buffer grew, which is false once it reached the
+// ceiling the stage of the request allows. A grown buffer stays with the
+// connection object, so the next connection on this worker starts with it.
+fn (mut w Worker) grow(mut c LoopConn) bool {
+	ceiling := if c.head_done {
+		int(w.srv.limits.max_header_size) + int(w.srv.limits.max_body_size) + 2
+	} else {
+		int(w.srv.limits.max_header_size) + 2
+	}
+	if c.read.len >= ceiling {
+		return false
+	}
+	mut next := c.read.len * 2
+	if next > ceiling {
+		next = ceiling
+	}
+	c.read.grow_cap(next)
+	unsafe {
+		c.read.len = next
+	}
+	return true
 }
 
 // on_write finishes a response the socket could not take at once and then
@@ -381,6 +410,10 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 		if code != head_complete {
 			break
 		}
+		// The head is parsed, so what the buffer holds from here is a body: the
+		// buffer may grow to the body ceiling and a request that cannot fit is a 413
+		// and not a 431.
+		c.head_done = true
 		mut body_end := c.scan.body_at
 		mut consumed := c.scan.body_at
 		if c.scan.chunked {
@@ -400,6 +433,12 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 			// request: the next one starts after them.
 			consumed = c.chunk.read
 		} else if c.scan.length > 0 {
+			// The limit is checked against the declared length, so a body over it is
+			// refused before a byte of it is read.
+			if c.scan.length > w.srv.limits.max_body_size {
+				w.refuse(mut h, mut c)
+				return
+			}
 			if i64(c.filled - c.scan.body_at) < c.scan.length {
 				break
 			}

@@ -3,13 +3,16 @@ module main
 import time
 import vix
 import vix.adapter.fast
+import vix.viper
 import wire
 
-// End-to-end benchmark: a real socket between the client and the `fasthttp`
-// adapter, so one row is the whole request path — the transport parser, the
-// adapter mapping, the dispatch, the handler and the serializer. The in-process
-// numbers (`benchmarks/dispatch.v`) are the core cost; these rows are what a
-// deployment pays.
+// End-to-end benchmark: a real socket between the client and the server, so one row
+// is the whole request path — the transport parser, the request mapping, the
+// dispatch, the handler and the serializer. Both servers are measured on the same
+// routes and the same client, one after the other, so the table is a comparison and
+// not two runs on different days. The in-process numbers
+// (`benchmarks/dispatch.v`) are the core cost; these rows are what a deployment
+// pays.
 //
 //	v -prod run benchmarks/e2e.v
 //
@@ -139,11 +142,17 @@ fn main() {
 }
 
 fn execute() ! {
-	app := build()!
+	run_transport('fasthttp')!
+	run_transport('viper')!
+}
+
+// run_transport measures one server end to end.
+fn run_transport(name string) ! {
+	mut app := build()!
 	addr := wire.free_addr()!
 	app.listen(addr)
 	mut done := chan string{}
-	spawn run_server(app, done)
+	spawn run_server(mut app, name, done)
 	wire.wait_listening(addr, 5 * time.second)!
 	mut conn := wire.dial(addr, 5 * time.second)!
 	// The first pass is discarded: it pays for the CPU frequency ramp and for the
@@ -161,15 +170,21 @@ fn execute() ! {
 	if message != '' {
 		return error('the server stopped with an error: ${message}')
 	}
-	println('end-to-end over loopback, ${e2e_iters} requests per row, second pass')
+	println('end-to-end over loopback, ${name}, ${e2e_iters} requests per row, second pass')
 	for row in rows {
 		per_second := if row.ns > 0 { 1_000_000_000 / row.ns } else { 0 }
 		println('${row.label:-12s} ${row.ns:7d} ns/op  ${per_second:7d} req/s  (checksum ${row.checksum})')
 	}
 }
 
-fn run_server(app &vix.App, done chan string) {
+fn run_server(mut app vix.App, name string, done chan string) {
 	mut message := ''
-	app.run(fast.new()) or { message = err.msg() }
+	if name == 'viper' {
+		// viper is the framework's own server: it takes the application directly
+		// instead of a transport the application hands to `run`.
+		viper.serve(mut app, viper.Options{}) or { message = err.msg() }
+	} else {
+		app.run(fast.new()) or { message = err.msg() }
+	}
 	done <- message
 }

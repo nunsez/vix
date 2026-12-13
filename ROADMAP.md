@@ -104,7 +104,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   connections it accepted, so a connection is registered on the thread that will read it and no
   state is shared between workers (D180).
 
-- [ ] **13.3 Limits, shutdown and transport selection** (D176)
+- [x] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
   path. An application picks the server by calling `viper.serve(mut app, viper.Options{...})`
   in place of `app.run(fast.new())`, so the handler does not change and `Options` gains no
@@ -112,6 +112,15 @@ phase 12, and it serves the application through `App.serve_into` like any other 
 
   **Done when:** every limit trips with its status on viper too, and the e2e benchmark reports
   both transports side by side.
+
+  **State:** the read buffer grows with the request up to the application's ceilings, so a body
+  larger than the 64 KiB a connection reads at once is served and a body over `max_body_size` is
+  a 413 from the declared length, before a byte of it is read; the header count and size are
+  431, the connection limit is a 503 on accept. `benchmarks/e2e.v` measures both servers on the
+  same routes and the same client, and an application picks viper by calling
+  `viper.serve(mut app, viper.Options{...})` in place of `app.run(fast.new())`. Open: the
+  `-prealloc` request scope is not wired into the loop yet, so a `-prealloc` build saves less
+  than it does on the adapter, and the e2e row needs a quiet machine to be recorded.
 
 - [ ] **13.4 The comparison** (D176)
   `benchmarks/e2e.v` gains viper and the row is recorded against `vfast_bare`
