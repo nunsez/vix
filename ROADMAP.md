@@ -96,9 +96,10 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   the idle and header timeouts, the connection limit, `Text` bodies and a shutdown that closes
   the idle connections and waits for the ones in flight are in `viper/{viper.v,serve.v}`, with a
   socket test per shape in `viper/serve_test.v`. A request that produces a `File`, a `Stream` or
-  a takeover is answered with a 500 and the connection closes. Open: `Options.workers` has no
-  effect yet, because a connection owns a thread; the loop per worker this task asks for needs
-  either a public watch seam on `hub` or an event loop of viper's own.
+  a takeover is answered with a 500 and the connection closes. `Options.workers` is the number
+  of loops, one per worker and the CPU count when unset: each loop is a `hub` and owns the
+  connections it accepted, so a connection is registered on the thread that will read it and no
+  state is shared between workers (D180).
 
 - [ ] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every

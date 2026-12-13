@@ -418,7 +418,7 @@ fn (mut h Hub) flush(mut c Client) {
 			h.add_timer(c.id, h.now() + duration_ms(h.opts.close_timeout), conn_on_timeout)
 		}
 	}
-	h.rearm(c.id, true, !empty) or { h.finish(mut c) }
+	h.set_interest(c.id, true, !empty) or { h.finish(mut c) }
 }
 
 // finish releases a connection: it leaves the loop, its adapter closes it and its
@@ -441,10 +441,12 @@ fn (mut h Hub) finish(mut c Client) {
 	h.release_buffer(c.read_buf)
 }
 
-// rearm changes the directions the loop watches for a registered connection. A
+// set_interest changes the directions the loop watches for a registration. A
 // descriptor that is no longer registered is left alone, so a close path can call
-// it unconditionally.
-fn (mut h Hub) rearm(id u64, read bool, write bool) ! {
+// it unconditionally. It is what a caller that drives its own descriptors uses
+// after a partial write: the read interest stays on and the writable one is armed
+// until the queue drains.
+pub fn (mut h Hub) set_interest(id u64, read bool, write bool) ! {
 	fd := h.ids[id] or { return }
 	mut w := h.watches[fd] or { return }
 	if w.read == read && w.write == write {

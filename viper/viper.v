@@ -1,8 +1,9 @@
 module viper
 
+import hub
 import net
+import runtime
 import strconv
-import sync
 import sync.stdatomic
 import time
 import vix
@@ -71,62 +72,22 @@ pub fn serve(mut app vix.App, opts Options) ! {
 // point is `serve`, because viper's settings are the transport's own and not the
 // adapter contract's. `run` owns the accept loop and `shutdown` closes the
 // listener, which unblocks it.
+@[heap]
 struct Server {
 mut:
+	app              &vix.App = unsafe { nil }
 	opts             Options
+	limits           vix.Limits
 	listener         &net.TcpListener = unsafe { nil }
 	stopping         u64
 	shutdown_timeout time.Duration
-	// slots is every connection the transport is serving, so a shutdown can close
-	// the idle ones and let the busy ones finish. The mutex guards the map, not
-	// the connections: each slot carries its own state.
-	lock  sync.Mutex
-	slots map[int]&ConnSlot
-}
-
-// ConnSlot is one connection the transport is serving. `busy` is set while a
-// request is in flight, so a shutdown closes an idle connection now and a busy one
-// as soon as its response is written; `closing` tells the loop to stop reading.
-struct ConnSlot {
-	conn &net.TcpConn
-mut:
-	busy    u64
-	closing u64
-}
-
-// register adds a connection to the ones the transport is serving, or refuses it
-// when the transport is already at its limit.
-fn (mut s Server) register(conn &net.TcpConn) ?&ConnSlot {
-	s.lock.lock()
-	defer {
-		s.lock.unlock()
-	}
-	if s.slots.len >= s.opts.max_conns {
-		return none
-	}
-	slot := &ConnSlot{
-		conn: conn
-	}
-	s.slots[conn.sock.handle] = slot
-	return slot
-}
-
-// unregister forgets a connection the transport has finished with.
-fn (mut s Server) unregister(slot &ConnSlot) {
-	s.lock.lock()
-	defer {
-		s.lock.unlock()
-	}
-	s.slots.delete(slot.conn.sock.handle)
-}
-
-// live returns how many connections the transport is still serving.
-fn (mut s Server) live() int {
-	s.lock.lock()
-	defer {
-		s.lock.unlock()
-	}
-	return s.slots.len
+	// workers are the event loops, each on its own thread, and each owning the
+	// connections it accepted. A connection is handed to one of them and never
+	// moves, so its state is touched by one thread.
+	workers []&Worker
+	// conns is how many connections the workers are serving, which a shutdown and
+	// a test read without stopping the loops.
+	conns u64
 }
 
 // bound_addr returns the address the transport listens on, which a test needs
@@ -139,16 +100,30 @@ fn (mut s Server) bound_addr() string {
 	return addr.str()
 }
 
+// live returns how many connections the transport is still serving.
+fn (s &Server) live() int {
+	return int(stdatomic.load_u64(&s.conns))
+}
+
 fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	mut listener := listen(opts.addr)!
-	s.lock.lock()
-	s.listener = listener
-	s.slots = map[int]&ConnSlot{}
+	s.app = app
+	s.limits = opts.limits
 	s.shutdown_timeout = opts.shutdown_timeout
-	s.lock.unlock()
+	s.listener = listener
 	defer {
 		listener.close() or {}
 	}
+	// One loop per worker, and the application's worker count decides how many:
+	// each loop owns its descriptors and its buffers, so two connections that are
+	// ready at the same moment are answered at the same moment.
+	count := if opts.workers == 0 { runtime.nr_cpus() } else { opts.workers }
+	for _ in 0 .. count {
+		w := new_worker(s)!
+		s.workers << w
+		spawn w.run()
+	}
+	mut next := 0
 	for {
 		mut conn := listener.accept() or {
 			if stdatomic.load_u64(&s.stopping) != 0 {
@@ -159,39 +134,48 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			// it was accepted: the loop goes on rather than take the server down.
 			continue
 		}
-		spawn serve_conn(app, conn, s.opts, opts.limits, s)
+		if s.live() >= s.opts.max_conns {
+			mut out := []u8{cap: s.opts.write_buffer}
+			write_error(mut out, vix.fail(
+				status:  503
+				code:    'too_many_connections'
+				message: 'the server is at its connection limit'
+			))
+			conn.write(out) or {}
+			conn.close() or {}
+			continue
+		}
+		w := s.workers[next % s.workers.len]
+		next++
+		// The connection is registered on the loop's own thread: the backend is
+		// watched by that thread, so the descriptor enters it where it turns.
+		w.loop.post(fn [w, conn] (mut h hub.Hub) {
+			w.attach(mut h, conn) or { conn.close() or {} }
+		})
 	}
 }
 
-// shutdown stops accepting, closes the connections that are not mid-request and
-// waits for the ones that are, up to the application's shutdown timeout. A
-// connection that is closed between requests is the client's to retry: it was idle,
-// so no response is lost.
+// shutdown stops accepting and lets every loop close its connections and return.
+// A request that is being served when the shutdown arrives finishes first: the
+// close runs on the loop's thread, and the loop only reaches it between events.
 fn (mut s Server) shutdown() ! {
 	stdatomic.store_u64(&s.stopping, 1)
-	s.lock.lock()
-	listener := s.listener
-	slots := s.slots.values()
-	s.lock.unlock()
-	if listener != unsafe { nil } {
-		listener.close() or {}
+	if s.listener != unsafe { nil } {
+		s.listener.close() or {}
 	}
-	// Every connection is told to stop reading first, so one that answers its
-	// current request closes instead of waiting for the next.
-	for slot in slots {
-		stdatomic.store_u64(&slot.closing, 1)
-	}
-	for slot in slots {
-		if stdatomic.load_u64(&slot.busy) == 0 {
-			slot.conn.close() or {}
-		}
+	for w in s.workers {
+		w.loop.post(fn [w] (mut h hub.Hub) {
+			w.close_all(mut h)
+		})
 	}
 	deadline := time.sys_mono_now() + u64(s.shutdown_timeout)
-	for s.live() > 0 {
-		if time.sys_mono_now() >= deadline {
-			return
+	for w in s.workers {
+		for stdatomic.load_u64(&w.stopped) == 0 {
+			if time.sys_mono_now() >= deadline {
+				return
+			}
+			time.sleep(time.millisecond)
 		}
-		time.sleep(2 * time.millisecond)
 	}
 }
 

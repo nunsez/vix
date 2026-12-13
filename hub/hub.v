@@ -31,6 +31,10 @@ pub:
 	max_pending int = hub_default_max_pending
 	// close_timeout bounds the wait for a peer to answer a close.
 	close_timeout time.Duration = hub_default_close_timeout
+	// user_data is the caller's own value, handed back by `user_data()`. A caller
+	// that drives its own descriptors through a watch gets it from the loop its
+	// callbacks receive, which is the only state those callbacks can reach.
+	user_data voidptr = unsafe { nil }
 }
 
 // Event is one readiness notification a backend returns: the descriptor and the
@@ -47,14 +51,20 @@ struct Event {
 const hub_max_events = 256
 
 // EventFn is what a watched descriptor runs when one of its directions is ready.
-// It runs on the loop thread and receives the registration id of the watch.
-type EventFn = fn (mut h Hub, id u64)
+// It runs on the loop thread and receives the registration id of the watch. It
+// must not block: a callback that waits holds every other descriptor on the loop.
+pub type EventFn = fn (mut h Hub, id u64)
 
 // Watch is one descriptor the loop watches and the callbacks it runs. The id is
 // the caller's registration identity and is not the descriptor, because a
 // closed descriptor can be reused by the next connection.
-struct Watch {
-mut:
+//
+// A caller that drives its own connections — a transport, rather than the pub/sub
+// clients this package ships — builds a watch per descriptor and keeps the state
+// the callbacks read. The hub owns the backend, the timers and the wake pipe, so a
+// second loop in the same process would duplicate all three.
+pub struct Watch {
+pub mut:
 	id       u64
 	fd       int
 	read     bool
@@ -75,6 +85,7 @@ mut:
 	wake_write    int = -1
 	watches       map[int]Watch
 	ids           map[u64]int
+	user_data     voidptr
 	timers        TimerHeap
 	events        []Event
 	stopped       u64
@@ -102,6 +113,7 @@ mut:
 // writer, and the loop drains until the pipe is empty.
 pub fn new(opts HubOpts) !&Hub {
 	resolved := HubOpts{
+		user_data:         opts.user_data
 		now:               opts.now
 		read_buffer:       int(above_zero(i64(opts.read_buffer), hub_default_read_buffer))
 		max_pending_bytes: int(above_zero(i64(opts.max_pending_bytes), hub_default_max_pending_bytes))
@@ -115,6 +127,7 @@ pub fn new(opts HubOpts) !&Hub {
 	}
 	mut h := &Hub{
 		opts:       resolved
+		user_data:  resolved.user_data
 		backend:    backend
 		wake_read:  pipe.read_fd
 		wake_write: pipe.write_fd
@@ -283,7 +296,10 @@ fn (mut h Hub) wake_loop() {
 // watch registers a descriptor with the loop. The descriptor and the
 // registration id must both be unused: a duplicate would leave the earlier
 // entry watched with no id to unwatch it by.
-fn (mut h Hub) watch(w Watch) ! {
+// watch registers a descriptor and the callbacks its directions run. A descriptor
+// or an id that is already watched is an error, so a caller that reuses a
+// registration identity must unwatch it first.
+pub fn (mut h Hub) watch(w Watch) ! {
 	if w.fd in h.watches {
 		return error('hub: descriptor ${w.fd} is already watched')
 	}
@@ -297,7 +313,9 @@ fn (mut h Hub) watch(w Watch) ! {
 
 // unwatch removes a registration and its descriptor from the loop. An unknown id
 // is not an error, so a close path can unwatch unconditionally.
-fn (mut h Hub) unwatch(id u64) ! {
+// unwatch removes a registration and its descriptor from the loop. An unknown id
+// is not an error, so a close path can unwatch unconditionally.
+pub fn (mut h Hub) unwatch(id u64) ! {
 	fd := h.ids[id] or { return }
 	h.backend.del(fd)!
 	h.watches.delete(fd)
@@ -306,7 +324,11 @@ fn (mut h Hub) unwatch(id u64) ! {
 
 // add_timer schedules a callback for a deadline in milliseconds on the injected
 // clock. Several timers may share a deadline; the heap orders them by id.
-fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
+// add_timer schedules a callback for a deadline in milliseconds on the loop's
+// clock. Several timers may share a deadline; the heap orders them by id. A timer
+// cannot be cancelled, so a callback looks up the registration it names and does
+// nothing when that registration is gone.
+pub fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
 	h.timers.push(Timer{
 		deadline: deadline
 		id:       id
@@ -353,7 +375,15 @@ fn (mut h Hub) fire_timers() int {
 
 // now reads the injected clock, falling back to the system clock when a caller
 // cleared it.
-fn (h &Hub) now() i64 {
+// user_data returns the value the hub was created with, so a watch callback finds
+// the state of the caller that registered it.
+pub fn (h &Hub) user_data() voidptr {
+	return h.user_data
+}
+
+// now returns the loop's clock in milliseconds, which is the clock a timer
+// deadline is compared against.
+pub fn (h &Hub) now() i64 {
 	clock := h.opts.now
 	if clock == unsafe { nil } {
 		return default_now()

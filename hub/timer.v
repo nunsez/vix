@@ -2,7 +2,7 @@ module hub
 
 // TimerFn is what a due timer runs. It runs on the loop thread, so it must not
 // block: a callback that waits holds every other connection on the loop.
-type TimerFn = fn (mut h Hub, id u64)
+pub type TimerFn = fn (mut h Hub, id u64)
 
 // Timer is one deadline the loop waits for. The id is the registration the timer
 // belongs to, so a connection can be found again without storing a pointer in
