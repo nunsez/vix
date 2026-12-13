@@ -290,7 +290,7 @@ that added it — this file keeps the decision, the number and the command that 
 | D75 | `vix/alias.v` aliases the import path `vix` to `@VMODROOT`, so the checkout name does not matter. | E103 |
 | D76 | Every request limit is enforced by the dispatcher and is an `HttpError`: body 413, headers 431, deadline 504, concurrency 503; `Limits` is `@[params]` and a zero field means the default. | one request can exhaust memory; the defaults sit inside E105 |
 | D77 | *(superseded by D82)* A route declares its own body limit. | |
-| D78 | Graceful shutdown is `App.stop()`, an atomic flag the dispatcher reads and a bounded wait; the signal handler only stores a flag and a watcher polls it. | a signal context allows neither allocation nor a lock (E109) |
+| D78 | Graceful shutdown is `App.stop()`, an atomic flag the dispatcher reads and a bounded wait; the signal handler only raises an atomic flag and writes one byte to a pipe, and a watcher blocked on that pipe calls `stop`. | a signal context allows neither allocation nor a lock (E109), and a blocking wait costs no timer |
 | D79 | *(superseded by D92)* One recover frame around the dispatch and two hooks. | |
 | D80 | *(superseded by D92)* The hooks take `mut c Ctx`. | |
 | D81 | *(reuse_ctx clause superseded by D93; writer superseded by D83)* The adapter copies nothing into `RawRequest` and reuses one per worker. | |

@@ -9,6 +9,13 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ## [Unreleased]
 
+### Changed
+
+- **The signal watcher blocks instead of polling.** `App.run` creates a pipe, the
+  termination handler raises an atomic flag and writes one byte into it, and the watcher
+  blocks on the read end, so a shutdown starts immediately and an idle process wakes no
+  timer.
+
 ## [0.1.0] - 2026-12-12
 
 The first release. `README.md` is the guide to what it does and what it does not;

@@ -6,11 +6,6 @@ import sync.stdatomic
 import time
 import vix.pool
 
-// signal_poll_interval is how often the watcher asks whether a termination
-// signal arrived. A signal handler runs in a signal context, where only an
-// atomic store is safe, so it raises a flag and the watcher does the shutdown.
-const signal_poll_interval = 10 * time.millisecond
-
 // drain_poll_interval is how often a shutdown wait asks whether the last request
 // or the last detached handler has finished.
 const drain_poll_interval = 1 * time.millisecond
@@ -39,7 +34,10 @@ mut:
 	inflight    u64 // concurrency slots in use, changed with atomics
 	stopping    u64 // 1 once a shutdown started; new requests are refused
 	signaled    u64 // 1 once a termination signal arrived
-	running     u64 // 1 while `run` serves, read by the signal watcher
+	// signal_pipe wakes the watcher: the handler writes one byte into it and the
+	// watcher blocks on the read end, so an idle process wakes no timer. The
+	// watcher owns the read end and `restore_signals` closes the write end.
+	signal_pipe os.Pipe
 	serving     u64 // 1 between `run` taking the adapter and releasing it
 	env         Env // resolved run mode, read by the error renderer
 	server      Server
@@ -80,6 +78,12 @@ pub fn new[A](app &A) &App {
 		keepalive:      fn [app] [A]() {}
 		limits:         Limits{}.resolved()
 		multipart:      MultipartOpts{}.resolved()
+		// A closed pipe, so a watcher started without a successful
+		// `install_signals` reads EOF instead of descriptor 0.
+		signal_pipe:    os.Pipe{
+			read_fd:  -1
+			write_fd: -1
+		}
 	}
 	a.compose_chain()
 	return a
@@ -412,10 +416,8 @@ pub fn (mut a App) run(server Server) ! {
 	stdatomic.store_u64(&a.signaled, 0)
 	a.install_signals()!
 	stdatomic.store_u64(&a.serving, 1)
-	stdatomic.store_u64(&a.running, 1)
 	defer {
 		stdatomic.store_u64(&a.serving, 0)
-		stdatomic.store_u64(&a.running, 0)
 		a.restore_signals()
 		// A shutdown that already started has had its wait; a second one here would
 		// give a stuck request another full timeout.
@@ -539,18 +541,27 @@ pub fn (a &App) shutting_down() bool {
 	return stdatomic.load_u64(&a.stopping) != 0
 }
 
-// install_signals registers the termination handlers. The handler only raises an
-// atomic flag: a signal context allows nothing else, and the watcher goroutine
-// turns the flag into a `stop`. The closure is kept in `on_signal`, so it stays
-// alive for as long as the adapter is running.
+// install_signals registers the termination handlers and the pipe that wakes the
+// watcher. A signal context allows only an atomic flag and a `write` to an open
+// descriptor, so the handler raises the flag and writes one byte — the swap makes
+// it at most one byte per `run`, so a flood of signals cannot fill the pipe — and
+// the watcher turns that byte into a `stop`. The closure is kept in `on_signal`,
+// so it stays alive for as long as the adapter is running.
 fn (mut a App) install_signals() ! {
+	a.signal_pipe = os.pipe()!
 	app := &a
 	handler := fn [app] (_ os.Signal) {
-		stdatomic.store_u64(&app.signaled, 1)
+		if stdatomic.compare_and_swap_u64(&app.signaled, 0, 1) {
+			os.fd_write(app.signal_pipe.write_fd, 's')
+		}
 	}
 	prev_term := os.signal_opt(.term, handler)!
 	prev_int := os.signal_opt(.int, handler) or {
 		os.signal_opt(.term, prev_term) or {}
+		os.fd_close(a.signal_pipe.read_fd)
+		os.fd_close(a.signal_pipe.write_fd)
+		a.signal_pipe.read_fd = -1
+		a.signal_pipe.write_fd = -1
 		return err
 	}
 	// The field takes ownership only after both handlers are replaced: the OS still
@@ -562,24 +573,33 @@ fn (mut a App) install_signals() ! {
 }
 
 // restore_signals puts back the handlers `install_signals` replaced, so a second
-// `run` — or the process after `run` returns — keeps the default disposition.
+// `run` — or the process after `run` returns — keeps the default disposition, and
+// closes the write end of the pipe: a watcher still blocked on the read end gets
+// EOF and returns, so an application that stops on its own leaves no goroutine
+// behind.
 fn (mut a App) restore_signals() {
 	os.signal_opt(.term, a.prev_term) or {}
 	os.signal_opt(.int, a.prev_int) or {}
+	os.fd_close(a.signal_pipe.write_fd)
+	a.signal_pipe.write_fd = -1
 }
 
-// watch_signals turns the flag a termination signal raises into a shutdown. It
-// polls, because a signal context cannot wait on a lock or a channel, and it
-// exits when `run` returns so an application that stops on its own leaves no
-// goroutine behind.
+// watch_signals turns a termination signal into a shutdown. It blocks on the pipe
+// the handler writes to, so a shutdown starts at once and an idle process wakes no
+// timer. The read end belongs to this goroutine: it is closed here, on the signal
+// path and on the EOF `restore_signals` produces.
 fn watch_signals(app &App) {
-	for stdatomic.load_u64(&app.running) != 0 {
+	for {
+		_, n := os.fd_read(app.signal_pipe.read_fd, 1)
+		if n <= 0 {
+			break
+		}
 		if stdatomic.load_u64(&app.signaled) != 0 {
 			app.stop() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
-			return
+			break
 		}
-		time.sleep(signal_poll_interval)
 	}
+	os.fd_close(app.signal_pipe.read_fd)
 }
 
 // drain_until waits until no request is in flight, bounded by the deadline. A
