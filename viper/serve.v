@@ -21,19 +21,19 @@ mut:
 // bytes for every request it serves. A request the parser refuses is answered with
 // the status its reason names and the connection closes, because the framing is
 // no longer known.
-fn serve_conn(app &vix.App, conn &net.TcpConn, opts Options, limits vix.Limits, gate &Gate) {
-	if stdatomic.add_u64(&gate.conns, 1) > u64(opts.max_conns) {
-		stdatomic.sub_u64(&gate.conns, 1)
+fn serve_conn(app &vix.App, conn &net.TcpConn, opts Options, limits vix.Limits, s &Server) {
+	slot := s.register(conn) or {
 		mut out := []u8{cap: opts.write_buffer}
 		write_error(mut out, conn, vix.fail(
 			status:  503
 			code:    'too_many_connections'
 			message: 'the server is at its connection limit'
 		))
+		conn.close() or {}
 		return
 	}
 	defer {
-		stdatomic.sub_u64(&gate.conns, 1)
+		s.unregister(slot)
 		conn.close() or {}
 	}
 	mut st := &ConnState{}
@@ -90,6 +90,9 @@ fn serve_conn(app &vix.App, conn &net.TcpConn, opts Options, limits vix.Limits, 
 			st.raw.source = vix.Buffered{
 				data: unsafe { read[scan.body_at..body_end] }
 			}
+			// The request is in flight from here to the last byte of its response,
+			// so a shutdown leaves this connection alone until then.
+			stdatomic.store_u64(&slot.busy, 1)
 			scratch.seed(mut ctx)
 			app.serve_into(mut ctx, &st.raw)
 			scratch.store(&ctx)
@@ -118,7 +121,11 @@ fn serve_conn(app &vix.App, conn &net.TcpConn, opts Options, limits vix.Limits, 
 					return
 				}
 			}
-			conn.write(out) or { return }
+			conn.write(out) or {
+				stdatomic.store_u64(&slot.busy, 0)
+				return
+			}
+			stdatomic.store_u64(&slot.busy, 0)
 			// The next request starts where this one ended, so the bytes it left
 			// move to the front and the parser starts over on them.
 			remaining := filled - consumed
@@ -130,7 +137,7 @@ fn serve_conn(app &vix.App, conn &net.TcpConn, opts Options, limits vix.Limits, 
 			chunk = Chunked{}
 			chunk_ready = false
 			head_done = false
-			if close_after {
+			if close_after || stdatomic.load_u64(&slot.closing) != 0 {
 				return
 			}
 		}

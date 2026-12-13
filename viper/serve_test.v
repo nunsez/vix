@@ -4,6 +4,7 @@ module viper
 
 import net
 import strconv
+import sync.stdatomic
 import time
 import vix
 
@@ -35,6 +36,10 @@ fn socket_app() !&vix.App {
 		r.post('/echo', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.body_str()!)
 		})!
+		r.get('/slow', fn (mut c vix.Ctx) ! {
+			time.sleep(150 * time.millisecond)
+			c.resp.text('slow')
+		})!
 	})!
 	return app
 }
@@ -53,7 +58,10 @@ fn serve_requests(app &vix.App, requests string, opts Options) !string {
 	// A half-close, not a close: the peer still reads the answer, while the
 	// transport sees the end of the request stream after the bytes it was sent.
 	C.shutdown(peer.sock.handle, C.SHUT_WR)
-	serve_conn(app, server, opts.resolved(), vix.Limits{}.resolved(), &Gate{})
+	serve_conn(app, server, opts.resolved(), vix.Limits{}.resolved(), &Server{
+		opts:  opts.resolved()
+		slots: map[int]&ConnSlot{}
+	})
 	return read_all(peer)
 }
 
@@ -67,6 +75,24 @@ fn read_all(c &net.TcpConn) !string {
 		n := c.read(mut buf) or { return text }
 		if n == 0 {
 			return text
+		}
+		text += buf[..n].bytestr()
+	}
+}
+
+// read_one reads one response and leaves whatever follows it in the socket, which
+// is what a keep-alive connection needs: the stream does not end after a response.
+fn read_one(c &net.TcpConn) !Response {
+	mut text := ''
+	mut buf := []u8{len: 4096}
+	for {
+		served := responses(text, true) or { []Response{} }
+		if served.len > 0 {
+			return served[0]
+		}
+		n := c.read(mut buf) or { return error('closed before a response: "${text}"') }
+		if n == 0 {
+			return error('closed before a response: "${text}"')
 		}
 		text += buf[..n].bytestr()
 	}
@@ -206,6 +232,95 @@ fn test_a_head_request_has_no_body() {
 	assert served[0].head.contains('Content-Length: 5'), served[0].head
 }
 
+// Flag is a value a spawned loop sets when it returns, so a test waits for it
+// without a channel.
+struct Flag {
+mut:
+	set u64
+}
+
+// free_addr binds a port, reads it and gives it back, so a test can start a server
+// on an address it knows.
+fn free_addr() !string {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.str().all_after_last(':')
+	listener.close() or {}
+	return '127.0.0.1:${port}'
+}
+
+// start_server runs the accept loop on its own thread and returns the server and
+// the flag that is set when the loop returns.
+fn start_server(app &vix.App) !(&Server, &Flag) {
+	mut s := &Server{
+		opts:  Options{}.resolved()
+		slots: map[int]&ConnSlot{}
+	}
+	mut flag := &Flag{}
+	opts := vix.Options{
+		addr:             free_addr()!
+		shutdown_timeout: 2 * time.second
+		limits:           vix.Limits{}.resolved()
+	}
+	spawn fn [s, app, opts, flag] () {
+		s.run(app, opts) or {}
+		stdatomic.store_u64(&flag.set, 1)
+	}()
+	for _ in 0 .. 500 {
+		if s.bound_addr() != '' {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	return s, flag
+}
+
+fn test_the_accept_loop_serves_two_clients_and_stops() {
+	app := socket_app()!
+	mut s, flag := start_server(app)!
+	mut first := net.dial_tcp(s.bound_addr())!
+	mut second := net.dial_tcp(s.bound_addr())!
+	first.set_read_timeout(5 * time.second)
+	second.set_read_timeout(5 * time.second)
+	first.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n'.bytes())!
+	second.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n'.bytes())!
+	ok_hello(read_one(first)!)!
+	ok_hello(read_one(second)!)!
+	// Both connections are idle, so a shutdown closes them and returns at once.
+	s.shutdown()!
+	for _ in 0 .. 500 {
+		if stdatomic.load_u64(&flag.set) != 0 {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	assert stdatomic.load_u64(&flag.set) != 0, 'the accept loop did not return'
+	assert s.live() == 0, 'a connection survived the shutdown'
+	first.close() or {}
+	second.close() or {}
+}
+
+fn test_a_request_in_flight_finishes_before_the_shutdown_returns() {
+	app := socket_app()!
+	mut s, flag := start_server(app)!
+	mut client := net.dial_tcp(s.bound_addr())!
+	client.set_read_timeout(5 * time.second)
+	client.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n'.bytes())!
+	// The handler sleeps, so the request is in flight when the shutdown starts.
+	time.sleep(30 * time.millisecond)
+	s.shutdown()!
+	served := read_one(client)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.body == 'slow', served.body
+	for _ in 0 .. 500 {
+		if stdatomic.load_u64(&flag.set) != 0 {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	assert s.live() == 0, 'a connection survived the shutdown'
+	client.close() or {}
+}
+
 fn test_a_request_over_the_header_limit_is_refused() {
 	app := socket_app()!
 	mut request := 'GET /hello HTTP/1.1\r\n'
@@ -226,7 +341,10 @@ fn test_a_request_over_the_header_limit_is_refused() {
 	peer.set_read_timeout(5 * time.second)
 	peer.write(request.bytes())!
 	C.shutdown(peer.sock.handle, C.SHUT_WR)
-	serve_conn(app, server, Options{}.resolved(), limits, &Gate{})
+	serve_conn(app, server, Options{}.resolved(), limits, &Server{
+		opts:  Options{}.resolved()
+		slots: map[int]&ConnSlot{}
+	})
 	text := read_all(peer)!
 	served := responses(text, true)!
 	assert served.len == 1, text

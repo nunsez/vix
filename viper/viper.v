@@ -2,6 +2,7 @@ module viper
 
 import net
 import strconv
+import sync
 import sync.stdatomic
 import time
 import vix
@@ -72,18 +73,82 @@ pub fn serve(mut app vix.App, opts Options) ! {
 // listener, which unblocks it.
 struct Server {
 mut:
-	opts     Options
-	listener &net.TcpListener = unsafe { nil }
-	stopping u64
+	opts             Options
+	listener         &net.TcpListener = unsafe { nil }
+	stopping         u64
+	shutdown_timeout time.Duration
+	// slots is every connection the transport is serving, so a shutdown can close
+	// the idle ones and let the busy ones finish. The mutex guards the map, not
+	// the connections: each slot carries its own state.
+	lock  sync.Mutex
+	slots map[int]&ConnSlot
+}
+
+// ConnSlot is one connection the transport is serving. `busy` is set while a
+// request is in flight, so a shutdown closes an idle connection now and a busy one
+// as soon as its response is written; `closing` tells the loop to stop reading.
+struct ConnSlot {
+	conn &net.TcpConn
+mut:
+	busy    u64
+	closing u64
+}
+
+// register adds a connection to the ones the transport is serving, or refuses it
+// when the transport is already at its limit.
+fn (mut s Server) register(conn &net.TcpConn) ?&ConnSlot {
+	s.lock.lock()
+	defer {
+		s.lock.unlock()
+	}
+	if s.slots.len >= s.opts.max_conns {
+		return none
+	}
+	slot := &ConnSlot{
+		conn: conn
+	}
+	s.slots[conn.sock.handle] = slot
+	return slot
+}
+
+// unregister forgets a connection the transport has finished with.
+fn (mut s Server) unregister(slot &ConnSlot) {
+	s.lock.lock()
+	defer {
+		s.lock.unlock()
+	}
+	s.slots.delete(slot.conn.sock.handle)
+}
+
+// live returns how many connections the transport is still serving.
+fn (mut s Server) live() int {
+	s.lock.lock()
+	defer {
+		s.lock.unlock()
+	}
+	return s.slots.len
+}
+
+// bound_addr returns the address the transport listens on, which a test needs
+// when it asked for a port the operating system chose.
+fn (mut s Server) bound_addr() string {
+	if s.listener == unsafe { nil } {
+		return ''
+	}
+	addr := s.listener.addr() or { return '' }
+	return addr.str()
 }
 
 fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	mut listener := listen(opts.addr)!
+	s.lock.lock()
 	s.listener = listener
+	s.slots = map[int]&ConnSlot{}
+	s.shutdown_timeout = opts.shutdown_timeout
+	s.lock.unlock()
 	defer {
 		listener.close() or {}
 	}
-	mut gate := &Gate{}
 	for {
 		mut conn := listener.accept() or {
 			if stdatomic.load_u64(&s.stopping) != 0 {
@@ -94,23 +159,40 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			// it was accepted: the loop goes on rather than take the server down.
 			continue
 		}
-		spawn serve_conn(app, conn, s.opts, opts.limits, gate)
+		spawn serve_conn(app, conn, s.opts, opts.limits, s)
 	}
 }
 
+// shutdown stops accepting, closes the connections that are not mid-request and
+// waits for the ones that are, up to the application's shutdown timeout. A
+// connection that is closed between requests is the client's to retry: it was idle,
+// so no response is lost.
 fn (mut s Server) shutdown() ! {
 	stdatomic.store_u64(&s.stopping, 1)
-	if s.listener != unsafe { nil } {
-		s.listener.close() or {}
+	s.lock.lock()
+	listener := s.listener
+	slots := s.slots.values()
+	s.lock.unlock()
+	if listener != unsafe { nil } {
+		listener.close() or {}
 	}
-}
-
-// gate counts the connections the transport is serving, so that one over the
-// limit is refused without a socket read. The counter lives in its own heap
-// value because every worker thread shares it.
-struct Gate {
-mut:
-	conns u64
+	// Every connection is told to stop reading first, so one that answers its
+	// current request closes instead of waiting for the next.
+	for slot in slots {
+		stdatomic.store_u64(&slot.closing, 1)
+	}
+	for slot in slots {
+		if stdatomic.load_u64(&slot.busy) == 0 {
+			slot.conn.close() or {}
+		}
+	}
+	deadline := time.sys_mono_now() + u64(s.shutdown_timeout)
+	for s.live() > 0 {
+		if time.sys_mono_now() >= deadline {
+			return
+		}
+		time.sleep(2 * time.millisecond)
+	}
 }
 
 // listen binds the address the application asked for. An empty host means every
