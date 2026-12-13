@@ -20,7 +20,8 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   lets the router own the matching, while `assets.handler(prefix, opts, fallback)` is the
   primitive a single-page application uses to serve its index for an unknown path. The
   pre-router `serve` middleware and `StaticOpts.prefix` are removed; `assets.serve_file`
-  is unchanged.
+  is unchanged. `StaticOpts.scan` is a `ScanMode`: `auto` indexes a `mount` and keeps a
+  `handler` live, while `on` and `off` are explicit.
 - **`Request.form_value` and `form_int`.** The single-field fast path scans a buffered
   urlencoded body in place and copies only the matched value; `FormValue` keeps an absent
   field (`none`) apart from an empty one (`some('')`). `form()` stays the bulk accessor.

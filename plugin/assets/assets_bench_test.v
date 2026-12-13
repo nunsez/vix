@@ -64,7 +64,7 @@ fn bench_root() string {
 
 // bench_app builds an application with a root static mount, which is the route the
 // request rows measure.
-fn bench_app(root string, encoders []Encoder, precompressed []Precompressed, scan bool) !&vix.App {
+fn bench_app(root string, encoders []Encoder, precompressed []Precompressed, scan ScanMode) !&vix.App {
 	app := vix.new(&BenchState{})
 	app.routes(fn [root, encoders, precompressed, scan] (mut r vix.Router) ! {
 		mount(mut r, '', StaticOpts{
@@ -84,16 +84,16 @@ struct BenchRow {
 	label   string
 	codec   string
 	sidecar bool
-	scan    bool
+	scan    ScanMode
 }
 
 const bench_rows = [
-	BenchRow{'gzip=false', 'none', false, false},
-	BenchRow{'gzip=true', 'gzip', false, false},
-	BenchRow{'zstd=true', 'zstd', false, false},
-	BenchRow{'sidecar=true', 'none', true, false},
-	BenchRow{'scan=true', 'none', false, true},
-	BenchRow{'scan+sidecar=true', 'none', true, true},
+	BenchRow{'gzip=false', 'none', false, .off},
+	BenchRow{'gzip=true', 'gzip', false, .off},
+	BenchRow{'zstd=true', 'zstd', false, .off},
+	BenchRow{'sidecar=true', 'none', true, .off},
+	BenchRow{'scan=true', 'none', false, .on},
+	BenchRow{'scan+sidecar=true', 'none', true, .on},
 ]
 
 // bench_encoders is the coding list of one row: empty for the uncompressed rows, one
@@ -297,10 +297,10 @@ fn test_bench_static_conditions() {
 		precompressed := if sidecar { [Precompressed{'zstd', '.zst'}] } else { []Precompressed{} }
 		// The first build pays for the allocator and the directory cache, so it is
 		// discarded and the second one is reported, as in the request rows.
-		_ := handler('', StaticOpts{ root: tree, scan: true, precompressed: precompressed }, bench_asset)!
+		_ := handler('', StaticOpts{ root: tree, scan: .on, precompressed: precompressed }, bench_asset)!
 		before_scan := gc_memory_use()
 		sw_scan := time.new_stopwatch()
-		mw := handler('', StaticOpts{ root: tree, scan: true, precompressed: precompressed }, bench_asset)!
+		mw := handler('', StaticOpts{ root: tree, scan: .on, precompressed: precompressed }, bench_asset)!
 		scan_ns := sw_scan.elapsed().nanoseconds()
 		scan_bytes := gc_memory_use() - before_scan
 		_ := mw

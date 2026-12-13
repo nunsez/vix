@@ -168,12 +168,12 @@ that added it — this file keeps the decision, the number and the command that 
 | E131 | `sync.Mutex` vs `sync.RwMutex` write path: uncontended 20 vs 14 ns, 4 threads 27–39 vs 1367–1399. | throwaway |
 | E132 | A `T{}` and a `&T{}` factory cost 8–14 ns each; `as &T` costs 1 ns. | throwaway |
 | E133 | A ranged `File` costs +8 B in `Body`/`Response`/`Ctx` for an offset and +16 B for an offset and a length. | throwaway |
-| E134 | Static guards: `static_compressible` 3–10 ns, `static_quality` 58 ns (browser value) / 16 (`gzip`), against `gzip.compress` 9.2 µs and a whole mount request 5.4 µs. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
+| E134 | *(superseded by E173)* Static guards: `static_compressible` 8–15 ns, `static_quality` 337 ns (browser value) / 84 (`gzip`), against `gzip.compress` 8.8 µs and a whole request 5.2 µs; the extension scan 26 vs 36 ns for `os.file_ext`. | `VIX_BENCH=1 v -prod -stats test middleware/staticfiles/static_bench_test.v` |
 | E136 | Reading `st_mtimensec` through `C.stat` does not port: it fails a consumer build with `no member named 'st_mtimensec'`. Both forms cost 1295–1301 ns. | consumer build |
 | E137 | A JSON log line 416 B / 299 ns, text 240 B / 86 ns, the rejected shape 2368 B / 479 ns; end to end +105 ns (+208 B) for text and +255 ns (+416 B) for JSON. | `VIX_BENCH=1 v -prod -stats test middleware/logger/logger_bench_test.v` |
 | E138 | A recover frame costs 6 ns and 0 B: 151–155 ns without it, 158–159 with it. | same as E137 |
 | E139 | Splitting `vix.middleware` into packages saves a logger-only program 20 496 B (542 432 vs 562 928). | `v -prod -o <bin> main.v` |
-| E140 | The startup index serves a 760 B file in 763 ns against 5397 for a per-request lookup and 154 for no mount; indexing costs 2278 ns and 671 B per file. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
+| E140 | *(superseded by E174)* The startup index serves a 760 B file in 671 ns against 5205 for a per-request lookup and 131 for no middleware; indexing costs 4473 ns and 700 B per file. | `VIX_BENCH=1 v -prod -stats test middleware/staticfiles/static_bench_test.v` |
 | E141 | zstd encodes the 760 B asset in 1227 ns against gzip's 8762, but the whole request only drops 178 413 → 171 640 (4%). Importing `compress.zstd` adds 451 136 B; dropping the gzip import shrank a mount by 38 368 B. | same as E140 |
 | E142 | A pre-compressed sidecar costs one `lstat`: 6528 vs 5148 ns without the index, 1115 vs 666 with it. Indexing 1000 files costs 2233 ns / 663 B each, 7246 / 704 with sidecars. | same as E140 |
 | E143 | The commit mark costs 8 B: `sizeof(Response)` 128 B, `sizeof(Ctx)` 384 B, `Request` 256, `Reply` 64. | `v -prod run benchmarks/ctx.v` |
@@ -206,6 +206,8 @@ that added it — this file keeps the decision, the number and the command that 
 | E170 | A cached `Request.form()` costs 8.6–8.8 ns / 0 B; parsing a 70 B urlencoded body and reading one field 719–724 ns / 2144 B. | `VIX_BENCH=1 form_bench_test.v` |
 | E171 | A 50 ms job on the loop takes the turn p50 52 459 µs / p99 852 050 (6 ticks); idle 1148/1809; pooled (8 workers) 1152/2876. | `v -prod run benchmarks/pool_loop.v` |
 | E172 | One field through `form_value` costs 267.1 ns / 1264 B against 528.8 / 2144 for `form()` and reading one field; a cached `form_value` costs 3.1 ns / 0 B against 4.0 / 0 for a cached `form()`. | `VIX_BENCH=1 v -prod -stats test form_bench_test.v` |
+| E173 | Static guards under the route mount: `static_compressible` 3–16 ns, `static_quality` 53–58 ns (browser value) / 15–16 (`gzip`), against `gzip.compress` 8.8–9.2 µs and a whole mount request 5.28–5.4 µs. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
+| E174 | The startup index serves a 760 B file in 767–771 ns against 5281–5285 for a per-request lookup and 144–149 for no mount; indexing costs 2284–2326 ns and 667–684 B per file. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 
 ---
 
@@ -322,7 +324,7 @@ that added it — this file keeps the decision, the number and the command that 
 | D106 | *(the factory name is superseded by D107; the chain clauses by D115)* The logger is a middleware with a function sink, and its route id is the matched pattern. | a flat record plus a sink: the framework decides the fields, the caller the format |
 | D107 | Each middleware is its own package under `middleware/`, named after the concern, and its factory drops the prefix (`logger.new`, `cors.new`). | one module compiled every middleware into every importer: 20 496 B for a logger-only program (E139) |
 | D108 | `assets.serve_file` writes the validators for a file a handler names and resolves no path. | a mount cannot express one file; a route already names it |
-| D109 | A static mount can be indexed once at registration (`StaticOpts.scan`); the index is the only lookup and is a snapshot. | E140 |
+| D109 | A static mount can be indexed once at registration (`StaticOpts.scan`); `auto` indexes a `mount` and keeps a `handler` live; the index is the only lookup and is a snapshot. | E140, E174 |
 | D110 | `StaticOpts.skip_hidden` refuses a dot segment in both lookup modes and filters nothing else; off by default. | veb silently drops extensionless files; `/.well-known/` is legitimate |
 | D111 | `StaticOpts.encoders []Encoder` replaces `gzip bool`; the mount imports no codec; compression stays off by default. | the framework links nothing and the caller decides what to carry (E141) |
 | D112 | A mount can answer from a pre-compressed sidecar (`StaticOpts.precompressed`), chosen before an encoder, never for a `Range`. | one `lstat` against a per-request encode (E142) |

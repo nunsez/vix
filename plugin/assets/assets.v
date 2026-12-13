@@ -56,6 +56,17 @@ struct Variant {
 	encoding string
 }
 
+// ScanMode decides whether a mount indexes its tree once, when the handler is
+// built, or looks a file up on every request. `auto` leaves the choice to the
+// entry point: `mount` indexes, because a mounted directory is normally a build
+// output, while `handler` stays live, because it is also how an upload directory
+// is served.
+pub enum ScanMode {
+	auto // the entry point decides: mount indexes, handler stays live
+	on   // always build the index
+	off  // always look the file up on every request
+}
+
 // StaticOpts configures a static mount. `root` is required; every other field has
 // a default, and a caller names only the fields it changes.
 @[params]
@@ -89,7 +100,8 @@ pub:
 	// miss costs none, with no `stat` and no `real_path`; the price is a snapshot:
 	// a file added after the mount was built is not served, and a file replaced
 	// on disk keeps the validators it had at startup until the process restarts.
-	scan bool
+	// `auto` resolves to `on` for `mount` and to `off` for `handler`.
+	scan ScanMode = .auto
 	// skip_hidden refuses every path segment that starts with a dot, so a `.env` or a
 	// `.git` under the root is neither served nor indexed. It is off by default: a
 	// mount is expected to serve what the tree contains, and `/.well-known/` is a
@@ -134,7 +146,8 @@ mut:
 //
 // `prefix` is the URL prefix the handler answers under and is stripped before the
 // lookup, so `/assets/app.css` reads `<root>/app.css`. An empty prefix serves the
-// root at the application root.
+// root at the application root. `scan` is `auto` by default, which means a live
+// lookup here; pass `scan: .on` for a build tree that does not change.
 //
 // The handler answers a conditional request with a `304`, and leaves a byte range to
 // the adapter: a `File` body is what the adapter ranges, so a `206` costs no read
@@ -145,7 +158,13 @@ mut:
 // A whole file is served as a `vix.File`, so the adapter sends it with sendfile; a
 // compressed body is read into memory.
 pub fn handler(prefix string, opts StaticOpts, fallback vix.Handler) !vix.Handler {
-	cfg := static_config(prefix, opts)!
+	return handler_with_scan(prefix, opts, fallback, false)
+}
+
+// handler_with_scan is handler with the `auto` scan default spelled out. `mount`
+// passes `true`; a direct `handler` call stays live.
+fn handler_with_scan(prefix string, opts StaticOpts, fallback vix.Handler, default_scan bool) !vix.Handler {
+	cfg := static_config(prefix, opts, default_scan)!
 	return fn [cfg, fallback] (mut c vix.Ctx) ! {
 		if static_serve(mut c, cfg)! {
 			return
@@ -161,11 +180,14 @@ pub fn handler(prefix string, opts StaticOpts, fallback vix.Handler) !vix.Handle
 //
 //	assets.mount(mut r, '/assets', root: 'static', max_age: 3600)!
 //
+// `scan` is `auto` by default, which means the tree is indexed once at startup;
+// pass `scan: .off` for a directory that changes while the process runs.
+//
 // The router does not route a `HEAD` to the `GET` route of the same path, so the
 // mount registers both methods.
 pub fn mount(mut r vix.Router, prefix string, opts StaticOpts) ! {
 	normalized := static_prefix(prefix)!
-	h := handler(normalized, opts, static_not_found)!
+	h := handler_with_scan(normalized, opts, static_not_found, true)!
 	pattern := if normalized == '' { '/{*path}' } else { '${normalized}/{*path}' }
 	r.get(pattern, h)!
 	r.head(pattern, h)!
@@ -193,7 +215,7 @@ fn static_prefix(prefix string) !string {
 // static_config validates the options and resolves them into the read-only
 // configuration a handler captures: the absolute root, the separator-terminated
 // containment prefix and, with `scan`, the URL-to-file index.
-fn static_config(prefix string, opts StaticOpts) !StaticConfig {
+fn static_config(prefix string, opts StaticOpts, default_scan bool) !StaticConfig {
 	if opts.root == '' {
 		return error('vix.plugin.assets: a static root is required')
 	}
@@ -219,6 +241,11 @@ fn static_config(prefix string, opts StaticOpts) !StaticConfig {
 			return error('vix.plugin.assets: the suffix "${coding.suffix}" must not contain a separator')
 		}
 	}
+	scan := match opts.scan {
+		.on { true }
+		.off { false }
+		.auto { default_scan }
+	}
 	mut cfg := StaticConfig{
 		root:          root
 		dir_prefix:    if root.ends_with(sep) { root } else { root + sep }
@@ -227,10 +254,10 @@ fn static_config(prefix string, opts StaticOpts) !StaticConfig {
 		max_age:       opts.max_age
 		encoders:      opts.encoders
 		precompressed: opts.precompressed
-		scan:          opts.scan
+		scan:          scan
 		skip_hidden:   opts.skip_hidden
 	}
-	if opts.scan {
+	if scan {
 		static_scan(mut cfg)!
 	}
 	return cfg

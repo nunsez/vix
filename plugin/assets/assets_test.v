@@ -319,6 +319,28 @@ fn test_a_literal_route_wins_over_a_root_mount() {
 	assert r.text() == 'route', 'a literal route wins over the wildcard, got "${r.text()}"'
 }
 
+fn test_mount_indexes_by_default() {
+	dir := fixture()
+	app := static_app('', root: dir)!
+	os.write_file(os.join_path(dir, 'late.txt'), 'late') or { panic(err) }
+	mut client := test.new(app)
+	r := client.get('/late.txt')
+	assert r.status() == 404, 'a mount indexes by default, got ${r.status()}'
+}
+
+fn test_a_handler_stays_live_by_default() {
+	dir := fixture()
+	app := vix.new(&StaticState{})
+	app.routes(fn [dir] (mut r vix.Router) ! {
+		h := handler('', StaticOpts{ root: dir }, static_not_found)!
+		r.get('/{*path}', h)!
+	})!
+	os.write_file(os.join_path(dir, 'late.txt'), 'late') or { panic(err) }
+	mut client := test.new(app)
+	r := client.get('/late.txt')
+	assert r.status() == 200, 'a handler stays live, got ${r.status()}'
+}
+
 // serve_file_app builds an application with one route that answers through
 // serve_file, so the helper is exercised the way a handler calls it.
 fn serve_file_app(path string, max_age int) !&vix.App {
@@ -384,7 +406,7 @@ fn test_serve_file_rejects_a_directory() {
 
 fn test_scan_serves_the_same_answer_as_a_lookup() {
 	dir := fixture()
-	app := static_app('', root: dir, scan: true)!
+	app := static_app('', root: dir, scan: .on)!
 	mut client := test.new(app)
 	r := client.get('/hello.txt')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -396,7 +418,7 @@ fn test_scan_serves_the_same_answer_as_a_lookup() {
 
 fn test_scan_answers_304_and_the_directory_redirect() {
 	dir := fixture()
-	app := static_app('', root: dir, scan: true)!
+	app := static_app('', root: dir, scan: .on)!
 	mut client := test.new(app)
 	etag := client.get('/hello.txt').header(.etag)
 	not_modified := client.header(.if_none_match, etag).get('/hello.txt')
@@ -415,7 +437,7 @@ fn test_scan_does_not_serve_a_file_added_after_registration() {
 	// The fixture directory survives a previous run, and the index is built from
 	// whatever is on disk at registration, so a leftover would be indexed.
 	os.rm(late) or {}
-	app := static_app('', root: dir, scan: true)!
+	app := static_app('', root: dir, scan: .on)!
 	os.write_file(late, 'late') or { panic(err) }
 	mut client := test.new(app)
 	r := client.get('/late.txt')
@@ -426,7 +448,7 @@ fn test_scan_does_not_serve_a_file_added_after_registration() {
 
 fn test_scan_refuses_a_traversal() {
 	dir := fixture()
-	app := static_app('', root: dir, scan: true)!
+	app := static_app('', root: dir, scan: .on)!
 	mut client := test.new(app)
 	r := client.get('/%2e%2e/${outside_root}/secret.txt')
 	assert r.status() == 404, 'a path outside the index is a miss, got ${r.status()}'
@@ -434,7 +456,7 @@ fn test_scan_refuses_a_traversal() {
 
 fn test_scan_honours_the_mount_prefix() {
 	dir := fixture()
-	app := static_app('/assets', root: dir, scan: true)!
+	app := static_app('/assets', root: dir, scan: .on)!
 	mut client := test.new(app)
 	inside := client.get('/assets/hello.txt')
 	assert inside.status() == 200, 'expected 200 under the prefix, got ${inside.status()}'
@@ -446,7 +468,7 @@ fn test_scan_honours_the_mount_prefix() {
 
 fn test_scan_still_compresses() {
 	dir := fixture()
-	app := static_app('', root: dir, scan: true, encoders: [Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, scan: .on, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.header(.content_encoding) == 'gzip', 'expected a gzip body, got "${r.header(.content_encoding)}"'
@@ -454,7 +476,7 @@ fn test_scan_still_compresses() {
 
 fn test_scan_without_an_index_does_not_serve_directories() {
 	dir := fixture()
-	app := static_app('', root: dir, scan: true, index: '')!
+	app := static_app('', root: dir, scan: .on, index: '')!
 	mut client := test.new(app)
 	r := client.get('/sub/')
 	assert r.status() == 404, 'a mount without an index serves no directory, got ${r.status()}'
@@ -476,7 +498,7 @@ fn test_scan_follows_a_file_symlink_and_skips_a_directory_symlink() {
 	dir_link := os.join_path(dir, 'alias_dir')
 	os.rm(dir_link) or {}
 	os.symlink(os.join_path(dir, 'sub'), dir_link) or { panic(err) }
-	app := static_app('', root: dir, scan: true)!
+	app := static_app('', root: dir, scan: .on)!
 	mut client := test.new(app)
 	file := client.get('/alias.txt')
 	assert file.status() == 200, 'a file symlink under the root is served, got ${file.status()}'
@@ -498,7 +520,7 @@ fn hidden_fixture() string {
 
 fn test_skip_hidden_skips_a_dot_name_and_keeps_the_rest() {
 	dir := hidden_fixture()
-	app := static_app('', root: dir, scan: true, skip_hidden: true)!
+	app := static_app('', root: dir, scan: .on, skip_hidden: true)!
 	mut client := test.new(app)
 	hidden := client.get('/.env')
 	assert hidden.status() == 404, 'a dot name is not indexed, got ${hidden.status()}'
@@ -510,7 +532,7 @@ fn test_skip_hidden_skips_a_dot_name_and_keeps_the_rest() {
 
 fn test_skip_hidden_skips_a_dot_directory() {
 	dir := hidden_fixture()
-	app := static_app('', root: dir, scan: true, skip_hidden: true)!
+	app := static_app('', root: dir, scan: .on, skip_hidden: true)!
 	mut client := test.new(app)
 	r := client.get('/.git/config')
 	assert r.status() == 404, 'a dot directory is not walked, got ${r.status()}'
@@ -528,7 +550,7 @@ fn test_skip_hidden_applies_without_scan() {
 
 fn test_dot_names_are_served_by_default() {
 	dir := hidden_fixture()
-	mut scanned := test.new(static_app('', root: dir, scan: true)!)
+	mut scanned := test.new(static_app('', root: dir, scan: .on)!)
 	assert scanned.get('/.env').status() == 200, 'a mount serves what the tree contains'
 	mut plain := test.new(static_app('', root: dir)!)
 	assert plain.get('/.env').status() == 200, 'the default is the same without an index'
@@ -812,7 +834,7 @@ fn test_a_sidecar_symlink_out_of_the_root_is_refused() {
 fn test_scan_indexes_the_sidecars() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app('', root: dir, precompressed: sidecar_codings, scan: true)!
+	app := static_app('', root: dir, precompressed: sidecar_codings, scan: .on)!
 	mut client := test.new(app)
 	coded := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert coded.header(.content_encoding) == 'zstd', 'got "${coded.header(.content_encoding)}"'
@@ -826,7 +848,7 @@ fn test_scan_indexes_the_sidecars() {
 fn test_scan_does_not_serve_a_sidecar_added_after_registration() {
 	dir := fixture()
 	os.rm(os.join_path(dir, 'big.css.zst')) or {}
-	app := static_app('', root: dir, precompressed: sidecar_codings, scan: true)!
+	app := static_app('', root: dir, precompressed: sidecar_codings, scan: .on)!
 	os.write_file(os.join_path(dir, 'big.css.zst'), 'late') or { panic(err) }
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
