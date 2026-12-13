@@ -73,8 +73,9 @@ pub:
 // matched value is decoded, while a multipart body goes through form(). An absent
 // field and an empty one are different answers: none and some('').
 //
-// The body is read once, like every other body accessor, so a later form() reads
-// the cached body and does not fail.
+// A buffered body is scanned in place and is not consumed, so a later form() or
+// body_str() still works; a streamed body is read once and cached. A body of
+// another type is a `400 invalid_form`.
 pub fn (mut c Request) form_value(name string) !FormValue {
 	c.check_alive('form_value')
 	if !isnil(c.form_ptr) {
@@ -87,9 +88,36 @@ pub fn (mut c Request) form_value(name string) !FormValue {
 	}
 	kind := c.header(.content_type)
 	if form_media_is(kind, 'application/x-www-form-urlencoded') {
-		body := c.body_str()!
-		return FormValue{
-			value: find_form_value(body, name)
+		if c.body_ready {
+			return FormValue{
+				value: find_form_value(c.cached_body, name)
+			}
+		}
+		if c.raw.body_taken {
+			return body_consumed_error()
+		}
+		match c.raw.source {
+			Buffered {
+				if err := c.body_limit_error(i64(c.raw.source.data.len)) {
+					return err
+				}
+				if c.raw.source.data.len == 0 {
+					return FormValue{}
+				}
+				// The scan reads the adapter's bytes in place; the view does not
+				// outlive the call and nothing retains it. The body stays unread,
+				// so a later form() or body_str() still works.
+				view := unsafe { tos(c.raw.source.data.data, c.raw.source.data.len) }
+				return FormValue{
+					value: find_form_value(view, name)
+				}
+			}
+			Streaming {
+				body := c.body_str()!
+				return FormValue{
+					value: find_form_value(body, name)
+				}
+			}
 		}
 	}
 	if form_media_is(kind, 'multipart/form-data') {

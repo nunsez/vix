@@ -205,7 +205,7 @@ that added it — this file keeps the decision, the number and the command that 
 | E169 | The parsed-form pointer costs 8 B in the context but no allocator bytes: `Request` 264 B, `Ctx` 392 B, `GC_size(&Ctx{})` 512 B for both layouts; dispatch 504 vs 503–505 ns. | `v -prod run benchmarks/ctx.v` |
 | E170 | A cached `Request.form()` costs 8.6–8.8 ns / 0 B; parsing a 70 B urlencoded body and reading one field 719–724 ns / 2144 B. | `VIX_BENCH=1 form_bench_test.v` |
 | E171 | A 50 ms job on the loop takes the turn p50 52 459 µs / p99 852 050 (6 ticks); idle 1148/1809; pooled (8 workers) 1152/2876. | `v -prod run benchmarks/pool_loop.v` |
-| E172 | One field through `form_value` costs 270.0 ns / 1328 B against 709.9 / 2144 for `form()` and reading one field; a cached `form_value` costs 3.6 ns / 0 B against 10.1 / 0 for a cached `form()`. | `VIX_BENCH=1 v -prod -stats test form_bench_test.v` |
+| E172 | One field through `form_value` costs 267.1 ns / 1264 B against 528.8 / 2144 for `form()` and reading one field; a cached `form_value` costs 3.1 ns / 0 B against 4.0 / 0 for a cached `form()`. | `VIX_BENCH=1 v -prod -stats test form_bench_test.v` |
 
 ---
 

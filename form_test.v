@@ -229,3 +229,61 @@ fn test_form_int_parses_strictly() {
 	}
 	assert failed, 'a missing int must be an error'
 }
+
+fn test_form_value_matches_the_whole_name() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name2=other&name=ada')
+	assert c.req.form_value('name')!.value or { panic('missing') } == 'ada'
+	assert c.req.form_value('name2')!.value or { panic('missing') } == 'other'
+	assert c.req.form_value('nam')!.value == none
+}
+
+fn test_form_value_keeps_an_equals_sign_in_the_value() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'q=a=b')
+	assert c.req.form_value('q')!.value or { panic('missing') } == 'a=b'
+}
+
+fn test_form_value_leaves_the_body_readable() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada')
+	assert c.req.form_value('name')!.value or { panic('missing') } == 'ada'
+	assert c.req.body_str()! == 'name=ada'
+}
+
+fn test_form_value_scans_a_cached_body() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada')
+	_ := c.req.body_str()!
+	assert c.req.form_value('name')!.value or { panic('missing') } == 'ada'
+}
+
+fn test_form_value_reports_a_consumed_body() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada')
+	c.req.body_reader()!
+	c.req.form_value('name') or {
+		assert err is HttpError
+		assert err.code == 'body_consumed'
+		return
+	}
+	assert false, 'a consumed body must not be scanned'
+}
+
+fn test_form_value_accepts_a_streamed_urlencoded_body() {
+	mut c := &Ctx{
+		req: Request{
+			raw: form_request('application/x-www-form-urlencoded', []u8{})
+		}
+	}
+	body := 'name=ada+lovelace'.bytes()
+	c.req.raw.source = BodySource(Streaming{
+		reader: io.Reader(&SliceReader{
+			data: body
+		})
+		length: body.len
+	})
+	assert c.req.form_value('name')!.value or { panic('name is missing') } == 'ada lovelace'
+}
+
+fn test_form_value_reads_an_empty_multipart_field() {
+	body := '--${form_boundary}\r\n' + 'Content-Disposition: form-data; name="empty"\r\n' +
+		'\r\n' + '\r\n' + '--${form_boundary}--\r\n'
+	mut c := form_ctx('multipart/form-data; boundary=${form_boundary}', body)
+	assert c.req.form_value('empty')!.value or { panic('empty is missing') } == ''
+}
