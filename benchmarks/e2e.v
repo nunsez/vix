@@ -182,7 +182,7 @@ fn run_server(mut app vix.App, name string, done chan string) {
 	if name == 'viper' {
 		// viper is the framework's own server: it takes the application directly
 		// instead of a transport the application hands to `run`.
-		viper.serve(mut app, viper.Options{}) or { message = err.msg() }
+		viper.serve(mut app) or { message = err.msg() }
 	} else {
 		app.run(fast.new()) or { message = err.msg() }
 	}

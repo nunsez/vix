@@ -277,7 +277,7 @@ fn ok_hello(r Response) ! {
 
 fn test_keep_alive_serves_two_requests() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\nGET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
 	ok_hello(c.response(false)!)!
@@ -288,7 +288,7 @@ fn test_keep_alive_serves_two_requests() {
 
 fn test_a_second_request_after_a_body_is_served() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhelloGET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
 	ok_hello(c.response(false)!)!
@@ -299,7 +299,7 @@ fn test_a_second_request_after_a_body_is_served() {
 
 fn test_connection_close_ends_the_connection() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /hello HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\nGET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(false)!
@@ -312,7 +312,7 @@ fn test_connection_close_ends_the_connection() {
 
 fn test_a_bare_lf_is_a_bad_request() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /hello HTTP/1.1\nHost: a\r\n\r\n')!
 	served := c.response(false)!
@@ -324,7 +324,7 @@ fn test_a_bare_lf_is_a_bad_request() {
 
 fn test_a_content_length_body_reaches_the_handler() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello')!
 	ok_hello(c.response(false)!)!
@@ -334,7 +334,7 @@ fn test_a_content_length_body_reaches_the_handler() {
 
 fn test_a_chunked_body_reaches_the_handler() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n')!
 	ok_hello(c.response(false)!)!
@@ -344,7 +344,7 @@ fn test_a_chunked_body_reaches_the_handler() {
 
 fn test_a_request_split_across_two_writes_is_served_once() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	// The first write stops inside the head, so the loop answers nothing until the
 	// rest of it arrives.
@@ -358,7 +358,7 @@ fn test_a_request_split_across_two_writes_is_served_once() {
 
 fn test_an_unknown_path_is_a_404() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /missing HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(false)!
@@ -369,7 +369,7 @@ fn test_an_unknown_path_is_a_404() {
 
 fn test_a_head_request_has_no_body() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('HEAD /head HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(true)!
@@ -381,9 +381,7 @@ fn test_a_head_request_has_no_body() {
 
 fn test_a_connection_over_the_limit_is_refused() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 1, Options{
-		max_conns: 1
-	})!
+	t := start_server(app, vix.Limits{}.resolved(), 1, max_conns: 1)!
 	mut first := open(t.server.bound_addr())!
 	first.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
 	ok_hello(first.response(false)!)!
@@ -402,7 +400,7 @@ fn test_a_body_larger_than_the_read_buffer_is_served() {
 	app := socket_app()!
 	// The transport reads 64 KiB at a time, so a body over that grows the buffer
 	// instead of being refused: the limit is the application's, not the buffer's.
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	body := 'a'.repeat(200 << 10)
 	mut c := open(t.server.bound_addr())!
 	c.write('POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: ${body.len}\r\n\r\n' + body)!
@@ -420,7 +418,7 @@ fn test_a_body_over_the_limit_is_refused_before_it_is_read() {
 		max_header_count: 100
 		max_header_size:  64 * 1024
 	}
-	t := start_server(app, limits, 0, Options{})!
+	t := start_server(app, limits, 0)!
 	mut c := open(t.server.bound_addr())!
 	// The head alone declares a body over the limit, and the client never sends it:
 	// the answer must not wait for bytes that will not come.
@@ -439,7 +437,7 @@ fn test_a_request_over_the_header_limit_is_refused() {
 		max_header_count: 3
 		max_header_size:  64 * 1024
 	}
-	t := start_server(app, limits, 0, Options{})!
+	t := start_server(app, limits, 0)!
 	mut request := 'GET /hello HTTP/1.1\r\n'
 	for i in 0 .. 5 {
 		request += 'X-Pad-${i}: ${'a'.repeat(64)}\r\n'
@@ -455,7 +453,7 @@ fn test_a_request_over_the_header_limit_is_refused() {
 
 fn test_two_workers_serve_two_requests_at_once() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 2, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 2)!
 	mut first := open(t.server.bound_addr())!
 	mut second := open(t.server.bound_addr())!
 	started := time.now()
@@ -480,7 +478,7 @@ fn write_test_file() ! {
 fn test_a_file_body_is_sent_with_its_length() {
 	write_test_file()!
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /file HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(false)!
@@ -499,7 +497,7 @@ fn test_a_file_body_is_sent_with_its_length() {
 fn test_a_range_of_a_file_is_a_206() {
 	write_test_file()!
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /file HTTP/1.1\r\nHost: a\r\nRange: bytes=6-10\r\n\r\n')!
 	served := c.response(false)!
@@ -513,7 +511,7 @@ fn test_a_range_of_a_file_is_a_206() {
 fn test_a_suffix_range_of_a_file_is_a_206() {
 	write_test_file()!
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /file HTTP/1.1\r\nHost: a\r\nRange: bytes=-5\r\n\r\n')!
 	served := c.response(false)!
@@ -527,7 +525,7 @@ fn test_a_suffix_range_of_a_file_is_a_206() {
 fn test_an_unsatisfiable_range_is_a_416() {
 	write_test_file()!
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /file HTTP/1.1\r\nHost: a\r\nRange: bytes=99-\r\n\r\n')!
 	served := c.response(true)!
@@ -540,7 +538,7 @@ fn test_an_unsatisfiable_range_is_a_416() {
 fn test_a_stale_if_range_sends_the_whole_file() {
 	write_test_file()!
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	// The handler wrote no validator, so a conditional range cannot be proven to
 	// name the same file and the whole representation answers it.
@@ -555,7 +553,7 @@ fn test_a_stale_if_range_sends_the_whole_file() {
 fn test_a_head_of_a_file_has_no_body() {
 	write_test_file()!
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('HEAD /file HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(true)!
@@ -567,7 +565,7 @@ fn test_a_head_of_a_file_has_no_body() {
 
 fn test_a_missing_file_is_a_500() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /nofile HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(false)!
@@ -578,7 +576,7 @@ fn test_a_missing_file_is_a_500() {
 
 fn test_a_stream_body_is_chunked() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /stream HTTP/1.1\r\nHost: a\r\n\r\n')!
 	raw := c.read_to_end()
@@ -590,7 +588,7 @@ fn test_a_stream_body_is_chunked() {
 
 fn test_a_taken_connection_is_written_by_the_handler() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /take HTTP/1.1\r\nHost: a\r\n\r\n')!
 	// The transport writes no response of its own: every byte here is the handler's.
@@ -604,7 +602,7 @@ fn test_a_taken_connection_is_written_by_the_handler() {
 
 fn test_a_detached_connection_stays_open() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.conn.set_read_timeout(200 * time.millisecond)
 	c.write('GET /detach HTTP/1.1\r\nHost: a\r\n\r\n')!
@@ -620,7 +618,7 @@ fn test_a_detached_connection_stays_open() {
 
 fn test_a_soak_reuses_the_buffers_of_finished_connections() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 1, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 1)!
 	per_conn := 157
 	waves := 4
 	conns := 16
@@ -651,7 +649,7 @@ fn test_a_soak_reuses_the_buffers_of_finished_connections() {
 
 fn test_the_accept_loop_serves_two_clients_and_stops() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut first := open(t.server.bound_addr())!
 	mut second := open(t.server.bound_addr())!
 	first.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
@@ -669,7 +667,7 @@ fn test_the_accept_loop_serves_two_clients_and_stops() {
 
 fn test_a_request_in_flight_finishes_before_the_shutdown_returns() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0, Options{})!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
 	// The handler sleeps, so the request is in flight when the shutdown starts.

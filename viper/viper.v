@@ -23,6 +23,7 @@ const default_header_timeout = 10 * time.second
 // long it waits. The deployment settings — the address, the workers, the limits
 // and the shutdown timeout — belong to the application and reach the transport
 // through `App.run`, so there is one source for each value.
+@[params]
 pub struct Options {
 pub mut:
 	read_buffer    int
@@ -56,7 +57,7 @@ fn (o Options) resolved() Options {
 // serve runs `app` on viper and returns when the application stops. It is the
 // transport's entry point, and `opts` configures the transport itself:
 //
-//	viper.serve(mut app, viper.Options{ max_conns: 2048 })!
+//	viper.serve(mut app, max_conns: 2048)!
 //
 // The application keeps the settings it owns — `App.listen`, `App.configure`, the
 // environment, the signals, the graceful stop and the hub loop — because viper
