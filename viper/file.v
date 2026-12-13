@@ -1,5 +1,7 @@
 module viper
 
+#include "sendfile.h"
+
 import hub
 import net
 import os
@@ -8,36 +10,7 @@ import strings
 import vix
 import vix.adapter.kit
 
-// send_file writes `length` bytes of `path` starting at `start` to a descriptor. It
-// reads the file in fixed chunks, so the memory a file response costs does not
-// depend on the size of the file, and it copies every byte once into the socket.
-//
-// The kernel copy primitive a platform offers was measured and rejected: on macOS
-// arm64 `sendfile` sends a 4 MiB file at 541 MiB/s against 720 MiB/s for this loop
-// (E181), so the portable path is also the faster one there, and on Linux the
-// declaration cannot be emitted from a compile-time branch, which would put a
-// second, unmeasured path in the transport for one platform.
-fn send_file(fd int, path string, start i64, length i64) bool {
-	mut file := os.open(path) or { return false }
-	defer {
-		file.close()
-	}
-	mut buf := []u8{len: 64 * 1024}
-	mut sent := i64(0)
-	for sent < length {
-		left := length - sent
-		want := int(if left < buf.len { left } else { buf.len })
-		n := file.read_bytes_into(u64(start + sent), mut buf[..want]) or { return false }
-		if n == 0 {
-			return false
-		}
-		if !write_all(fd, buf[..n]) {
-			return false
-		}
-		sent += n
-	}
-	return true
-}
+fn C.viper_sendfile(out_fd int, in_fd int, offset i64, len i64) i64
 
 // RangeKind is what a `Range` header asks for. `none` is also the answer to an
 // absent, malformed or multi-range header, which a server may ignore and answer
@@ -63,8 +36,7 @@ struct RangeSpec {
 //
 // It reports whether the connection is still usable. A file the handler promised
 // but the transport cannot read is a `500` and ends the connection, because the
-// response has already begun to be written in the only way that matters: the
-// handler built it.
+// response the handler built cannot be delivered.
 fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn) bool {
 	path := match c.ctx.resp.body {
 		vix.File { c.ctx.resp.body.path }
@@ -140,6 +112,47 @@ fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn) bool {
 	if !ok {
 		w.take(mut h, mut c, true)
 		return false
+	}
+	return true
+}
+
+// send_file writes `length` bytes of `path` starting at `start` to a descriptor.
+// The kernel copies the bytes where the platform has a primitive for it, so the
+// file never passes through user space; a platform without one, and a socket that
+// takes a part and then stops, fall back to the chunked loop for the rest. A file
+// response therefore costs a fixed 64 KiB buffer at most, whatever its size.
+fn send_file(fd int, path string, start i64, length i64) bool {
+	mut file := os.open(path) or { return false }
+	defer {
+		file.close()
+	}
+	sent := C.viper_sendfile(fd, file.fd, start, length)
+	if sent == length {
+		return true
+	}
+	if sent < 0 {
+		return copy_file(fd, mut file, start, length)
+	}
+	return copy_file(fd, mut file, start + sent, length - sent)
+}
+
+// copy_file reads the file in fixed chunks and writes them, which is the path a
+// platform without a copy primitive takes and the path that finishes a copy the
+// kernel stopped.
+fn copy_file(fd int, mut file os.File, start i64, length i64) bool {
+	mut buf := []u8{len: 64 * 1024}
+	mut sent := i64(0)
+	for sent < length {
+		left := length - sent
+		want := int(if left < buf.len { left } else { buf.len })
+		n := file.read_bytes_into(u64(start + sent), mut buf[..want]) or { return false }
+		if n == 0 {
+			return false
+		}
+		if !write_all(fd, buf[..n]) {
+			return false
+		}
+		sent += n
 	}
 	return true
 }

@@ -5,11 +5,12 @@ import os
 import sync
 import time
 
-// Benchmark for the file body: a 4 MiB file goes to a socket pair whose other end a
-// thread drains, so the writer is never blocked by a full socket buffer and the
-// number is the copy and not the waiting. It is the evidence for the transport
-// copying a file itself instead of asking the kernel to (E181). Gated behind
-// VIX_BENCH so that `v test .` stays fast:
+// Benchmark for the file body: the kernel copy primitive against the chunked read
+// and write. A 4 MiB file goes to a socket pair whose other end a thread drains with
+// raw `recv`, so neither the write path nor the reader adds a poll per call and the
+// number is the copy itself. It is the evidence for the transport asking the kernel
+// to copy where the platform can (E181). Gated behind VIX_BENCH so that `v test .`
+// stays fast:
 //
 //	env VIX_BENCH=1 v -prod -stats test viper/file_bench_test.v
 const file_bench_size = 4 << 20
@@ -24,6 +25,13 @@ fn test_file_bench() {
 	defer {
 		os.rm(path) or {}
 	}
+	bench_copy('sendfile', path, true)!
+	bench_copy('read+write', path, false)!
+}
+
+// bench_copy times `rounds` copies of the file into a socket pair whose other end is
+// drained by its own thread, so neither side waits for the other.
+fn bench_copy(label string, path string, native bool) ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	port := listener.addr()!.str().all_after_last(':')
 	mut writer := net.dial_tcp('127.0.0.1:${port}')!
@@ -32,29 +40,44 @@ fn test_file_bench() {
 	mut started := &sync.WaitGroup{}
 	started.add(1)
 	mut drain := []u8{len: 256 << 10}
-	spawn fn [mut reader, mut drain, started] () {
-		mut left := i64(file_bench_size) * file_bench_rounds
+	drain_fd := reader.sock.handle
+	spawn fn [mut drain, started, drain_fd] () {
+		mut left := i64(file_bench_size) * (file_bench_rounds + 1)
 		started.done()
 		for left > 0 {
-			n := reader.read(mut drain) or { return }
-			if n == 0 {
+			n := int(C.recv(drain_fd, drain.data, uint(drain.len), 0))
+			if n <= 0 {
 				return
 			}
 			left -= n
 		}
 	}()
 	started.wait()
+	fd := writer.sock.handle
 	// One warm-up round keeps the first-touch cost out of the measurement.
-	send_file(writer.sock.handle, path, 0, file_bench_size)
+	run_copy(fd, path, native)
 	start := time.now()
 	for _ in 0 .. file_bench_rounds {
-		send_file(writer.sock.handle, path, 0, file_bench_size)
+		run_copy(fd, path, native)
 	}
 	elapsed := time.since(start)
 	per_copy := i64(elapsed) / file_bench_rounds
 	mib := f64(file_bench_size) / f64(1 << 20)
 	throughput := mib / (f64(per_copy) / f64(time.second))
-	println('send_file  ${per_copy / 1000:6} us  ${throughput:8.1f} MiB/s')
+	println('${label:-10} ${per_copy / 1000:6} us  ${throughput:8.1f} MiB/s')
 	writer.close() or {}
 	reader.close() or {}
+}
+
+// run_copy sends the file once through the path `native` selects.
+fn run_copy(fd int, path string, native bool) {
+	if native {
+		send_file(fd, path, 0, file_bench_size)
+		return
+	}
+	mut file := os.open(path) or { return }
+	defer {
+		file.close()
+	}
+	copy_file(fd, mut file, 0, file_bench_size)
 }
