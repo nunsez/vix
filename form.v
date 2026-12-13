@@ -1,5 +1,8 @@
 module vix
 
+import strconv
+import vix.url
+
 // FormField is one plain field of a parsed form: the name the client sent and its
 // decoded value. Fields keep wire order, so a form that repeats a name is read in
 // the order it was written.
@@ -56,6 +59,121 @@ pub fn (f &Form) file(name string) ?Part {
 		}
 	}
 	return none
+}
+
+// FormValue is the result of a single-field form lookup: `value` is none when the
+// field is absent and some('') when the field is present but empty.
+pub struct FormValue {
+pub:
+	value ?string
+}
+
+// form_value returns the value of one form field. It is the fast path for a handler
+// that needs one or two fields: a urlencoded body is scanned in place and only the
+// matched value is decoded, while a multipart body goes through form(). An absent
+// field and an empty one are different answers: none and some('').
+//
+// The body is read once, like every other body accessor, so a later form() reads
+// the cached body and does not fail.
+pub fn (mut c Request) form_value(name string) !FormValue {
+	c.check_alive('form_value')
+	if !isnil(c.form_ptr) {
+		return FormValue{
+			value: c.form_ptr.value(name)
+		}
+	}
+	if isnil(c.raw) {
+		return FormValue{}
+	}
+	kind := c.header(.content_type)
+	if form_media_is(kind, 'application/x-www-form-urlencoded') {
+		body := c.body_str()!
+		return FormValue{
+			value: find_form_value(body, name)
+		}
+	}
+	if form_media_is(kind, 'multipart/form-data') {
+		form := c.form()!
+		return FormValue{
+			value: form.value(name)
+		}
+	}
+	if c.raw.body_length() != 0 {
+		return fail(
+			status:  400
+			code:    'invalid_form'
+			message: 'the request body is not a form: expected application/x-www-form-urlencoded or multipart/form-data'
+		)
+	}
+	return FormValue{}
+}
+
+// form_int parses one field strictly. A missing, empty or malformed value is an
+// error; it is never a silent zero.
+pub fn (mut c Request) form_int(name string) !int {
+	value := c.form_value(name)!.value or { return vix_error(missing_param('form', name)) }
+	if value == '' {
+		return vix_error(missing_param('form', name))
+	}
+	return int(strconv.parse_int(value, 10, 32)!)
+}
+
+// find_form_value scans a urlencoded body for the first pair named `name` and
+// decodes only the matched value. The name is compared with its escapes decoded on
+// the fly, so the scan allocates nothing until it finds the field.
+fn find_form_value(body string, name string) ?string {
+	mut start := 0
+	for i := 0; i <= body.len; i++ {
+		if i < body.len && body[i] != `&` {
+			continue
+		}
+		if i > start {
+			pair := body[start..i]
+			eq := pair.index_u8(`=`)
+			name_end := if eq < 0 { pair.len } else { eq }
+			if form_name_matches(pair, 0, name_end, name) {
+				if eq < 0 {
+					return ''
+				}
+				value := pair[eq + 1..]
+				return percent_decode(value.str, value.len, true)
+			}
+		}
+		start = i + 1
+	}
+	return none
+}
+
+// form_name_matches compares one still-encoded urlencoded key with a plain name,
+// decoding `%XX` and `+` on the fly. A malformed escape is compared literally, the
+// same rule percent_decode applies to a value.
+@[direct_array_access]
+fn form_name_matches(raw string, start int, end int, name string) bool {
+	mut j := 0
+	mut i := start
+	for i < end {
+		mut b := raw[i]
+		if b == `%` && i + 2 < end {
+			high := url.hex_val(raw[i + 1])
+			low := url.hex_val(raw[i + 2])
+			if high != 255 && low != 255 {
+				b = high << 4 | low
+				i += 3
+			} else {
+				i++
+			}
+		} else {
+			if b == `+` {
+				b = ` `
+			}
+			i++
+		}
+		if j >= name.len || b != name[j] {
+			return false
+		}
+		j++
+	}
+	return j == name.len
 }
 
 // form parses the request body as a form and caches the result for the rest of the

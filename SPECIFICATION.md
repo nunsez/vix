@@ -205,6 +205,7 @@ that added it — this file keeps the decision, the number and the command that 
 | E169 | The parsed-form pointer costs 8 B in the context but no allocator bytes: `Request` 264 B, `Ctx` 392 B, `GC_size(&Ctx{})` 512 B for both layouts; dispatch 504 vs 503–505 ns. | `v -prod run benchmarks/ctx.v` |
 | E170 | A cached `Request.form()` costs 8.6–8.8 ns / 0 B; parsing a 70 B urlencoded body and reading one field 719–724 ns / 2144 B. | `VIX_BENCH=1 form_bench_test.v` |
 | E171 | A 50 ms job on the loop takes the turn p50 52 459 µs / p99 852 050 (6 ticks); idle 1148/1809; pooled (8 workers) 1152/2876. | `v -prod run benchmarks/pool_loop.v` |
+| E172 | One field through `form_value` costs 270.0 ns / 1328 B against 709.9 / 2144 for `form()` and reading one field; a cached `form_value` costs 3.6 ns / 0 B against 10.1 / 0 for a cached `form()`. | `VIX_BENCH=1 v -prod -stats test form_bench_test.v` |
 
 ---
 
@@ -379,6 +380,7 @@ that added it — this file keeps the decision, the number and the command that 
 | D166 | A session id is a bearer token: random, deleted on rotation, swept when expired, `previous_secrets` for a secret rotation, and `Vary: Cookie` on a session-dependent response. | a clock-derived id is a number an attacker guesses; a cacheable session page leaks between clients |
 | D167 | `ws.broadcast` frames a message once and publishes it to a topic. | `Hub.publish` fans out bytes, not messages, and the example shipped that bug once |
 | D168 | Static files are routes: `assets.mount` registers `GET`/`HEAD` `prefix/{*path}` and the router owns the matching; a miss is the mount's 404, and `assets.handler(prefix, opts, fallback)` is the primitive a SPA uses to serve its index for an unknown path. | a mount is a set of routes; a pre-router middleware duplicated matching and ran on every request |
+| D169 | `Request.form_value` is the single-field fast path: a urlencoded body is scanned in place and only the matched value is copied; `FormValue{value ?string}` keeps absent (`none`) and empty (`some('')`) apart. | `form()` builds the whole field list for one field (E172); `!?T` does not exist, and a `(string, bool)` tuple is a sentinel |
 
 ---
 

@@ -140,3 +140,77 @@ fn test_form_reports_a_body_read_by_another_accessor() {
 	}
 	assert false, 'a form must not re-read a consumed multipart body'
 }
+
+fn test_form_value_distinguishes_absent_and_empty() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada&empty=&flag')
+	assert c.req.form_value('name')!.value or { panic('name is missing') } == 'ada'
+	assert c.req.form_value('empty')!.value or { panic('empty is missing') } == ''
+	assert c.req.form_value('flag')!.value or { panic('flag is missing') } == ''
+	assert c.req.form_value('missing')!.value == none
+}
+
+fn test_form_value_decodes_the_name_and_the_value() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'user%5Bemail%5D=ada%40example.com&a+b=c+d')
+	assert c.req.form_value('user[email]')!.value or { panic('missing') } == 'ada@example.com'
+	assert c.req.form_value('a b')!.value or { panic('missing') } == 'c d'
+}
+
+fn test_form_value_returns_the_first_duplicate() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'a=1&a=2')
+	assert c.req.form_value('a')!.value or { panic('missing') } == '1'
+}
+
+fn test_form_value_keeps_a_malformed_escape_literal() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'b=%zz')
+	assert c.req.form_value('b')!.value or { panic('missing') } == '%zz'
+}
+
+fn test_form_value_then_form_reads_the_cached_body() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada&role=admin')
+	assert c.req.form_value('name')!.value or { panic('missing') } == 'ada'
+	form := c.req.form()!
+	assert form.value('role') or { panic('role is missing') } == 'admin'
+}
+
+fn test_form_value_uses_the_cached_form() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada')
+	_ := c.req.form()!
+	assert c.req.form_value('name')!.value or { panic('missing') } == 'ada'
+}
+
+fn test_form_value_reads_a_multipart_field() {
+	mut c := form_ctx('multipart/form-data; boundary=${form_boundary}', form_multipart_body())
+	assert c.req.form_value('title')!.value or { panic('title is missing') } == 'hello'
+	assert c.req.form_value('image')!.value == none
+}
+
+fn test_form_value_with_no_body_is_absent() {
+	mut c := form_ctx('', '')
+	assert c.req.form_value('name')!.value == none
+}
+
+fn test_form_value_refuses_a_non_form_body() {
+	mut c := form_ctx('application/json', '{"name":"ada"}')
+	c.req.form_value('name') or {
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
+		return
+	}
+	assert false, 'a JSON body must not parse as a form'
+}
+
+fn test_form_int_parses_strictly() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'n=42&neg=-7&bad=2abc&empty=')
+	assert c.req.form_int('n')! == 42
+	assert c.req.form_int('neg')! == -7
+	if _ := c.req.form_int('bad') {
+		assert false, 'a malformed int must be an error'
+	}
+	if _ := c.req.form_int('empty') {
+		assert false, 'an empty int must be an error'
+	}
+	if _ := c.req.form_int('missing') {
+		assert false, 'a missing int must be an error'
+	}
+}

@@ -21,6 +21,9 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   primitive a single-page application uses to serve its index for an unknown path. The
   pre-router `serve` middleware and `StaticOpts.prefix` are removed; `assets.serve_file`
   is unchanged.
+- **`Request.form_value` and `form_int`.** The single-field fast path scans a urlencoded
+  body in place and copies only the matched value; `FormValue` keeps an absent field
+  (`none`) apart from an empty one (`some('')`). `form()` stays the bulk accessor.
 
 ## [0.1.0] - 2026-12-12
 

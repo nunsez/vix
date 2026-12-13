@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**119 tasks** — 107 done, 9 open, 1 deferred, 2 removed.
+**120 tasks** — 108 done, 9 open, 1 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -273,6 +273,8 @@ The tasks are kept as the record of the plan; the shape moves to the backlog as 
 - [x] **6b.6 Body drain contract** — `body_drained`, `discard_body` (D130, E151)
 - [x] **6b.7 Streamed parts spill to disk** — `MultipartOpts`, `Part.path`/`size`/`bytes`
   (D131, E152)
+- [x] **6b.8 `Request.form_value`** — single-field scan, `FormValue` keeps absent vs empty
+  (D169, E172)
 
 ### Phase 7 — Examples, docs, benchmarks, CI
 

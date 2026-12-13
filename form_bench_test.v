@@ -62,6 +62,36 @@ fn test_form_bench() {
 	}
 	after_parse := gc_heap_usage().total_bytes
 	println('form() parse: ${f64(sw2.elapsed().nanoseconds()) / f64(form_bench_iters):.1f} ns/op, ${f64(after_parse - before_parse) / f64(form_bench_iters):.1f} B/op')
+
+	// One field through the fast path: the body is copied once, but the field slice
+	// and the other values are not built. The context is rebuilt so the cache is cold.
+	gc_collect()
+	before_value := gc_heap_usage().total_bytes
+	sw3 := time.new_stopwatch()
+	for _ in 0 .. form_bench_iters {
+		mut ctx := form_bench_ctx()
+		fv := ctx.req.form_value('name')!
+		sink += (fv.value or { '' }).len
+	}
+	after_value := gc_heap_usage().total_bytes
+	println('form_value() one field: ${f64(sw3.elapsed().nanoseconds()) / f64(form_bench_iters):.1f} ns/op, ${f64(after_value - before_value) / f64(form_bench_iters):.1f} B/op')
+
+	// The same field after form() parsed the body: the cached form answers.
+	mut warm := form_bench_ctx()
+	_ := warm.req.form()!
+	for _ in 0 .. 1000 {
+		fv := warm.req.form_value('name')!
+		sink += (fv.value or { '' }).len
+	}
+	gc_collect()
+	before_warm := gc_heap_usage().total_bytes
+	sw4 := time.new_stopwatch()
+	for _ in 0 .. form_bench_iters {
+		fv := warm.req.form_value('name')!
+		sink += (fv.value or { '' }).len
+	}
+	after_warm := gc_heap_usage().total_bytes
+	println('form_value() cached: ${f64(sw4.elapsed().nanoseconds()) / f64(form_bench_iters):.1f} ns/op, ${f64(after_warm - before_warm) / f64(form_bench_iters):.1f} B/op')
 	if sink == 0 {
 		println('sink ${sink}')
 	}
