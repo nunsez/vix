@@ -335,9 +335,12 @@ fn test_on_open_close_and_request_snapshot() {
 	conn.write(client_frame(op_close, [u8(0x03), 0xe8, `b`, `y`, `e`], true))!
 	cop, _ := read_frame(mut conn)!
 	assert cop == op_close
+	// The client has seen the close frame, so it closes its side; on_close then
+	// runs when the server reads that EOF instead of waiting for the close
+	// timeout to expire.
+	conn.close()!
 	got := <-closed
 	assert got == '1000:bye', 'on_close saw ${got}'
-	conn.close()!
 }
 
 fn test_idle_timeout_closes_with_1001() {
