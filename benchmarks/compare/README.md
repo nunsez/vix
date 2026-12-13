@@ -1,7 +1,7 @@
 # Cross-framework comparison
 
-Seven servers answer the same two routes on Linux, so the difference between a row and the next
-one is the framework and its memory mode, not the work the handler does:
+Eight servers answer the same two routes on Linux, so the difference between a row and the next
+one is the framework, its transport and its memory mode, not the work the handler does:
 
 - `GET /` — `200`, `Hello, World!`, no middleware.
 - `GET /plugs` — `200`, `plugs`, five middleware layers. Each layer adds one response header
@@ -14,10 +14,14 @@ one is the framework and its memory mode, not the work the handler does:
 | `vfast_bare` | V `fasthttp`, no router, no `vix` | default GC |
 | `vix_gc` | `vix.adapter.fast` (V fasthttp) | default GC (Boehm) |
 | `vix_prealloc` | `vix.adapter.fast` (V fasthttp) | `-gc none -prealloc` request arena |
+| `viper_gc` | `vix.viper`, the framework's own transport | default GC (Boehm) |
+| `viper_prealloc` | `vix.viper` | `-gc none -prealloc` request arena |
 | `veb_gc` | veb fasthttp backend | default GC (Boehm) |
 | `veb_prealloc` | veb fasthttp backend | `-gc none -prealloc` request arena |
-| `go_nethttp` | Go `net/http` | Go GC |
 | `go_fasthttp` | Go `fasthttp` v1.81.0 | Go GC |
+
+`vix_*` and `viper_*` are the same application and the same five middleware layers on two
+transports, so a `vix_*`-against-`viper_*` pair is the transport difference alone.
 
 `vfast_bare` is the transport floor, not a framework row: it ignores the path and has no
 middleware, so its `/plugs` row does the same work as its `/` row. The gap between it and
@@ -27,10 +31,10 @@ middleware, so its `/plugs` row does the same work as its `/` row. The gap betwe
 
 | path | what it is |
 | --- | --- |
-| `vix_app.v` | the vix server, built twice (GC and prealloc) |
+| `vix_app.v` | the vix server on the `fasthttp` adapter, built twice (GC and prealloc) |
+| `viper_app.v` | the same server on `viper`, built twice (GC and prealloc) |
 | `veb_app.v` | the veb server, built twice (GC and prealloc) |
 | `vfast_bare.v` | the transport floor: a bare V `fasthttp` server |
-| `go-nethttp/main.go` | the `net/http` server |
 | `go-fasthttp/main.go` | the `fasthttp` server |
 | `loadgen/main.go` | the load client: raw keep-alive HTTP/1.1 over loopback |
 | `run.sh` | builds everything and runs the matrix; called by the runner |
@@ -82,6 +86,8 @@ V 0.5.3, Go 1.27.4, `fasthttp` v1.81.0. The client and the server share the VM's
 the numbers are relative to this setup, not absolute.
 
 The tables below are the last `results.tsv`, measured at `662f0ff` with the default knobs.
+That run predates the `viper_*` rows: it still lists `go_nethttp`, which the matrix no longer
+builds.
 
 ## Results — pipelined throughput
 
@@ -154,8 +160,8 @@ microseconds.
   differ on bare metal, and a 64-connection client on 4 vCPUs is already oversubscribed.
 - Pipelining is not how browsers talk to a server. It is used because it isolates per-request
   CPU cost; the `rtt` table is the realistic one.
-- Response framing differs slightly: `vix` sends `Content-Type: text/plain; charset=utf-8`,
-  `veb` `text/plain`, `net/http` detects the type, `fasthttp` is told explicitly. All bodies are
-  13 bytes and all five headers are sent by every server.
-- Go dependency: the two Go servers use `github.com/valyala/fasthttp` (see `go.mod`). This is
+- Response framing differs slightly: `vix` and `viper` send
+  `Content-Type: text/plain; charset=utf-8`, `veb` `text/plain`, `fasthttp` is told explicitly.
+  All bodies are 13 bytes and all five headers are sent by every server.
+- Go dependency: the Go server uses `github.com/valyala/fasthttp` (see `go.mod`). This is
   benchmark-only code; the V module itself stays dependency-free.

@@ -29,10 +29,11 @@ OUT=${OUT:-results.tsv}
 echo '== building'
 v -prod -o bin/vix_gc vix_app.v
 v -prod -gc none -prealloc -o bin/vix_prealloc vix_app.v
+v -prod -o bin/viper_gc viper_app.v
+v -prod -gc none -prealloc -o bin/viper_prealloc viper_app.v
 v -prod -o bin/veb_gc veb_app.v
 v -prod -gc none -prealloc -o bin/veb_prealloc veb_app.v
 v -prod -o bin/vfast_bare vfast_bare.v
-go build -o bin/go_nethttp ./go-nethttp
 go build -o bin/go_fasthttp ./go-fasthttp
 go build -o bin/loadgen ./loadgen
 
@@ -40,9 +41,10 @@ go build -o bin/loadgen ./loadgen
 servers=(
 	"vix_gc:18101:bin/vix_gc"
 	"vix_prealloc:18102:bin/vix_prealloc"
+	"viper_gc:18108:bin/viper_gc"
+	"viper_prealloc:18109:bin/viper_prealloc"
 	"veb_gc:18103:bin/veb_gc"
 	"veb_prealloc:18104:bin/veb_prealloc"
-	"go_nethttp:18105:bin/go_nethttp"
 	"go_fasthttp:18106:bin/go_fasthttp"
 	"vfast_bare:18107:bin/vfast_bare"
 )
