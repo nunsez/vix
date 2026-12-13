@@ -1,4 +1,4 @@
-module staticfiles
+module assets
 
 import compress.gzip
 import compress.zstd
@@ -7,13 +7,13 @@ import time
 import vix
 import vix.test
 
-// Micro-benchmark for the static middleware's decision chain: the per-call cost of the
+// Micro-benchmark for the static mount's decision chain: the per-call cost of the
 // two predicates that guard compression, the two operations the `gzip` path adds,
-// and the cost of a whole request through the middleware. It is self-contained so that it
+// and the cost of a whole request through the mount. It is self-contained so that it
 // runs both as a single file and as part of the directory, and it is gated behind
 // VIX_BENCH so that `v test .` stays fast:
 //
-//	env VIX_BENCH=1 v -prod -stats test middleware/staticfiles/static_bench_test.v
+//	env VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v
 const bench_call_iters = 300_000
 
 // bench_req_iters is the request count of the end-to-end rows; a request costs
@@ -43,7 +43,7 @@ const bench_mount = '/assets'
 // quality — the only row that parses a number — and a refusal.
 const bench_encodings = ['gzip, deflate, br, zstd', 'gzip', 'gzip;q=0.8', 'identity']
 
-// BenchState is the application struct the bench hands to `vix.new`; the middleware
+// BenchState is the application struct the bench hands to `vix.new`; the mount
 // needs an application to run in and nothing else.
 struct BenchState {}
 
@@ -62,22 +62,24 @@ fn bench_root() string {
 	return dir
 }
 
-// bench_app builds an application whose only route is the catch-all the middleware
-// falls through to.
+// bench_app builds an application with a root static mount, which is the route the
+// request rows measure.
 fn bench_app(root string, encoders []Encoder, precompressed []Precompressed, scan bool) !&vix.App {
-	mw := serve(root: root, encoders: encoders, precompressed: precompressed, scan: scan)!
 	app := vix.new(&BenchState{})
-	app.use(mw)
-	app.routes(fn (mut r vix.Router) ! {
-		r.get('/{*path}', bench_asset)!
-		r.head('/{*path}', bench_asset)!
+	app.routes(fn [root, encoders, precompressed, scan] (mut r vix.Router) ! {
+		mount(mut r, '', StaticOpts{
+			root:          root
+			encoders:      encoders
+			precompressed: precompressed
+			scan:          scan
+		})!
 	})!
 	return app
 }
 
-// BenchRow is one middleware configuration the request rows compare. The rows share
+// BenchRow is one mount configuration the request rows compare. The rows share
 // the application, the asset and the client, so they differ in nothing but the
-// middleware.
+// mount.
 struct BenchRow {
 	label   string
 	codec   string
@@ -144,7 +146,7 @@ fn bench_accepts(encoding string, iters int) (int, i64, i64) {
 }
 
 // bench_relative is `bench_compressible` for the prefix test. A miss is the common
-// case: the middleware runs for every request, and most of them are not under the mount.
+// case: the mount runs for every request, and most of them are not under the mount.
 fn bench_relative(raw string, iters int) (int, i64) {
 	probe := [raw, raw, raw, raw]
 	mut sink := 0
@@ -264,7 +266,7 @@ fn test_bench_static_conditions() {
 		app := bench_app(os.dir(asset), bench_encoders(row.codec), precompressed, row.scan)!
 		mut client := test.new(app)
 		// A row that fell through to the catch-all would measure the router instead of
-		// the middleware, and the status is the only thing that tells them apart.
+		// the mount, and the status is the only thing that tells them apart.
 		status := client.get('/asset.css').status()
 		assert status == 200, '${row.label}: expected 200, got ${status}'
 		first_req, _ := bench_request(mut client, '/asset.css', 'gzip, deflate, br, zstd',
@@ -273,10 +275,10 @@ fn test_bench_static_conditions() {
 		req_sink, ns := bench_request(mut client, '/asset.css', 'gzip, deflate, br, zstd',
 			bench_req_iters)
 		sink += req_sink
-		println('middleware request, ${row.label:-10}   ${ns:4} ns/op')
+		println('mount request, ${row.label:-10}   ${ns:4} ns/op')
 	}
-	// Baseline: the same app and client without the middleware, so the rows above show
-	// what the middleware itself costs.
+	// Baseline: the same app and client without the mount, so the rows above show
+	// what the mount itself costs.
 	app := vix.new(&BenchState{})
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/{*path}', bench_asset)!
@@ -287,7 +289,7 @@ fn test_bench_static_conditions() {
 	sink += first_bare
 	bare_sink, bare_ns := bench_request(mut bare, '/asset.css', '', bench_req_iters)
 	sink += bare_sink
-	println('request, no middleware              ${bare_ns:4} ns/op')
+	println('request, no mount              ${bare_ns:4} ns/op')
 	// The index moves the cost of a lookup to registration, so the row that matters
 	// for it is the build, not the request.
 	for sidecar in [false, true] {
@@ -295,10 +297,10 @@ fn test_bench_static_conditions() {
 		precompressed := if sidecar { [Precompressed{'zstd', '.zst'}] } else { []Precompressed{} }
 		// The first build pays for the allocator and the directory cache, so it is
 		// discarded and the second one is reported, as in the request rows.
-		_ := serve(root: tree, scan: true, precompressed: precompressed)!
+		_ := handler('', StaticOpts{ root: tree, scan: true, precompressed: precompressed }, bench_asset)!
 		before_scan := gc_memory_use()
 		sw_scan := time.new_stopwatch()
-		mw := serve(root: tree, scan: true, precompressed: precompressed)!
+		mw := handler('', StaticOpts{ root: tree, scan: true, precompressed: precompressed }, bench_asset)!
 		scan_ns := sw_scan.elapsed().nanoseconds()
 		scan_bytes := gc_memory_use() - before_scan
 		_ := mw

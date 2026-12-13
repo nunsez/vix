@@ -1,4 +1,4 @@
-module staticfiles
+module assets
 
 import compress.gzip
 import compress.zstd
@@ -7,7 +7,7 @@ import vix
 import vix.test
 
 // StaticState is the application struct the static tests hand to `vix.new`. The
-// middleware needs an application to run in and nothing else, so it is empty.
+// mount needs an application to run in and nothing else, so it is empty.
 struct StaticState {}
 
 // fixture_root is the directory every test serves from. It is rebuilt on each
@@ -38,12 +38,6 @@ fn fixture() string {
 	return dir
 }
 
-// not_found is the catch-all handler a static mount sits in front of. A request
-// the middleware did not answer reaches it and becomes a 404.
-fn not_found(mut _ vix.Ctx) ! {
-	return vix.fail(status: 404, code: 'not_found', message: 'no such file')
-}
-
 // body_path returns the path of a `File` body, or `''` for any other variant. A
 // whole file stays a `File` body, so a test asserts on the path instead of on
 // bytes the in-process client never reads.
@@ -55,22 +49,19 @@ fn body_path(r &test.TestResponse) string {
 	}
 }
 
-// static_app builds an application whose only route is the catch-all, with the
-// static middleware installed globally in front of it.
-fn static_app(opts StaticOpts) !&vix.App {
-	mw := serve(opts)!
+// static_app builds an application with a static mount at `prefix`, so a test
+// drives the routes the binary serves.
+fn static_app(prefix string, opts StaticOpts) !&vix.App {
 	app := vix.new(&StaticState{})
-	app.use(mw)
-	app.routes(fn (mut r vix.Router) ! {
-		r.get('/{*path}', not_found)!
-		r.head('/{*path}', not_found)!
+	app.routes(fn [prefix, opts] (mut r vix.Router) ! {
+		mount(mut r, prefix, opts)!
 	})!
 	return app
 }
 
 fn test_a_file_is_served_with_its_validators() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	r := client.get('/hello.txt')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -82,7 +73,7 @@ fn test_a_file_is_served_with_its_validators() {
 
 fn test_if_none_match_answers_304() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	etag := client.get('/hello.txt').header(.etag)
 	r := client.header(.if_none_match, etag).get('/hello.txt')
@@ -95,7 +86,7 @@ fn test_if_none_match_answers_304() {
 
 fn test_if_none_match_wins_over_if_modified_since() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	modified := client.get('/hello.txt').header(.last_modified)
 	r := client.header(.if_none_match, '"stale"').header(.if_modified_since, modified).get('/hello.txt')
@@ -104,7 +95,7 @@ fn test_if_none_match_wins_over_if_modified_since() {
 
 fn test_a_weak_tag_matches_the_strong_form() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	etag := client.get('/hello.txt').header(.etag)
 	strong := etag[2..]
@@ -114,7 +105,7 @@ fn test_a_weak_tag_matches_the_strong_form() {
 
 fn test_if_modified_since_answers_304() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	modified := client.get('/hello.txt').header(.last_modified)
 	r := client.header(.if_modified_since, modified).get('/hello.txt')
@@ -123,7 +114,7 @@ fn test_if_modified_since_answers_304() {
 
 fn test_a_head_request_is_answered_with_the_validators() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	r := client.head('/hello.txt')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -133,7 +124,7 @@ fn test_a_head_request_is_answered_with_the_validators() {
 
 fn test_a_directory_serves_its_index() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	r := client.get('/sub/')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -143,19 +134,19 @@ fn test_a_directory_serves_its_index() {
 
 fn test_a_range_is_left_to_the_adapter() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	r := client.header(.range, 'bytes=1-3').get('/hello.txt')
-	// The middleware answers with the file itself and no status of its own; the adapter
+	// The mount answers with the file itself and no status of its own; the adapter
 	// owns the framing and turns this into a 206, so the wire half lives in
 	// adapter/fast/fast_test.v where `write_file` is tested.
-	assert r.status() == 200, 'the middleware must not answer the range itself, got ${r.status()}'
+	assert r.status() == 200, 'the mount must not answer the range itself, got ${r.status()}'
 	assert body_path(r).ends_with('hello.txt'), 'the body must stay a File, got "${body_path(r)}"'
 }
 
 fn test_a_range_request_is_never_compressed() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.range, 'bytes=0-').header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -165,7 +156,7 @@ fn test_a_range_request_is_never_compressed() {
 
 fn test_a_directory_without_a_trailing_slash_redirects() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	r := client.get('/sub')
 	assert r.status() == 301, 'expected 301, got ${r.status()}'
@@ -176,7 +167,7 @@ fn test_a_directory_without_a_trailing_slash_redirects() {
 
 fn test_a_directory_without_an_index_is_not_found() {
 	dir := fixture()
-	app := static_app(root: dir, index: '')!
+	app := static_app('', root: dir, index: '')!
 	mut client := test.new(app)
 	r := client.get('/sub/')
 	assert r.status() == 404, 'expected 404, got ${r.status()}'
@@ -184,7 +175,7 @@ fn test_a_directory_without_an_index_is_not_found() {
 
 fn test_an_unknown_extension_is_octet_stream() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	noext := client.get('/noext')
 	assert noext.header(.content_type) == 'application/octet-stream'
@@ -194,7 +185,7 @@ fn test_an_unknown_extension_is_octet_stream() {
 
 fn test_the_prefix_is_stripped_before_the_lookup() {
 	dir := fixture()
-	app := static_app(root: dir, prefix: '/assets')!
+	app := static_app('/assets', root: dir)!
 	mut client := test.new(app)
 	r := client.get('/assets/hello.txt')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -207,7 +198,7 @@ fn test_the_prefix_is_stripped_before_the_lookup() {
 
 fn test_a_missing_file_falls_through() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	missing := client.get('/nope.txt')
 	assert missing.status() == 404
@@ -217,7 +208,7 @@ fn test_a_missing_file_falls_through() {
 
 fn test_a_traversal_attempt_is_refused() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	for target in ['/../${outside_root}/secret.txt', '/%2e%2e/${outside_root}/secret.txt',
 		'/..%2f${outside_root}%2fsecret.txt', '/sub/..%2f..%2f${outside_root}%2fsecret.txt',
@@ -236,7 +227,7 @@ fn test_a_symlink_out_of_the_root_is_refused() {
 	link := os.join_path(dir, 'link.txt')
 	os.rm(link) or {}
 	os.symlink(os.join_path(outside, 'secret.txt'), link) or { panic(err) }
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	r := client.get('/link.txt')
 	assert r.status() == 404, 'a symlink out of the root must not be served, got ${r.status()}'
@@ -245,7 +236,7 @@ fn test_a_symlink_out_of_the_root_is_refused() {
 
 fn test_gzip_is_used_when_the_client_asks_for_it() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -258,7 +249,7 @@ fn test_gzip_is_used_when_the_client_asks_for_it() {
 
 fn test_a_client_without_gzip_gets_the_file() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -268,7 +259,7 @@ fn test_a_client_without_gzip_gets_the_file() {
 
 fn test_gzip_quality_zero_refuses_the_encoding() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip;q=0').get('/big.css')
 	assert r.header(.content_encoding) == '', 'q=0 must not be compressed'
@@ -276,7 +267,7 @@ fn test_gzip_quality_zero_refuses_the_encoding() {
 
 fn test_gzip_is_off_by_default() {
 	dir := fixture()
-	app := static_app(root: dir)!
+	app := static_app('', root: dir)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.header(.content_encoding) == '', 'compression is opt-in'
@@ -284,15 +275,48 @@ fn test_gzip_is_off_by_default() {
 }
 
 fn test_a_missing_root_is_a_startup_error() {
-	if _ := serve(root: '') {
+	if _ := handler('', StaticOpts{ root: '' }, static_not_found) {
 		assert false, 'an empty root must be an error'
 	}
-	if _ := serve(root: os.join_path(os.temp_dir(), 'vix_no_such_dir')) {
+	if _ := handler('', StaticOpts{ root: os.join_path(os.temp_dir(), 'vix_no_such_dir') }, static_not_found) {
 		assert false, 'a missing root must be an error'
 	}
-	if _ := serve(root: os.temp_dir(), prefix: 'assets') {
+	if _ := handler('assets', StaticOpts{ root: os.temp_dir() }, static_not_found) {
 		assert false, 'a prefix without a leading slash must be an error'
 	}
+}
+
+fn test_a_handler_answers_a_missing_file_with_the_fallback() {
+	dir := fixture()
+	app := vix.new(&StaticState{})
+	app.routes(fn [dir] (mut r vix.Router) ! {
+		h := handler('', StaticOpts{ root: dir }, fn (mut c vix.Ctx) ! {
+			c.resp.text('spa')
+		})!
+		r.get('/{*path}', h)!
+		r.head('/{*path}', h)!
+	})!
+	mut client := test.new(app)
+	served := client.get('/hello.txt')
+	assert served.status() == 200, 'expected the file, got ${served.status()}'
+	assert body_path(served).ends_with('hello.txt'), 'got "${body_path(served)}"'
+	fallback := client.get('/client/route')
+	assert fallback.status() == 200, 'expected the fallback, got ${fallback.status()}'
+	assert fallback.text() == 'spa', 'got "${fallback.text()}"'
+}
+
+fn test_a_literal_route_wins_over_a_root_mount() {
+	dir := fixture()
+	app := vix.new(&StaticState{})
+	app.routes(fn [dir] (mut r vix.Router) ! {
+		mount(mut r, '', StaticOpts{ root: dir })!
+		r.get('/hello.txt', fn (mut c vix.Ctx) ! {
+			c.resp.text('route')
+		})!
+	})!
+	mut client := test.new(app)
+	r := client.get('/hello.txt')
+	assert r.text() == 'route', 'a literal route wins over the wildcard, got "${r.text()}"'
 }
 
 // serve_file_app builds an application with one route that answers through
@@ -360,7 +384,7 @@ fn test_serve_file_rejects_a_directory() {
 
 fn test_scan_serves_the_same_answer_as_a_lookup() {
 	dir := fixture()
-	app := static_app(root: dir, scan: true)!
+	app := static_app('', root: dir, scan: true)!
 	mut client := test.new(app)
 	r := client.get('/hello.txt')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -372,7 +396,7 @@ fn test_scan_serves_the_same_answer_as_a_lookup() {
 
 fn test_scan_answers_304_and_the_directory_redirect() {
 	dir := fixture()
-	app := static_app(root: dir, scan: true)!
+	app := static_app('', root: dir, scan: true)!
 	mut client := test.new(app)
 	etag := client.get('/hello.txt').header(.etag)
 	not_modified := client.header(.if_none_match, etag).get('/hello.txt')
@@ -391,18 +415,18 @@ fn test_scan_does_not_serve_a_file_added_after_registration() {
 	// The fixture directory survives a previous run, and the index is built from
 	// whatever is on disk at registration, so a leftover would be indexed.
 	os.rm(late) or {}
-	app := static_app(root: dir, scan: true)!
+	app := static_app('', root: dir, scan: true)!
 	os.write_file(late, 'late') or { panic(err) }
 	mut client := test.new(app)
 	r := client.get('/late.txt')
 	assert r.status() == 404, 'the index is a snapshot, got ${r.status()}'
-	mut plain := test.new(static_app(root: dir)!)
+	mut plain := test.new(static_app('', root: dir)!)
 	assert plain.get('/late.txt').status() == 200, 'without scan the file is found on the spot'
 }
 
 fn test_scan_refuses_a_traversal() {
 	dir := fixture()
-	app := static_app(root: dir, scan: true)!
+	app := static_app('', root: dir, scan: true)!
 	mut client := test.new(app)
 	r := client.get('/%2e%2e/${outside_root}/secret.txt')
 	assert r.status() == 404, 'a path outside the index is a miss, got ${r.status()}'
@@ -410,7 +434,7 @@ fn test_scan_refuses_a_traversal() {
 
 fn test_scan_honours_the_mount_prefix() {
 	dir := fixture()
-	app := static_app(root: dir, prefix: '/assets', scan: true)!
+	app := static_app('/assets', root: dir, scan: true)!
 	mut client := test.new(app)
 	inside := client.get('/assets/hello.txt')
 	assert inside.status() == 200, 'expected 200 under the prefix, got ${inside.status()}'
@@ -422,7 +446,7 @@ fn test_scan_honours_the_mount_prefix() {
 
 fn test_scan_still_compresses() {
 	dir := fixture()
-	app := static_app(root: dir, scan: true, encoders: [Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, scan: true, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'gzip').get('/big.css')
 	assert r.header(.content_encoding) == 'gzip', 'expected a gzip body, got "${r.header(.content_encoding)}"'
@@ -430,7 +454,7 @@ fn test_scan_still_compresses() {
 
 fn test_scan_without_an_index_does_not_serve_directories() {
 	dir := fixture()
-	app := static_app(root: dir, scan: true, index: '')!
+	app := static_app('', root: dir, scan: true, index: '')!
 	mut client := test.new(app)
 	r := client.get('/sub/')
 	assert r.status() == 404, 'a mount without an index serves no directory, got ${r.status()}'
@@ -452,7 +476,7 @@ fn test_scan_follows_a_file_symlink_and_skips_a_directory_symlink() {
 	dir_link := os.join_path(dir, 'alias_dir')
 	os.rm(dir_link) or {}
 	os.symlink(os.join_path(dir, 'sub'), dir_link) or { panic(err) }
-	app := static_app(root: dir, scan: true)!
+	app := static_app('', root: dir, scan: true)!
 	mut client := test.new(app)
 	file := client.get('/alias.txt')
 	assert file.status() == 200, 'a file symlink under the root is served, got ${file.status()}'
@@ -474,7 +498,7 @@ fn hidden_fixture() string {
 
 fn test_skip_hidden_skips_a_dot_name_and_keeps_the_rest() {
 	dir := hidden_fixture()
-	app := static_app(root: dir, scan: true, skip_hidden: true)!
+	app := static_app('', root: dir, scan: true, skip_hidden: true)!
 	mut client := test.new(app)
 	hidden := client.get('/.env')
 	assert hidden.status() == 404, 'a dot name is not indexed, got ${hidden.status()}'
@@ -486,7 +510,7 @@ fn test_skip_hidden_skips_a_dot_name_and_keeps_the_rest() {
 
 fn test_skip_hidden_skips_a_dot_directory() {
 	dir := hidden_fixture()
-	app := static_app(root: dir, scan: true, skip_hidden: true)!
+	app := static_app('', root: dir, scan: true, skip_hidden: true)!
 	mut client := test.new(app)
 	r := client.get('/.git/config')
 	assert r.status() == 404, 'a dot directory is not walked, got ${r.status()}'
@@ -494,7 +518,7 @@ fn test_skip_hidden_skips_a_dot_directory() {
 
 fn test_skip_hidden_applies_without_scan() {
 	dir := hidden_fixture()
-	app := static_app(root: dir, skip_hidden: true)!
+	app := static_app('', root: dir, skip_hidden: true)!
 	mut client := test.new(app)
 	hidden := client.get('/.env')
 	assert hidden.status() == 404, 'the request path is refused, got ${hidden.status()}'
@@ -504,14 +528,14 @@ fn test_skip_hidden_applies_without_scan() {
 
 fn test_dot_names_are_served_by_default() {
 	dir := hidden_fixture()
-	mut scanned := test.new(static_app(root: dir, scan: true)!)
+	mut scanned := test.new(static_app('', root: dir, scan: true)!)
 	assert scanned.get('/.env').status() == 200, 'a mount serves what the tree contains'
-	mut plain := test.new(static_app(root: dir)!)
+	mut plain := test.new(static_app('', root: dir)!)
 	assert plain.get('/.env').status() == 200, 'the default is the same without an index'
 }
 
 // zstd_encoder is the caller-side wrapper the doc comment of Encoder shows: the
-// middleware imports no zstd, so the test supplies it the way a program would.
+// mount imports no zstd, so the test supplies it the way a program would.
 fn zstd_encoder() Encoder {
 	return Encoder{
 		name:   'zstd'
@@ -536,7 +560,7 @@ fn tagged_encoder(name string) Encoder {
 
 fn test_a_caller_supplied_encoder_answers_with_its_own_coding() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [zstd_encoder()])!
+	app := static_app('', root: dir, encoders: [zstd_encoder()])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -548,7 +572,7 @@ fn test_a_caller_supplied_encoder_answers_with_its_own_coding() {
 
 fn test_a_list_falls_back_to_the_coding_the_client_accepts() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [zstd_encoder(), Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, encoders: [zstd_encoder(), Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	modern := client.header(.accept_encoding, 'gzip, zstd').get('/big.css')
 	assert modern.header(.content_encoding) == 'zstd', 'the list order breaks a tie'
@@ -560,7 +584,7 @@ fn test_a_list_falls_back_to_the_coding_the_client_accepts() {
 
 fn test_a_higher_quality_wins_regardless_of_the_order() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
+	app := static_app('', root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'aa;q=0.5, bb;q=1').get('/big.css')
 	assert r.header(.content_encoding) == 'bb', 'the higher quality wins, got "${r.header(.content_encoding)}"'
@@ -572,7 +596,7 @@ fn test_a_higher_quality_wins_regardless_of_the_order() {
 
 fn test_an_explicit_entry_beats_a_wildcard() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
+	app := static_app('', root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
 	mut client := test.new(app)
 	star := client.header(.accept_encoding, '*').get('/big.css')
 	assert star.header(.content_encoding) == 'aa', 'a wildcard grants the first configured coding, got "${star.header(.content_encoding)}"'
@@ -583,7 +607,7 @@ fn test_an_explicit_entry_beats_a_wildcard() {
 
 fn test_a_coding_name_is_matched_without_regard_to_case() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
+	app := static_app('', root: dir, encoders: [Encoder{'gzip', gzip.compress}])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'GZIP').get('/big.css')
 	assert r.header(.content_encoding) == 'gzip', 'got "${r.header(.content_encoding)}"'
@@ -593,7 +617,7 @@ fn test_a_coding_name_is_matched_without_regard_to_case() {
 
 fn test_a_malformed_quality_still_asks_for_the_coding() {
 	dir := fixture()
-	app := static_app(root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
+	app := static_app('', root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
 	mut client := test.new(app)
 	// An unparsable `q` counts as 1, so the entry beats a coding the client rated below it.
 	r := client.header(.accept_encoding, 'aa;q=bogus, bb;q=0.5').get('/big.css')
@@ -604,7 +628,12 @@ fn test_a_malformed_quality_still_asks_for_the_coding() {
 }
 
 fn test_an_encoder_needs_a_name() {
-	if _ := serve(root: fixture(), encoders: [Encoder{'', fn (b []u8) ![]u8 { return b }}]) {
+	if _ := handler('', StaticOpts{
+		root:     fixture()
+		encoders: [Encoder{'', fn (b []u8) ![]u8 {
+			return b
+		}}]
+	}, static_not_found) {
 		assert false, 'an unnamed encoder must be an error'
 	}
 }
@@ -624,7 +653,7 @@ fn sidecars(dir string) {
 fn test_a_sidecar_is_served_with_its_coding() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -637,7 +666,7 @@ fn test_a_sidecar_is_served_with_its_coding() {
 fn test_a_client_without_the_coding_gets_the_original() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.get('/big.css')
 	assert r.header(.content_encoding) == '', 'nothing was asked for'
@@ -646,7 +675,7 @@ fn test_a_client_without_the_coding_gets_the_original() {
 
 fn test_a_missing_sidecar_falls_back_to_the_original() {
 	dir := fixture()
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd, gzip').get('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -657,7 +686,7 @@ fn test_a_missing_sidecar_falls_back_to_the_original() {
 fn test_the_higher_quality_picks_the_sidecar() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd;q=0.5, gzip;q=1').get('/big.css')
 	assert r.header(.content_encoding) == 'gzip', 'the higher quality wins, got "${r.header(.content_encoding)}"'
@@ -668,7 +697,7 @@ fn test_the_higher_quality_picks_the_sidecar() {
 fn test_a_missing_sidecar_falls_through_to_the_next_coding() {
 	dir := fixture()
 	os.write_file(os.join_path(dir, 'big.css.gz'), 'gzip-bytes') or { panic(err) }
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd, gzip').get('/big.css')
 	assert r.header(.content_encoding) == 'gzip', 'the next coding that has a file answers, got "${r.header(.content_encoding)}"'
@@ -678,7 +707,7 @@ fn test_a_missing_sidecar_falls_through_to_the_next_coding() {
 fn test_a_sidecar_is_used_for_any_media_type() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/logo.png')
 	assert r.header(.content_encoding) == 'zstd', 'a sidecar the operator made is used, got "${r.header(.content_encoding)}"'
@@ -689,7 +718,7 @@ fn test_a_sidecar_is_used_for_any_media_type() {
 fn test_a_sidecar_wins_over_an_encoder() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings, encoders: [zstd_encoder()])!
+	app := static_app('', root: dir, precompressed: sidecar_codings, encoders: [zstd_encoder()])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
@@ -699,7 +728,7 @@ fn test_a_sidecar_wins_over_an_encoder() {
 
 fn test_an_encoder_answers_when_the_sidecar_is_missing() {
 	dir := fixture()
-	app := static_app(root: dir, precompressed: sidecar_codings, encoders: [zstd_encoder()])!
+	app := static_app('', root: dir, precompressed: sidecar_codings, encoders: [zstd_encoder()])!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
@@ -710,7 +739,7 @@ fn test_an_encoder_answers_when_the_sidecar_is_missing() {
 fn test_a_sidecar_keeps_the_validators_of_the_resource() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	plain := client.get('/big.css')
 	coded := client.header(.accept_encoding, 'zstd').get('/big.css')
@@ -724,7 +753,7 @@ fn test_a_sidecar_keeps_the_validators_of_the_resource() {
 fn test_a_range_request_gets_the_original() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').header(.range, 'bytes=1-3').get('/big.css')
 	assert r.header(.content_encoding) == '', 'a range is never answered from a sidecar'
@@ -734,7 +763,7 @@ fn test_a_range_request_gets_the_original() {
 fn test_a_head_request_gets_the_sidecar_head() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').head('/big.css')
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
@@ -746,7 +775,7 @@ fn test_a_head_request_gets_the_sidecar_head() {
 fn test_a_directory_index_gets_its_sidecar() {
 	dir := fixture()
 	os.write_file(os.join_path(dir, 'sub', 'index.html.zst'), 'zstd-index') or { panic(err) }
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/sub/')
 	assert r.header(.content_encoding) == 'zstd', 'got "${r.header(.content_encoding)}"'
@@ -757,7 +786,7 @@ fn test_a_directory_index_gets_its_sidecar() {
 fn test_a_sidecar_that_is_a_directory_is_not_served() {
 	dir := fixture()
 	os.mkdir_all(os.join_path(dir, 'big.css.zst')) or { panic(err) }
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert r.header(.content_encoding) == '', 'a directory is not a sidecar'
@@ -773,7 +802,7 @@ fn test_a_sidecar_symlink_out_of_the_root_is_refused() {
 	os.symlink(os.join_path(outside, 'secret.txt'), os.join_path(dir, 'big.css.zst')) or {
 		panic(err)
 	}
-	app := static_app(root: dir, precompressed: sidecar_codings)!
+	app := static_app('', root: dir, precompressed: sidecar_codings)!
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert r.header(.content_encoding) == '', 'a sidecar must stay under the root'
@@ -783,7 +812,7 @@ fn test_a_sidecar_symlink_out_of_the_root_is_refused() {
 fn test_scan_indexes_the_sidecars() {
 	dir := fixture()
 	sidecars(dir)
-	app := static_app(root: dir, precompressed: sidecar_codings, scan: true)!
+	app := static_app('', root: dir, precompressed: sidecar_codings, scan: true)!
 	mut client := test.new(app)
 	coded := client.header(.accept_encoding, 'zstd').get('/big.css')
 	assert coded.header(.content_encoding) == 'zstd', 'got "${coded.header(.content_encoding)}"'
@@ -797,7 +826,7 @@ fn test_scan_indexes_the_sidecars() {
 fn test_scan_does_not_serve_a_sidecar_added_after_registration() {
 	dir := fixture()
 	os.rm(os.join_path(dir, 'big.css.zst')) or {}
-	app := static_app(root: dir, precompressed: sidecar_codings, scan: true)!
+	app := static_app('', root: dir, precompressed: sidecar_codings, scan: true)!
 	os.write_file(os.join_path(dir, 'big.css.zst'), 'late') or { panic(err) }
 	mut client := test.new(app)
 	r := client.header(.accept_encoding, 'zstd').get('/big.css')
@@ -806,13 +835,13 @@ fn test_scan_does_not_serve_a_sidecar_added_after_registration() {
 
 fn test_a_bad_sidecar_suffix_is_a_startup_error() {
 	dir := fixture()
-	if _ := serve(root: dir, precompressed: [Precompressed{'zstd', 'zst'}]) {
+	if _ := handler('', StaticOpts{ root: dir, precompressed: [Precompressed{'zstd', 'zst'}] }, static_not_found) {
 		assert false, 'a suffix without a dot must be an error'
 	}
-	if _ := serve(root: dir, precompressed: [Precompressed{'zstd', '.z/st'}]) {
+	if _ := handler('', StaticOpts{ root: dir, precompressed: [Precompressed{'zstd', '.z/st'}] }, static_not_found) {
 		assert false, 'a suffix with a separator must be an error'
 	}
-	if _ := serve(root: dir, precompressed: [Precompressed{'', '.zst'}]) {
+	if _ := handler('', StaticOpts{ root: dir, precompressed: [Precompressed{'', '.zst'}] }, static_not_found) {
 		assert false, 'an unnamed coding must be an error'
 	}
 }

@@ -168,12 +168,12 @@ that added it — this file keeps the decision, the number and the command that 
 | E131 | `sync.Mutex` vs `sync.RwMutex` write path: uncontended 20 vs 14 ns, 4 threads 27–39 vs 1367–1399. | throwaway |
 | E132 | A `T{}` and a `&T{}` factory cost 8–14 ns each; `as &T` costs 1 ns. | throwaway |
 | E133 | A ranged `File` costs +8 B in `Body`/`Response`/`Ctx` for an offset and +16 B for an offset and a length. | throwaway |
-| E134 | Static guards: `static_compressible` 8–15 ns, `static_quality` 337 ns (browser value) / 84 (`gzip`), against `gzip.compress` 8.8 µs and a whole request 5.2 µs; the extension scan 26 vs 36 ns for `os.file_ext`. | `VIX_BENCH=1 v -prod -stats test middleware/staticfiles/static_bench_test.v` |
+| E134 | Static guards: `static_compressible` 3–10 ns, `static_quality` 58 ns (browser value) / 16 (`gzip`), against `gzip.compress` 9.2 µs and a whole mount request 5.4 µs. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 | E136 | Reading `st_mtimensec` through `C.stat` does not port: it fails a consumer build with `no member named 'st_mtimensec'`. Both forms cost 1295–1301 ns. | consumer build |
 | E137 | A JSON log line 416 B / 299 ns, text 240 B / 86 ns, the rejected shape 2368 B / 479 ns; end to end +105 ns (+208 B) for text and +255 ns (+416 B) for JSON. | `VIX_BENCH=1 v -prod -stats test middleware/logger/logger_bench_test.v` |
 | E138 | A recover frame costs 6 ns and 0 B: 151–155 ns without it, 158–159 with it. | same as E137 |
 | E139 | Splitting `vix.middleware` into packages saves a logger-only program 20 496 B (542 432 vs 562 928). | `v -prod -o <bin> main.v` |
-| E140 | The startup index serves a 760 B file in 671 ns against 5205 for a per-request lookup and 131 for no middleware; indexing costs 4473 ns and 700 B per file. | `VIX_BENCH=1 v -prod -stats test middleware/staticfiles/static_bench_test.v` |
+| E140 | The startup index serves a 760 B file in 763 ns against 5397 for a per-request lookup and 154 for no mount; indexing costs 2278 ns and 671 B per file. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 | E141 | zstd encodes the 760 B asset in 1227 ns against gzip's 8762, but the whole request only drops 178 413 → 171 640 (4%). Importing `compress.zstd` adds 451 136 B; dropping the gzip import shrank a mount by 38 368 B. | same as E140 |
 | E142 | A pre-compressed sidecar costs one `lstat`: 6528 vs 5148 ns without the index, 1115 vs 666 with it. Indexing 1000 files costs 2233 ns / 663 B each, 7246 / 704 with sidecars. | same as E140 |
 | E143 | The commit mark costs 8 B: `sizeof(Response)` 128 B, `sizeof(Ctx)` 384 B, `Request` 256, `Reply` 64. | `v -prod run benchmarks/ctx.v` |
@@ -182,7 +182,7 @@ that added it — this file keeps the decision, the number and the command that 
 | E146 | A CORS grant costs 56 ns and no allocation; an echoed origin 109 ns / 32 B; a granted preflight 482.8 vs 177.0 for the automatic `OPTIONS`. | `VIX_BENCH=1 v -prod -stats test middleware/cors/cors_bench_test.v` |
 | E147 | `BodySource` costs 16 B in `RawRequest` (264 B) and nothing in `Ctx`; a 1 KiB buffered body 107–117 ns, a streamed one 686–737 *(superseded by E148)*. | `VIX_BENCH=1 v -prod test query_bench_test.v` |
 | E148 | A streamed body costs one copy: 64 KiB in 1629–2333 ns (one piece) or 2692–3428 (4 KiB pieces), against 1772–2427 buffered; chunked with no length 5991–7385; `io.read_all` 8337–9896; chunk-wise consumption 1593–1889. | same as E147 |
-| E149 | The in-place `Accept-Encoding` scan costs 39 ns and 0 B for the browser value against 475 ns and 544 B split; a coded answer from the index drops 1115 → 871 ns. | `VIX_BENCH=1 v -prod -stats test middleware/staticfiles/static_bench_test.v` |
+| E149 | The in-place `Accept-Encoding` scan costs 39 ns and 0 B for the browser value against 475 ns and 544 B split; a coded answer from the index drops 1115 → 871 ns. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 | E150 | A multipart body with a 64 KiB upload: parser 1.80–1.83 µs / 416 B, `Request.multipart()` 3.40–3.88 µs / 496 B; streamed 11.1–11.4 µs *(superseded by E152)*; the first version allocated 1072/1136 B. | `VIX_BENCH=1 v -prod -stats test multipart_bench_test.v` |
 | E151 | The drain contract costs one word: `RawRequest` 272 B, `serve_into` 197–199 ns, `Ctx` unchanged. | `v -prod run benchmarks/dispatch.v` |
 | E152 | A streamed multipart body is parsed without holding it: 11.7–12.6 µs / 206 KB for a 64 KiB upload in 4 KiB pieces (13% over the previous path); buffered 3.66–3.83 µs / 1008 B; a spilled file part 379–382 µs / 75.5 KB. `RawRequest` 320 B. | same as E150 |
@@ -227,7 +227,7 @@ that added it — this file keeps the decision, the number and the command that 
 | D12 | *(superseded by D25)* Typed extractors in an opt-in `extract` module. | |
 | D13 | *(superseded by D92)* Response API is builders plus chainable `.header()`/`.cookie()`/`.status()`. | |
 | D14 | *(amended by D66, D80, D113)* Errors: `HttpError{status, code, kind, message}`, `Accept` negotiation (problem+json, HTML, text), dev shows the message and prod the code, custom `error_handler`/`on_status`, anything else is a 500. | author |
-| D15 | Static files are the framework's own middleware: mime, ETag, `Last-Modified`, `Range`, compression, traversal guard. | author |
+| D15 | *(superseded by D168)* Static files are the framework's own middleware: mime, ETag, `Last-Modified`, `Range`, compression, traversal guard. | author |
 | D16 | The in-process client is the primary test layer; socket tests only for adapters and wire behaviour. | E18 |
 | D17 | `Ctx` is per-request and never shared; `App` is thread-safe or read-only after startup; no globals, no hidden pool; correctness never depends on pooling. | E19 |
 | D18 | *(the `reuse_ctx` knob is removed by D93)* `Ctx.reset()` is core API and reuse is opt-in; correctness must not depend on either mode. | E19, R2 |
@@ -313,17 +313,17 @@ that added it — this file keeps the decision, the number and the command that 
 | D98 | *(amended by D99)* The finished answer is `Reply`; `Response` is left for the live response half. | a handler never returned `Response` |
 | D99 | `Ctx` is two named halves, `req Request` and `resp Response`; lifecycle accessors stay on `Ctx`. | the direction becomes structural, and the split is layout-neutral (E128) |
 | D100 | Request scratch is keyed per middleware (`ScratchKey`), leased per request and resets itself through `Resettable`. | E129–E132 |
-| D101 | *(the name and the `gzip bool` are superseded by D107 and D111)* The static middleware owns the representation and the conditional request, not the framing: `Range` stays with the adapter. | the middleware owns the `stat` that produced the validators; one implementation of range framing |
+| D101 | *(the name and the `gzip bool` are superseded by D107 and D111; the middleware form by D168)* The static mount owns the representation and the conditional request, not the framing: `Range` stays with the adapter. | the mount owns the `stat` that produced the validators; one implementation of range framing |
 | D102 | `write_file` honours `If-Range`: a range is answered only against the validator the client holds, strongly compared. | a resumed download of a changed file otherwise corrupts silently |
 | D103 | The pure URL primitives live in `vix.url`; the scanners that read borrowed bytes stay private in `vix`. | three modules had drifted into three hex decoders |
 | D104 | The media-type table lives in the core as `vix.mime_for`. | two byte-identical copies could drift |
 | D105 | The chain element is `Middleware` and the per-request scratch is `scratch`. | the Go canon; `worker` was wrong twice over |
 | D106 | *(the factory name is superseded by D107; the chain clauses by D115)* The logger is a middleware with a function sink, and its route id is the matched pattern. | a flat record plus a sink: the framework decides the fields, the caller the format |
-| D107 | Each middleware is its own package under `middleware/`, named after the concern, and its factory drops the prefix (`logger.new`, `staticfiles.serve`). | one module compiled every middleware into every importer: 20 496 B for a logger-only program (E139) |
-| D108 | `staticfiles.serve_file` writes the validators for a file a handler names and resolves no path. | a mount cannot express one file; a route already names it |
+| D107 | Each middleware is its own package under `middleware/`, named after the concern, and its factory drops the prefix (`logger.new`, `cors.new`). | one module compiled every middleware into every importer: 20 496 B for a logger-only program (E139) |
+| D108 | `assets.serve_file` writes the validators for a file a handler names and resolves no path. | a mount cannot express one file; a route already names it |
 | D109 | A static mount can be indexed once at registration (`StaticOpts.scan`); the index is the only lookup and is a snapshot. | E140 |
 | D110 | `StaticOpts.skip_hidden` refuses a dot segment in both lookup modes and filters nothing else; off by default. | veb silently drops extensionless files; `/.well-known/` is legitimate |
-| D111 | `StaticOpts.encoders []Encoder` replaces `gzip bool`; the middleware imports no codec; compression stays off by default. | the framework links nothing and the caller decides what to carry (E141) |
+| D111 | `StaticOpts.encoders []Encoder` replaces `gzip bool`; the mount imports no codec; compression stays off by default. | the framework links nothing and the caller decides what to carry (E141) |
 | D112 | A mount can answer from a pre-compressed sidecar (`StaticOpts.precompressed`), chosen before an encoder, never for a `Range`. | one `lstat` against a per-request encode (E142) |
 | D113 | *(the placement clause is superseded by D115)* Panic recovery stays in the dispatcher; there is no `recover` middleware package. | `fasthttp` recovers nothing and a middleware never sees a 404 or a limit rejection |
 | D114 | `middleware/request_id/` gives every request an id from `vix.uuidv7` and commits the response header so an error render keeps it. | E143, E144 |
@@ -378,6 +378,7 @@ that added it — this file keeps the decision, the number and the command that 
 | D163 | Config is a convention, not a module: one `fn config() !vix.Options` per application plus `Options.from_env`. | a config module would invent a schema every application translates from |
 | D166 | A session id is a bearer token: random, deleted on rotation, swept when expired, `previous_secrets` for a secret rotation, and `Vary: Cookie` on a session-dependent response. | a clock-derived id is a number an attacker guesses; a cacheable session page leaks between clients |
 | D167 | `ws.broadcast` frames a message once and publishes it to a topic. | `Hub.publish` fans out bytes, not messages, and the example shipped that bug once |
+| D168 | Static files are routes: `assets.mount` registers `GET`/`HEAD` `prefix/{*path}` and the router owns the matching; a miss is the mount's 404, and `assets.handler(prefix, opts, fallback)` is the primitive a SPA uses to serve its index for an unknown path. | a mount is a set of routes; a pre-router middleware duplicated matching and ran on every request |
 
 ---
 

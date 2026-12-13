@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**118 tasks** — 106 done, 9 open, 1 deferred, 2 removed.
+**119 tasks** — 107 done, 9 open, 1 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -239,8 +239,8 @@ The tasks are kept as the record of the plan; the shape moves to the backlog as 
 
 ### Phase 6 — Middleware
 
-- [x] **6.1 `staticfiles/`** — validators, `304`, traversal guard, falls through; `Range` stays
-  with the adapter (D15, D101, D102, E134, E136)
+- [x] **6.1 `plugin/assets/`** — validators, `304`, traversal guard; the middleware form is
+  superseded by the route mount (D15, D101, D102, D168, E134, E136)
 - [x] **6.2 `logger/`** — flat `LogEntry`, function sink, the route pattern as id
   (D39, D106, E137, E138)
 - [-] **6.3 `recover/`** — removed, superseded by D113
@@ -249,14 +249,16 @@ The tasks are kept as the record of the plan; the shape moves to the backlog as 
   (D115–D121, E145)
 - [x] **6.4c `cors/`** — grant on every answer, preflight answered before the match (D122, E146)
 - [x] **6.4d `timeout/`** — narrows the deadline, the dispatcher renders the 504 (D123)
-- [x] **6.5 `staticfiles.serve_file`** — cache layer for a file a handler names (D108)
-- [x] **6.6 `staticfiles`: the startup index** — `scan: true`, 671 against 5205 ns (D109, E140)
-- [x] **6.7 `staticfiles`: hidden names** — dot segments refused, extensionless files served
+- [x] **6.5 `assets.serve_file`** — cache layer for a file a handler names (D108)
+- [x] **6.6 `assets`: the startup index** — `scan: true`, 671 against 5205 ns (D109, E140)
+- [x] **6.7 `assets`: hidden names** — dot segments refused, extensionless files served
   (D110)
-- [x] **6.8 `staticfiles`: caller-supplied encoders** — any coding, no codec imported
+- [x] **6.8 `assets`: caller-supplied encoders** — any coding, no codec imported
   (D111, E141)
-- [x] **6.9 `staticfiles`: pre-compressed sidecars** — one `lstat` (D112, E142)
-- [x] **6.10 `staticfiles`: allocation-free `Accept-Encoding`** — 39 ns and 0 B (E149)
+- [x] **6.9 `assets`: pre-compressed sidecars** — one `lstat` (D112, E142)
+- [x] **6.10 `assets`: allocation-free `Accept-Encoding`** — 39 ns and 0 B (E149)
+- [x] **6.11 `assets.mount` and `assets.handler`** — route mount with a SPA fallback; no
+  pre-router middleware (D168, E140)
 
 ### Phase 6b — Request body
 

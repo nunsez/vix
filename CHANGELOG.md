@@ -15,12 +15,12 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   termination handler raises an atomic flag and writes one byte into it, and the watcher
   blocks on the read end, so a shutdown starts immediately and an idle process wakes no
   timer.
-
-### Documentation
-
-- `staticfiles.StaticOpts.prefix` and `serve` state the cost of a root mount: without a
-  prefix and without `scan` the middleware probes the filesystem for every `GET` and
-  `HEAD`, which is cheap on a local disk and expensive on a network or virtiofs root.
+- **Static files are a route plugin.** `vix.middleware.staticfiles` is now
+  `vix.plugin.assets`: `assets.mount` registers `GET` and `HEAD` on `prefix/{*path}` and
+  lets the router own the matching, while `assets.handler(prefix, opts, fallback)` is the
+  primitive a single-page application uses to serve its index for an unknown path. The
+  pre-router `serve` middleware and `StaticOpts.prefix` are removed; `assets.serve_file`
+  is unchanged.
 
 ## [0.1.0] - 2026-12-12
 

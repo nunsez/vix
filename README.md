@@ -513,8 +513,8 @@ the router.
 
 `0.1.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
 body, limits, shutdown and the in-process test client), the `fasthttp` adapter (serializer,
-file and stream responses, the request arena), eight middleware packages (static files,
-logger, request ids, CORS, timeout, session, CSRF, auth), the worker pool and the
+file and stream responses, the request arena), seven middleware packages (logger, request ids, CORS, timeout, session, CSRF, auth), the
+`assets` plugin for static files, the worker pool and the
 long-lived-connection runtimes (`vix.rt`, `vix.hub` with the `ws` and `sse` plugins) are
 implemented, and every example builds. `CHANGELOG.md` records the release; the constraints
 that matter are in *Things that bite*, and the deferred work is in the `v0.2` backlog of

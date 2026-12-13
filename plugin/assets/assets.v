@@ -1,4 +1,4 @@
-module staticfiles
+module assets
 
 import os
 import strconv
@@ -7,25 +7,25 @@ import vix
 import vix.url
 
 // compress_min_size is the smallest file worth compressing. Below it the framing of a
-// coding costs more than it saves, so the middleware serves the file as it is.
+// coding costs more than it saves, so the mount serves the file as it is.
 const compress_min_size = 256
 
-// compress_max_size is the largest file the middleware compresses. Above it a request
-// would read the whole file into memory and encode it on every hit, so the middleware
+// compress_max_size is the largest file the mount compresses. Above it a request
+// would read the whole file into memory and encode it on every hit, so the mount
 // serves the file as it is; a directory of large assets ships pre-compressed files.
 const compress_max_size = 8_388_608
 
-// Encoder is one HTTP content coding the middleware can answer with. `name` is the
+// Encoder is one HTTP content coding the mount can answer with. `name` is the
 // token the request asks for and the value of the `Content-Encoding` header the answer
-// carries; `encode` turns the bytes of a file into the body. The middleware imports no
+// carries; `encode` turns the bytes of a file into the body. The mount imports no
 // codec at all, so a program that compresses supplies the one it wants and is the only
 // one that links it:
 //
-//	staticfiles.serve(root: 'public', encoders: [
-//		staticfiles.Encoder{'zstd', fn (b []u8) ![]u8 {
+//	assets.mount(mut r, '/assets', root: 'public', encoders: [
+//		assets.Encoder{'zstd', fn (b []u8) ![]u8 {
 //			return zstd.compress(b)
 //		}},
-//		staticfiles.Encoder{'gzip', gzip.compress},
+//		assets.Encoder{'gzip', gzip.compress},
 //	])!
 pub struct Encoder {
 pub:
@@ -56,23 +56,14 @@ struct Variant {
 	encoding string
 }
 
-// StaticOpts configures the static-file middleware. `root` is required; every other
-// field has a default, and a caller names only the fields it changes.
+// StaticOpts configures a static mount. `root` is required; every other field has
+// a default, and a caller names only the fields it changes.
 @[params]
 pub struct StaticOpts {
 pub:
-	// root is the directory the middleware serves from. It is resolved once, when the
-	// middleware is built, and a root that is not an existing directory is an error.
+	// root is the directory the mount serves from. It is resolved once, when the
+	// mount is built, and a root that is not an existing directory is an error.
 	root string
-	// prefix is the URL prefix the middleware answers under, such as `/assets`. It is
-	// stripped from the request path before the file is looked up, so a request
-	// for `/assets/app.css` reads `<root>/app.css`. An empty prefix serves the
-	// root at the application root, which is the expensive form: every `GET` and
-	// `HEAD` of the application may name a file, so the middleware probes the
-	// filesystem once per request. A prefix costs a string compare and `scan`
-	// costs a map lookup instead, and a mount whose root lives on a network or
-	// virtiofs filesystem wants one of them.
-	prefix string
 	// index is the file served for a request that names a directory. An empty
 	// value disables directory requests instead of listing them.
 	index string = 'index.html'
@@ -84,7 +75,7 @@ pub:
 	// by default, because compression runs per request: pre-compress large assets instead
 	// of enabling it for a directory of them. A coding the request rates higher wins
 	// regardless of the order, so a list is also how a mount offers zstd with a gzip
-	// fallback. The middleware imports no codec, so even gzip is supplied here:
+	// fallback. The mount imports no codec, so even gzip is supplied here:
 	// `Encoder{'gzip', gzip.compress}`.
 	encoders []Encoder
 	// precompressed lists the content codings the mount looks for in a file next to the
@@ -93,10 +84,10 @@ pub:
 	// that exists was put there on purpose, so the compressible-media-type guard that
 	// protects an encoder does not apply. A `Range` request always gets the original.
 	precompressed []Precompressed
-	// scan builds the URL-to-file index once, when the middleware is built, instead of
+	// scan builds the URL-to-file index once, when the mount is built, instead of
 	// looking the file up on every request. A hit then costs one map lookup and a
 	// miss costs none, with no `stat` and no `real_path`; the price is a snapshot:
-	// a file added after the middleware was built is not served, and a file replaced
+	// a file added after the mount was built is not served, and a file replaced
 	// on disk keeps the validators it had at startup until the process restarts.
 	scan bool
 	// skip_hidden refuses every path segment that starts with a dot, so a `.env` or a
@@ -120,7 +111,7 @@ struct StaticConfig {
 	scan          bool
 	skip_hidden   bool
 mut:
-	// paths is the index `scan` builds, filled once before the middleware is returned
+	// paths is the index `scan` builds, filled once before the handler is returned
 	// and read-only from then on.
 	paths map[string]ServedFile
 	// variants holds the pre-compressed sidecar of an indexed file, keyed by the same
@@ -129,13 +120,23 @@ mut:
 	variants map[string][]Variant
 }
 
-// serve returns a middleware that answers a `GET` or `HEAD` request with a file
-// under `opts.root`. It serves a file only: a path that resolves outside the
-// root, a missing file, a directory without an `index` and a request for any
-// other method fall through to the next handler, so the middleware never hides a route
-// behind a 404 of its own.
+// handler prepares the mount once — the resolved root, the index `scan` builds and
+// the validated options — and returns the route handler that serves it. A request
+// no file matches is answered by `fallback`, which is how a single-page application
+// serves its index for every client-side route:
 //
-// The middleware answers a conditional request with a `304`, and leaves a byte range to
+//	spa := assets.handler('', root: 'public', fallback: fn (mut c vix.Ctx) ! {
+//		c.resp.set_header(.content_type, 'text/html; charset=utf-8')!
+//		c.resp.text(index_html)
+//	})!
+//	r.get('/{*path}', spa)!
+//	r.head('/{*path}', spa)!
+//
+// `prefix` is the URL prefix the handler answers under and is stripped before the
+// lookup, so `/assets/app.css` reads `<root>/app.css`. An empty prefix serves the
+// root at the application root.
+//
+// The handler answers a conditional request with a `304`, and leaves a byte range to
 // the adapter: a `File` body is what the adapter ranges, so a `206` costs no read
 // here and a `HEAD` costs no read at all. A multi-range or malformed `Range`
 // header is ignored by the adapter, and a range request is never compressed. A
@@ -143,56 +144,85 @@ mut:
 // slashed path, so a relative link inside the index resolves against the directory.
 // A whole file is served as a `vix.File`, so the adapter sends it with sendfile; a
 // compressed body is read into memory.
+pub fn handler(prefix string, opts StaticOpts, fallback vix.Handler) !vix.Handler {
+	cfg := static_config(prefix, opts)!
+	return fn [cfg, fallback] (mut c vix.Ctx) ! {
+		if static_serve(mut c, cfg)! {
+			return
+		}
+		fallback(mut c)!
+	}
+}
+
+// mount registers `GET` and `HEAD` on `prefix/{*path}` for the files under
+// `opts.root`; a request no file matches is a `404`. The router owns the matching,
+// so a request outside the prefix never reaches the mount, and a `POST` to a
+// mounted path is the router's `405`.
 //
-// A mount installed with `App.use` runs before the dispatcher and sees every
-// request, so no route is needed behind it: a hit is answered by the middleware and
-// a miss falls through to the router's 404. Installed on a group or a route, a
-// middleware runs only for a matched route, so the mount needs a catch-all route
-// registered for both methods the middleware answers — the router does not route a
-// `HEAD` to the `GET` route of the same path:
+//	assets.mount(mut r, '/assets', root: 'static', max_age: 3600)!
 //
-//	app.use(staticfiles.serve(root: 'public')!)
-//
-// Mount a tree per top-level directory rather than at the application root when the
-// URLs allow it: a prefixed mount rejects a path outside its prefix before it touches
-// the disk, while a root mount has to ask the filesystem about every request.
-pub fn serve(opts StaticOpts) !vix.Middleware {
+// The router does not route a `HEAD` to the `GET` route of the same path, so the
+// mount registers both methods.
+pub fn mount(mut r vix.Router, prefix string, opts StaticOpts) ! {
+	normalized := static_prefix(prefix)!
+	h := handler(normalized, opts, static_not_found)!
+	pattern := if normalized == '' { '/{*path}' } else { '${normalized}/{*path}' }
+	r.get(pattern, h)!
+	r.head(pattern, h)!
+}
+
+// static_not_found is the fallback of mount: a path the mount owns but no file
+// matches is a 404 of the mount, not the router's.
+fn static_not_found(mut _ vix.Ctx) ! {
+	return vix.fail(status: 404, code: 'not_found', message: 'not found')
+}
+
+// static_prefix validates and normalizes a mount prefix: it must start with `/`,
+// and a trailing slash is stripped so `prefix/{*path}` never doubles it. An empty
+// prefix is the application root.
+fn static_prefix(prefix string) !string {
+	if prefix == '' {
+		return ''
+	}
+	if !prefix.starts_with('/') {
+		return error('vix.plugin.assets: the static prefix "${prefix}" must start with "/"')
+	}
+	return prefix.trim_right('/')
+}
+
+// static_config validates the options and resolves them into the read-only
+// configuration a handler captures: the absolute root, the separator-terminated
+// containment prefix and, with `scan`, the URL-to-file index.
+fn static_config(prefix string, opts StaticOpts) !StaticConfig {
 	if opts.root == '' {
-		return error('vix.middleware.staticfiles: a static root is required')
+		return error('vix.plugin.assets: a static root is required')
 	}
 	if !os.is_dir(opts.root) {
-		return error('vix.middleware.staticfiles: static root "${opts.root}" is not a directory')
+		return error('vix.plugin.assets: static root "${opts.root}" is not a directory')
 	}
 	root := os.real_path(opts.root)
-	mut prefix := opts.prefix
-	if prefix != '' {
-		if !prefix.starts_with('/') {
-			return error('vix.middleware.staticfiles: the static prefix "${prefix}" must start with "/"')
-		}
-		prefix = prefix.trim_right('/')
-	}
 	sep := os.path_separator
 	for encoder in opts.encoders {
 		if encoder.name == '' {
-			return error('vix.middleware.staticfiles: an encoder needs a name')
+			return error('vix.plugin.assets: an encoder needs a name')
 		}
 	}
 	for coding in opts.precompressed {
 		if coding.name == '' {
-			return error('vix.middleware.staticfiles: a pre-compressed coding needs a name')
+			return error('vix.plugin.assets: a pre-compressed coding needs a name')
 		}
 		if coding.suffix.len < 2 || !coding.suffix.starts_with('.') {
-			return error('vix.middleware.staticfiles: the suffix "${coding.suffix}" must start with "." and name an extension')
+			return error('vix.plugin.assets: the suffix "${coding.suffix}" must start with "." and name an extension')
 		}
 		if coding.suffix.contains('/') || coding.suffix.contains('\\')
 			|| coding.suffix.contains('\x00') {
-			return error('vix.middleware.staticfiles: the suffix "${coding.suffix}" must not contain a separator')
+			return error('vix.plugin.assets: the suffix "${coding.suffix}" must not contain a separator')
 		}
 	}
 	mut cfg := StaticConfig{
 		root:          root
 		dir_prefix:    if root.ends_with(sep) { root } else { root + sep }
-		prefix:        prefix
+		prefix:        static_prefix(prefix)!
 		index:         opts.index
 		max_age:       opts.max_age
 		encoders:      opts.encoders
@@ -203,14 +233,7 @@ pub fn serve(opts StaticOpts) !vix.Middleware {
 	if opts.scan {
 		static_scan(mut cfg)!
 	}
-	return fn [cfg] (next vix.Handler) vix.Handler {
-		return fn [cfg, next] (mut c vix.Ctx) ! {
-			if static_serve(mut c, cfg)! {
-				return
-			}
-			next(mut c)!
-		}
-	}
+	return cfg
 }
 
 // FileOpts configures serve_file.
@@ -234,14 +257,14 @@ pub struct FileOpts {
 // itself.
 //
 //	r.get('/favicon.ico', fn (mut c vix.Ctx) ! {
-//		staticfiles.serve_file(mut c, 'public/favicon.ico', max_age: 3600)!
+//		assets.serve_file(mut c, 'public/favicon.ico', max_age: 3600)!
 //	})!
 pub fn serve_file(mut c vix.Ctx, path string, opts FileOpts) ! {
 	info := os.stat(path) or {
-		return error('vix.middleware.staticfiles: cannot read "${path}": ${err.msg()}')
+		return error('vix.plugin.assets: cannot read "${path}": ${err.msg()}')
 	}
 	if info.get_filetype() != .regular {
-		return error('vix.middleware.staticfiles: "${path}" is not a regular file')
+		return error('vix.plugin.assets: "${path}" is not a regular file')
 	}
 	etag := static_etag(info.size, info.mtime)
 	c.resp.set_header(.etag, etag)!
@@ -261,7 +284,7 @@ pub fn serve_file(mut c vix.Ctx, path string, opts FileOpts) ! {
 
 // static_serve answers the request from a file under the configured root and
 // reports whether it did. A `false` leaves the context untouched, so the next
-// handler answers the request as if the middleware were not there.
+// handler answers the request as if the mount were not there.
 fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	method := c.req.method()
 	if method != .get && method != .head {
@@ -309,7 +332,7 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	c.resp.set_header(.content_type, mime)!
 	// A range belongs to the adapter: it owns the framing of a `File` body, answers
 	// a satisfiable range with a `206` and an unsatisfiable one with a `416`, and
-	// writes a `HEAD` head without reading the slice. The middleware only decides that the
+	// writes a `HEAD` head without reading the slice. The mount only decides that the
 	// answer is the file itself, so a range request is never compressed.
 	if c.req.header(.range) != '' {
 		c.resp.file(file.path)
@@ -351,7 +374,7 @@ struct ServedFile {
 }
 
 // static_relative strips the mount prefix from the raw request path. A request
-// outside the prefix is not this middleware's, and neither is the bare prefix without a
+// outside the prefix is not this mount's, and neither is the bare prefix without a
 // trailing slash.
 fn static_relative(raw string, prefix string) ?string {
 	if prefix == '' {
@@ -435,7 +458,7 @@ fn static_scan(mut cfg StaticConfig) ! {
 fn static_scan_dir(mut cfg StaticConfig, rel string) ! {
 	dir := cfg.root + rel
 	names := os.ls(dir) or {
-		return error('vix.middleware.staticfiles: cannot list "${dir}" while building the index: ${err.msg()}')
+		return error('vix.plugin.assets: cannot list "${dir}" while building the index: ${err.msg()}')
 	}
 	for name in names {
 		if cfg.skip_hidden && name.starts_with('.') {
