@@ -24,6 +24,9 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 - **`Request.form_value` and `form_int`.** The single-field fast path scans a urlencoded
   body in place and copies only the matched value; `FormValue` keeps an absent field
   (`none`) apart from an empty one (`some('')`). `form()` stays the bulk accessor.
+- **Typed accessors answer a client typo with a 400.** `query_int`, `param_int`,
+  `param_i64` and `form_int` return an `HttpError` (`invalid_query`, `invalid_path`,
+  `invalid_form`) instead of a plain error that rendered as a 500.
 
 ## [0.1.0] - 2026-12-12
 

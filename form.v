@@ -108,14 +108,16 @@ pub fn (mut c Request) form_value(name string) !FormValue {
 	return FormValue{}
 }
 
-// form_int parses one field strictly. A missing, empty or malformed value is an
-// error; it is never a silent zero.
+// form_int parses one field strictly. A missing, empty or malformed value is a
+// `400 invalid_form`; it is never a silent zero.
 pub fn (mut c Request) form_int(name string) !int {
-	value := c.form_value(name)!.value or { return vix_error(missing_param('form', name)) }
+	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
 	if value == '' {
-		return vix_error(missing_param('form', name))
+		return missing_param_error('form', name)
 	}
-	return int(strconv.parse_int(value, 10, 32)!)
+	return int(strconv.parse_int(value, 10, 32) or {
+		return invalid_param('form', name, 'an integer')
+	})
 }
 
 // find_form_value scans a urlencoded body for the first pair named `name` and

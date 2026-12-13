@@ -223,13 +223,15 @@ pub fn (c &Request) query(name string) string {
 }
 
 // query_int parses a query parameter strictly. A missing, empty or malformed
-// value is an error; it is never a silent zero.
+// value is a `400 invalid_query`; it is never a silent zero.
 pub fn (c &Request) query_int(name string) !int {
 	s := c.query(name)
 	if s == '' {
-		return vix_error(missing_param('query', name))
+		return missing_param_error('query', name)
 	}
-	return int(strconv.parse_int(s, 10, 32)!)
+	return int(strconv.parse_int(s, 10, 32) or {
+		return invalid_param('query', name, 'an integer')
+	})
 }
 
 // query_string returns the whole raw query, copied. A request without a query
@@ -285,22 +287,27 @@ pub fn (c &Request) param(name string) string {
 }
 
 // param_int parses a path parameter strictly. A missing, empty or malformed
-// value is an error; it is never a silent zero.
+// value is a `400 invalid_path`; it is never a silent zero.
 pub fn (c &Request) param_int(name string) !int {
 	s := c.param(name)
 	if s == '' {
-		return vix_error(missing_param('path', name))
+		return missing_param_error('path', name)
 	}
-	return int(strconv.parse_int(s, 10, 32)!)
+	return int(strconv.parse_int(s, 10, 32) or {
+		return invalid_param('path', name, 'an integer')
+	})
 }
 
-// param_i64 parses a path parameter strictly as a 64-bit integer.
+// param_i64 parses a path parameter strictly as a 64-bit integer. A missing,
+// empty or malformed value is a `400 invalid_path`.
 pub fn (c &Request) param_i64(name string) !i64 {
 	s := c.param(name)
 	if s == '' {
-		return vix_error(missing_param('path', name))
+		return missing_param_error('path', name)
 	}
-	return strconv.parse_int(s, 10, 64)
+	return strconv.parse_int(s, 10, 64) or {
+		return invalid_param('path', name, 'a 64-bit integer')
+	}
 }
 
 // header returns the value of a request header by its known name. It is

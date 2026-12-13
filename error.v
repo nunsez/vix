@@ -19,6 +19,26 @@ fn vix_error(msg string) IError {
 	return error(err_prefix + msg)
 }
 
+// invalid_param builds the 400 a typed accessor returns when a client value is
+// missing, empty or malformed. `kind` is the source: `query`, `path` or `form`.
+// The code is derived from it, so a client can tell which input was wrong.
+fn invalid_param(kind string, name string, want string) HttpError {
+	return fail(
+		status:  400
+		code:    'invalid_${kind}'
+		message: '${kind} parameter "${name}" must be ${want}'
+	)
+}
+
+// missing_param_error is invalid_param for a missing or empty value.
+fn missing_param_error(kind string, name string) HttpError {
+	return fail(
+		status:  400
+		code:    'invalid_${kind}'
+		message: missing_param(kind, name)
+	)
+}
+
 // Env is the run mode that decides how much of an error reaches the client.
 // `dev` shows the message, `prod` keeps only the status and the code.
 pub enum Env {

@@ -204,13 +204,28 @@ fn test_form_int_parses_strictly() {
 	mut c := form_ctx('application/x-www-form-urlencoded', 'n=42&neg=-7&bad=2abc&empty=')
 	assert c.req.form_int('n')! == 42
 	assert c.req.form_int('neg')! == -7
-	if _ := c.req.form_int('bad') {
-		assert false, 'a malformed int must be an error'
+	mut failed := false
+	c.req.form_int('bad') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
 	}
-	if _ := c.req.form_int('empty') {
-		assert false, 'an empty int must be an error'
+	assert failed, 'a malformed int must be an error'
+	failed = false
+	c.req.form_int('empty') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
 	}
-	if _ := c.req.form_int('missing') {
-		assert false, 'a missing int must be an error'
+	assert failed, 'an empty int must be an error'
+	failed = false
+	c.req.form_int('missing') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
 	}
+	assert failed, 'a missing int must be an error'
 }

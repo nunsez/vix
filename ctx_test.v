@@ -142,7 +142,12 @@ fn test_param_int_strict() {
 	assert c.req.param_int('id')! == 42
 	assert c.req.param_i64('big')! == i64(9223372036854775807)
 	mut failed := false
-	c.req.param_int('bad') or { failed = true }
+	c.req.param_int('bad') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_path'
+	}
 	assert failed, "'12abc' must be an error, not 12"
 	failed = false
 	c.req.param_int('missing') or { failed = true }
@@ -197,19 +202,24 @@ fn test_query_int_strict() {
 	mut c := fixture(path: '/x', query: 'page=2&bad=12abc&empty=')
 	assert c.req.query_int('page')! == 2
 	mut failed := false
-	c.req.query_int('bad') or { failed = true }
+	c.req.query_int('bad') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_query'
+	}
 	assert failed, "'12abc' must be an error, not 12"
 	failed = false
 	c.req.query_int('empty') or { failed = true }
 	assert failed, 'an empty value must be an error'
 	failed = false
-	mut msg := ''
 	c.req.query_int('missing') or {
 		failed = true
-		msg = err.msg()
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_query'
 	}
 	assert failed, 'a missing parameter must be an error'
-	assert msg == 'vix: missing or empty query parameter "missing"'
 }
 
 fn test_query_string() {
