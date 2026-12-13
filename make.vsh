@@ -92,6 +92,7 @@ const bench_tests = [
 	'multipart_bench_test.v',
 	'adapter/fast/map_bench_test.v',
 	'adapter/kit/write_bench_test.v',
+	'viper/parse_bench_test.v',
 	'middleware/cors/cors_bench_test.v',
 	'middleware/logger/logger_bench_test.v',
 	'middleware/request_id/request_id_bench_test.v',

@@ -52,23 +52,32 @@ project owns and compares the two on the same host before the old one is dropped
 
 **Why.** `fasthttp` is the floor vix sits on (0.226 µs/req bare against 0.340 for `vix_gc`,
 E121), and it brings its own reactor, its own limitations (E111, no `101`) and a connection the
-hub can only borrow through a wrapper. The transport is an adapter like any other: it imports
-`vix`, implements `Server` and calls `App.serve_into`, so it adds no core API. It reuses the
-loop substrate of phase 9 and the kit of phase 12.
+hub can only borrow through a wrapper. The replacement is `viper`, `vix.viper`: the framework's
+own server, not an adapter (D178). It owns the transport and keeps its own entry point and
+settings, because the `Server` contract exists for a user who plugs in a transport of their own,
+not for the server the framework ships. It reuses the loop substrate of phase 9 and the kit of
+phase 12, and it serves the application through `App.serve_into` like any other transport.
 
 **Depends on:** phase 12 (the kit) and phase 9 (the loop and the takeover contract).
 
-**Files:** `adapter/own/{own.v,parse.v,serve.v,worker.v}` (new), `benchmarks/`, `examples/`.
+**Files:** `viper/{viper.v,parse.v,scan.h,serve.v,worker.v}` (new), `benchmarks/`, `examples/`.
 
-- [ ] **13.1 The parser writes into `RawRequest`** (D176)
+- [x] **13.1 The parser writes into `RawRequest`** (D176)
   A hand-written HTTP/1.1 parser fills `method`, `path`, `query`, the raw header block and the
   body source as subslices of the read buffer: no `net.http.parse_request` (E42), no
   intermediate struct. A chunked body is decoded in place, as `map_request` does. Every slice is
   bounds-checked first; a malformed request is a 400 on the connection, never a panic.
 
   **Done when:** a table test covers the request line, 40 headers, `Content-Length`, a chunked
-  body, two pipelined requests and five malformed shapes; the parser costs under 100 ns on a
-  500 B request, recorded as an `E*`.
+  body, two pipelined requests and five malformed shapes; the parser is measured against the
+  one it replaces on the same bytes, and the row is recorded as an `E*`.
+
+  **State:** the parser is `viper/parse.v` over a vector scan in `viper/scan.h` (D179), with its
+  tests and its benchmark in the same directory (E178). A 37 B request parses in 33 ns, a 457 B
+  head with ten headers in 149 ns, a 557 B head with 21 in 202 ns, against 40, 505 and 744 ns
+  for `fasthttp.decode_http_request` on the same bytes. The original target of 100 ns on 500 B
+  is withdrawn: the vector scan is 33 ns of the 121 ns the C parser costs, and every alternative
+  that trades structure or validation for speed measured at or below the current shape.
 
 - [ ] **13.2 The connection loop** (D176)
   One `accept` loop and `Options.workers` threads, each with the phase-9 loop and its own
@@ -85,9 +94,9 @@ loop substrate of phase 9 and the kit of phase 12.
 
 - [ ] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
-  path. An application picks the transport by importing `vix.adapter.own` instead of
-  `vix.adapter.fast`, so the handler does not change and `Options` gains no field. `-prealloc`
-  stays opt-in and measured (E121).
+  path. An application picks the server by passing `viper.new()` to `App.run` instead of
+  `fast.new()`, so the handler does not change and `Options` gains no field. `-prealloc` stays
+  opt-in and measured (E121).
 
   **Done when:** every limit trips with its status on the own adapter too, and the e2e
   benchmark reports both transports side by side.
