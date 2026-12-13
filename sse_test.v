@@ -264,6 +264,7 @@ fn test_sse_events_frames_without_a_writer_in_the_handler() {
 	})!
 	assert header_value(c.resp.headers, 'Content-Type') == 'text/event-stream'
 	assert header_value(c.resp.headers, 'Cache-Control') == 'no-cache'
+	assert header_value(c.resp.headers, 'X-Accel-Buffering') == 'no'
 	assert c.resp.content_type == '', 'the header block owns the type, got "${c.resp.content_type}"'
 	assert sse_run_producer(c.resp.snapshot()) == 'id: 1\nevent: tick\ndata: one\ndata: two\n\n: ping\n\n'
 }

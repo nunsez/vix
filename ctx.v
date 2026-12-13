@@ -30,6 +30,13 @@ pub mut:
 	// of the borrowed data. The interface value costs 16 bytes per worker and
 	// nothing per request.
 	conn Conn = Conn(unsafe { nil })
+	// remote_addr is the address the connection was accepted from, as a bare IP
+	// literal: no port and no brackets. The core never imports `net`, so the
+	// adapter fills it, and an adapter that would have to pay a syscall per request
+	// fills it only when `Options.trusted_proxy` is set, because that is the only
+	// setting that reads it. Empty means "unknown", which is what the in-process
+	// client reports unless a test names a peer.
+	remote_addr string
 	// body_taken records that the body has been handed to the handler. The body
 	// is read once, and the flag is what turns a second read into an error instead
 	// of an empty one.
@@ -380,4 +387,94 @@ pub fn (c &Request) raw_header(name string) []u8 {
 		return []u8{}
 	}
 	return find_raw_header(c.raw.headers, name) or { []u8{} }
+}
+
+// client_ip returns the address of the client that sent the request. With no
+// trusted proxy configured it is the peer the connection came from, and a
+// forwarding header is ignored, because anyone can write one.
+//
+// A peer that belongs to `Options.trusted_proxy` is a hop of the deployment, so
+// the chain it forwarded is the answer: the header is walked from the right, and
+// the first address that is not another trusted hop is the client. An
+// `X-Forwarded-For` entry that is not an address stops the walk, because the
+// left of the chain is what the client wrote. When the chain names only trusted
+// hops, `X-Real-IP` answers, and when it names nothing, the peer does.
+//
+// The answer is `none` only when there is no peer at all — the in-process client
+// without `Client.peer` — so a caller that needs a value writes
+// `c.req.client_ip() or { 'unknown' }`:
+//
+//	println('${c.req.method()} ${c.req.path()} from ${c.req.client_ip() or { 'unknown' }}')
+//
+// The accessor parses the header on every call. A handler that reads it twice
+// should keep the first answer.
+pub fn (c &Request) client_ip() ?string {
+	c.check_alive('client_ip')
+	if isnil(c.raw) {
+		return none
+	}
+	peer := c.raw.remote_addr
+	if peer == '' {
+		return none
+	}
+	app := c.app_ptr
+	if isnil(app) || !app.trusts(peer) {
+		return peer
+	}
+	if client := forwarded_client(c.raw_header('x-forwarded-for'), app.trusted) {
+		return client
+	}
+	real := trim_ows(c.raw_header('x-real-ip'))
+	if real != '' {
+		parse_ip(real) or { return peer }
+		return real
+	}
+	return peer
+}
+
+// forwarded_client walks an `X-Forwarded-For` value from the right, which is the
+// end the nearest proxy appended, and answers the first address that is not one
+// of the deployment's own hops. A value that is not an address ends the walk: the
+// entries left of the last one a proxy appended are whatever the client sent.
+fn forwarded_client(chain []u8, trusted []TrustedNet) ?string {
+	mut end := chain.len
+	for end > 0 {
+		mut start := end
+		for start > 0 && chain[start - 1] != `,` {
+			start--
+		}
+		value := trim_ows(chain[start..end])
+		end = if start > 0 { start - 1 } else { 0 }
+		addr := parse_ip(value) or { return none }
+		if !is_trusted(addr, trusted) {
+			return value
+		}
+	}
+	return none
+}
+
+// is_trusted reports whether an already parsed address belongs to one of the
+// networks. It is the compiled-list form of `App.trusts`, for a chain that has
+// been parsed once.
+fn is_trusted(addr NetAddr, trusted []TrustedNet) bool {
+	for net in trusted {
+		if net.contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// trim_ows copies a header value without the optional whitespace around it, which
+// a comma-separated list carries after every comma.
+fn trim_ows(raw []u8) string {
+	mut start := 0
+	mut end := raw.len
+	for start < end && (raw[start] == ` ` || raw[start] == `\t`) {
+		start++
+	}
+	for end > start && (raw[end - 1] == ` ` || raw[end - 1] == `\t`) {
+		end--
+	}
+	return raw[start..end].bytestr()
 }

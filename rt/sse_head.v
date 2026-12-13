@@ -30,14 +30,14 @@ fn sse_head_owned(name string) ?vix.HeaderName {
 // `Connection: close` and carries neither `Content-Length` nor chunked framing,
 // and a wrong header turns the stream into a response the client buffers.
 //
-// `headers` are appended after the three fixed ones, in order, for a header a
-// stream may add (`X-Accel-Buffering: no`, a CORS grant); a duplicate of
-// `Cache-Control` is allowed, because the stream may need `no-transform` next to
-// the fixed `no-cache`. A name or a value with `\r` or `\n` is an error, because
-// it would end the field early and inject a second one, and so is an empty name,
-// one of the headers the head owns (`Content-Type`, `Connection`,
-// `Content-Length`, `Transfer-Encoding`) and a status below 200, because a `1xx`
-// is not a final response.
+// `headers` are appended after the four fixed ones, in order, for a header a
+// stream may add (a CORS grant); a duplicate of `Cache-Control` is allowed,
+// because the stream may need `no-transform` next to the fixed `no-cache`. A name
+// or a value with `\r` or `\n` is an error, because it would end the field early
+// and inject a second one, and so is an empty name, one of the headers the head
+// owns (`Content-Type`, `Connection`, `Content-Length`, `Transfer-Encoding`,
+// `X-Accel-Buffering`) and a status below 200, because a `1xx` is not a final
+// response.
 //
 // `SSEEvent.encode_into` writes the body:
 //
@@ -62,9 +62,15 @@ pub fn sse_head(status int, headers []vix.HeaderKV) ![]u8 {
 	sse_head_line(mut out, vix.HeaderName.content_type.str(), 'text/event-stream')!
 	sse_head_line(mut out, vix.HeaderName.cache_control.str(), 'no-cache')!
 	sse_head_line(mut out, vix.HeaderName.connection.str(), 'close')!
+	// nginx buffers a response it considers small, which turns a live stream into
+	// one burst at the end. Every other proxy ignores the header.
+	sse_head_line(mut out, 'X-Accel-Buffering', 'no')!
 	for header in headers {
 		if owned := sse_head_owned(header.key) {
 			return error("rt: sse_head writes '${owned.str()}' itself")
+		}
+		if strings.equal_fold(header.key, 'x-accel-buffering') {
+			return error("rt: sse_head writes 'X-Accel-Buffering' itself")
 		}
 		sse_head_line(mut out, header.key, header.value)!
 	}

@@ -17,9 +17,9 @@ pub struct Opts {
 pub:
 	// status is the status of the stream head. It must be 200..599.
 	status int = 200
-	// headers are appended to the head after the three a stream always carries,
-	// for what a stream may add (a CORS grant, `X-Accel-Buffering: no`). A header
-	// the head owns is an error.
+	// headers are appended to the head after the four a stream always carries,
+	// for what a stream may add (a CORS grant). A header the head owns is an
+	// error.
 	headers []vix.HeaderKV
 	// topics are the hub topics the stream joins before the loop watches the
 	// connection, so a publish that races the attach is not lost.

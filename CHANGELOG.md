@@ -9,8 +9,22 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ## [Unreleased]
 
+### Added
+
+- **`Request.client_ip()` and `Options.trusted_proxy`.** The accessor answers the address of the
+  client, and the option names the networks a request may arrive through as CIDRs
+  (`['10.0.0.0/8', '::1/128']`). A peer outside the list is the client and its forwarding headers
+  are ignored; a peer inside it has its `X-Forwarded-For` chain walked from the right. A malformed
+  CIDR fails `run`. The adapter fills `RawRequest.remote_addr` only when the list is set, so a
+  deployment without a proxy pays neither the syscall nor the bytes (D172–D174, E176).
+- **`Client.peer`** on the in-process test client, so a trusted-proxy handler is tested without a
+  socket.
+
 ### Changed
 
+- **An event stream tells the proxy not to buffer it.** `Response.sse` and `rt.sse_head` write
+  `X-Accel-Buffering: no`, which nginx honours and every other proxy ignores; a caller that
+  supplies the header itself is refused instead of writing a duplicate (D175).
 - **The signal watcher blocks instead of polling.** `App.run` creates a pipe, the
   termination handler raises an atomic flag and writes one byte into it, and the watcher
   blocks on the read end, so a shutdown starts immediately and an idle process wakes no

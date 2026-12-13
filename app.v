@@ -26,7 +26,15 @@ mut:
 	opts           Options
 	limits         Limits        // resolved once, so a request reads no defaults
 	multipart      MultipartOpts // resolved once, so the parser reads no defaults
-	scratch_pool   ScratchPool
+	// trusted is the compiled `Options.trusted_proxy`: parsed once when it is
+	// configured, so a request compares bytes instead of splitting a string.
+	trusted []TrustedNet
+	// trusted_err is the first entry that did not parse. It is kept instead of
+	// returned, because `configure` has no error to return; `run` fails on it, and
+	// until then an empty `trusted` list means "trust nobody", so a broken setting
+	// fails closed instead of spoofing.
+	trusted_err  string
+	scratch_pool ScratchPool
 	// worker_pool is the pool phase 18 adds: a handler submits a blocking job to it
 	// and `stop` closes it under the same deadline as the rest of the shutdown. It
 	// is nil until `App.pool` creates it.
@@ -272,6 +280,19 @@ pub fn (mut a App) configure(opts Options) &App {
 		temp_dir:         temp_dir
 	}
 	a.multipart = a.opts.multipart.resolved()
+	if opts.trusted_proxy.len > 0 {
+		a.opts.trusted_proxy = opts.trusted_proxy.clone()
+		nets := parse_trusted(a.opts.trusted_proxy) or {
+			a.trusted_err = err.msg()
+			[]TrustedNet{}
+		}
+		a.trusted = nets
+		// parse_trusted answers one network per entry, so a shorter list is the
+		// failure the or-block already recorded.
+		if nets.len == a.opts.trusted_proxy.len {
+			a.trusted_err = ''
+		}
+	}
 	return a
 }
 
@@ -406,6 +427,9 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 // an event loop, `run` starts it before the adapter accepts and `stop` closes it
 // after the adapter stops accepting.
 pub fn (mut a App) run(server Server) ! {
+	if a.trusted_err != '' {
+		return error(a.trusted_err)
+	}
 	a.opts = a.opts.from_env()!
 	a.opts.base_url = trim_trailing_slashes(a.opts.base_url)
 	a.opts.limits = a.limits

@@ -297,10 +297,14 @@ pub fn (mut c Response) sse_events(produce SSEProducer) ! {
 }
 
 // sse_headers writes the headers every event stream carries and clears the
-// content type, which the header block now owns.
+// content type, which the header block now owns. `X-Accel-Buffering: no` is for
+// a stream behind nginx, which buffers a response it considers small; every
+// other proxy ignores an unknown header, so it is always written instead of
+// being an option a deployment forgets.
 fn (mut c Response) sse_headers() ! {
 	c.append_header(.content_type, content_type_events)!
 	c.append_header(.cache_control, 'no-cache')!
+	c.append_header_custom('X-Accel-Buffering', 'no')!
 	c.content_type = ''
 }
 

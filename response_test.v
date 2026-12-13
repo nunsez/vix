@@ -130,6 +130,7 @@ fn test_ctx_sse_sets_the_event_headers() {
 	})!
 	assert header_value(c.resp.headers, 'Content-Type') == 'text/event-stream'
 	assert header_value(c.resp.headers, 'Cache-Control') == 'no-cache'
+	assert header_value(c.resp.headers, 'X-Accel-Buffering') == 'no'
 	assert run_producer(c.resp.snapshot()) == 'data: x\n\n'
 }
 

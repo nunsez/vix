@@ -18,28 +18,28 @@ const head_cases = [
 		name:     'default'
 		status:   200
 		headers:  []vix.HeaderKV{}
-		expected: 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n'
+		expected: 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n'
 	},
 	HeadCase{
 		name:     'extra headers in order'
 		status:   503
 		headers:  [
 			vix.HeaderKV{
-				key:   'X-Accel-Buffering'
-				value: 'no'
+				key:   'X-CORS'
+				value: '*'
 			},
 			vix.HeaderKV{
 				key:   'Retry-After'
 				value: '30'
 			},
 		]
-		expected: 'HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\nRetry-After: 30\r\n\r\n'
+		expected: 'HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\nX-CORS: *\r\nRetry-After: 30\r\n\r\n'
 	},
 	HeadCase{
 		name:     'another status'
 		status:   404
 		headers:  []vix.HeaderKV{}
-		expected: 'HTTP/1.1 404 Not Found\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n'
+		expected: 'HTTP/1.1 404 Not Found\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n'
 	},
 	HeadCase{
 		name:     'extended cache control'
@@ -50,7 +50,7 @@ const head_cases = [
 				value: 'no-cache, no-transform'
 			},
 		]
-		expected: 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nCache-Control: no-cache, no-transform\r\n\r\n'
+		expected: 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\nCache-Control: no-cache, no-transform\r\n\r\n'
 	},
 ]
 
@@ -145,6 +145,11 @@ const bad_header_cases = [
 		name:  'transfer encoding'
 		key:   'Transfer-Encoding'
 		value: 'chunked'
+	},
+	BadHeaderCase{
+		name:  'accel buffering'
+		key:   'X-Accel-Buffering'
+		value: 'yes'
 	},
 ]
 

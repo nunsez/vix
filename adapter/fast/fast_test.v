@@ -212,6 +212,41 @@ fn test_an_oversized_body_is_a_413_from_the_transport() {
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
+// test_a_trusted_proxy_reads_the_peer_address proves the adapter fills the peer
+// address the core compares against `Options.trusted_proxy`. The lookup is a
+// `getpeername` syscall, so it is made only when the list is set; the peer is the
+// loopback the test dialled from, and a trusted hop that forwarded no chain is the
+// client itself.
+fn test_a_trusted_proxy_reads_the_peer_address() {
+	app := vix.new(&State{})
+	app.configure(trusted_proxy: ['127.0.0.0/8', '::1/128'])
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/ip', fn (mut c vix.Ctx) ! {
+			c.resp.text(c.req.client_ip() or { 'none' })
+		})!
+	})!
+	addr := free_addr()!
+	app.listen(addr)
+	mut done := chan string{}
+	spawn run_server(app, done)
+	if !wait_listening(addr, done)! {
+		app.stop()!
+		return
+	}
+
+	mut conn := net.dial_tcp(addr)!
+	conn.write_string('GET /ip HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	response := read_response(mut conn)!
+	conn.close()!
+	at := response.index('\r\n\r\n') or { panic('no head terminator in "${response}"') }
+	body := response[at + 4..]
+	assert body == '127.0.0.1' || body == '::1', 'expected the loopback peer, got "${body}"'
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
 // test_a_file_response_is_sent_with_its_length is the sendfile half of 5.3: the
 // head carries the size of the file on disk and the transport streams the bytes
 // after it, so a 1 MB body is never held in memory by the adapter.

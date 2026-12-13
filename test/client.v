@@ -37,6 +37,10 @@ mut:
 	// all. The client drops it after the response, which keeps it for
 	// `TestResponse.conn`.
 	conn vix.Conn = vix.Conn(unsafe { nil })
+	// remote_addr is the peer the next request reports, which is what
+	// `Request.client_ip` reads when no proxy is trusted. Empty is "no peer", the
+	// state a request that never crossed a socket has.
+	remote_addr string
 	// jar_enabled turns the cookie jar on; jar holds the cookies it keeps between
 	// requests. Both are off and empty by default.
 	jar_enabled bool
@@ -127,6 +131,19 @@ pub fn (mut c Client) attach_conn(conn vix.Conn) &Client {
 	return c
 }
 
+// peer names the address the next request was accepted from, which is what
+// `Request.client_ip` answers when no proxy is trusted and what a trusted-proxy
+// test compares against `Options.trusted_proxy`. It travels with one request,
+// like a header:
+//
+//	c.peer('10.1.2.3').header_custom('X-Forwarded-For', '203.0.113.7').get('/')
+//
+// A request sent without one has no peer, so `client_ip` answers `none`.
+pub fn (mut c Client) peer(addr string) &Client {
+	c.remote_addr = addr
+	return c
+}
+
 // stream_body delivers the body in pieces of `chunk` bytes instead of one buffer,
 // so a handler is checked against a transport that streams: the same body, the
 // same dispatch, a different `BodySource`. A non-positive size restores the
@@ -193,6 +210,7 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 		source:       source
 		header_count: c.header_count()
 		conn:         c.conn
+		remote_addr:  c.remote_addr
 	}
 	c.app.serve_into(mut c.ctx, raw)
 	response := c.ctx.resp.snapshot()
@@ -204,6 +222,7 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 	c.payload = []u8{}
 	c.stream_chunk = 0
 	c.conn = vix.Conn(unsafe { nil })
+	c.remote_addr = ''
 	return &TestResponse{
 		response: response
 		headers:  headers

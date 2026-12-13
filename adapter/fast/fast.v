@@ -42,6 +42,10 @@ pub fn new() &Fast {
 @[heap]
 struct Endpoint {
 	app &vix.App
+	// resolve_peer turns the per-request peer lookup on. It is off unless the
+	// deployment named a trusted proxy, because the lookup is a `getpeername`
+	// syscall and `Request.client_ip` is the only reader of its answer.
+	resolve_peer bool
 }
 
 // Worker is the per-worker scratch of the adapter. `fasthttp` calls `make_state`
@@ -130,6 +134,37 @@ fn make_worker() voidptr {
 	return voidptr(&Worker{})
 }
 
+// peer_addr returns the address the connection was accepted from, as a bare IP
+// literal: the core compares it against `Options.trusted_proxy`. `getpeername` is
+// a syscall, so the adapter makes it only when a trusted proxy is configured.
+//
+// `net` renders the address with its port — `1.2.3.4:1234`, `2001:db8::1:1234`,
+// and a link-local one as `[fe80::1%3]:1234` — so the port is cut off here and not
+// in the core, because the core never imports `net`. The zone of a link-local
+// address is dropped with it: a proxy is named by a routable address.
+fn peer_addr(fd int) string {
+	if fd <= 0 {
+		return ''
+	}
+	addr := net.peer_addr_from_socket_handle(fd) or { return '' }
+	rendered := addr.str()
+	if rendered.starts_with('[') {
+		end := rendered.index_u8(`]`)
+		if end < 0 {
+			return ''
+		}
+		bracketed := rendered[1..end]
+		zone := bracketed.index_u8(`%`)
+		return if zone > 0 { bracketed[..zone] } else { bracketed }
+	}
+	// The port is always last, so the last colon separates it from the literal.
+	colon := rendered.last_index_u8(`:`)
+	if colon < 0 {
+		return ''
+	}
+	return rendered[..colon]
+}
+
 // run builds the fasthttp server from the resolved options and blocks until it
 // stops. The application reaches the request handler through `user_data`, because
 // a fasthttp handler is a plain function and cannot capture a pointer.
@@ -145,7 +180,8 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	}
 	host, port := parse_addr(opts.addr)!
 	endpoint := &Endpoint{
-		app: app
+		app:          app
+		resolve_peer: opts.trusted_proxy.len > 0
 	}
 	f.endpoint = endpoint
 	config := fasthttp.ServerConfig{
@@ -208,6 +244,12 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		return .done
 	}
 	arena := kit.arena_begin()
+	// The peer lookup allocates the string `net` renders, so it runs inside the arena:
+	// under `-prealloc` an allocation outside the scope is never reclaimed, and a
+	// per-request leak is the one thing the arena exists to prevent.
+	if endpoint.resolve_peer {
+		w.raw.remote_addr = peer_addr(req.client_conn_fd)
+	}
 	mut ctx := vix.Ctx{}
 	// The header block and the request slices come from the worker, so a fresh
 	// context allocates neither. Under `-prealloc` the kit seeds nothing, because
@@ -215,6 +257,9 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	w.scratch.seed(mut ctx)
 	endpoint.app.serve_into(mut ctx, &w.raw)
 	w.scratch.store(&ctx)
+	// The address lives in the arena, so the reused request drops it before the
+	// scope is freed and the next request starts from a clean field.
+	w.raw.remote_addr = ''
 	served := &ctx
 	mode := served.resp.takeover_mode()
 	if mode != .none {
@@ -274,6 +319,9 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest, conn vix.Conn) ! {
 	buf := req.buffer
 	raw.conn = conn
+	// The peer address belongs to the connection, not to the request, so it is
+	// cleared here and filled by the caller that turned the lookup on.
+	raw.remote_addr = ''
 	raw.method = borrowed(buf, req.method)
 	target := borrowed(buf, req.path)
 	at := index_byte(target, `?`)

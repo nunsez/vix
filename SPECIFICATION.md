@@ -209,6 +209,7 @@ that added it — this file keeps the decision, the number and the command that 
 | E173 | Static guards under the route mount: `static_compressible` 3–16 ns, `static_quality` 53–58 ns (browser value) / 15–16 (`gzip`), against `gzip.compress` 8.8–9.2 µs and a whole mount request 5.28–5.4 µs. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 | E174 | The startup index serves a 760 B file in 767–771 ns against 5281–5285 for a per-request lookup and 144–149 for no mount; indexing costs 2284–2326 ns and 667–684 B per file. | `VIX_BENCH=1 v -prod -stats test plugin/assets/assets_bench_test.v` |
 | E175 | Cross-framework rerun at `662f0ff`, Linux arm64, pipelined µs/req on `/` and `/plugs`: `vfast_bare` 0.224/0.228, `vix_gc` 0.332/0.506, `vix_prealloc` 0.526/0.660, `go_fasthttp` 0.312/0.497, `veb_prealloc` 1.525/1.653, `go_nethttp` 2.490/3.136, `veb_gc` 3.416/3.810; request/response `/` in req/s: `vfast_bare` 362 136, `vix_gc` 323 851, `go_fasthttp` 270 957. The `veb` rows moved 11–16% against E121 although `veb_app.v` changed only by a rename. | `benchmarks/compare/run-linux.sh` |
+| E176 | The peer address costs 24 B of `RawRequest` — 336 → 360 B — and nothing in the hot path: `Ctx` 392 B, `Request` 264 B, `Response` 128 B unchanged. The adapter pays one `getpeername` per request and only when `Options.trusted_proxy` is set. | `v -prod run benchmarks/ctx.v` |
 
 ---
 
@@ -386,6 +387,11 @@ that added it — this file keeps the decision, the number and the command that 
 | D169 | `Request.form_value` is the single-field fast path: a urlencoded body is scanned in place and only the matched value is copied; `FormValue{value ?string}` keeps absent (`none`) and empty (`some('')`) apart. | `form()` builds the whole field list for one field (E172); `!?T` does not exist, and a `(string, bool)` tuple is a sentinel |
 | D170 | `plugin/` holds optional features that are neither a `vix.Middleware` nor a `vix.Server`: the hub protocols and the static mount. `middleware/` and `adapter/` stay interface-specific, and a root submodule is a standalone library. | `assets` is optional but plain request/response, so it fits neither bucket |
 | D171 | A typed accessor (`query_int`, `param_int`, `param_i64`, `form_int`) answers a missing, empty or malformed client value with a `400` (`invalid_query`, `invalid_path`, `invalid_form`), not a `500`. | the value comes from the client, so a `500` blames the server for a typo |
+| D172 | `Options.trusted_proxy` is a CIDR list compiled once by `configure`; a peer outside it is the client and its forwarding headers are ignored. A malformed entry fails `run` and leaves the list empty until then, so the failure closes the door instead of opening it. | anyone can write `X-Forwarded-For`; the list is what makes the header a fact |
+| D173 | `Request.client_ip()` answers the peer, the first untrusted hop of the forwarded chain, `X-Real-IP`, or `none` when the request has no peer at all. | an in-process request never crossed a socket, and an empty string is a value a caller would log |
+| D174 | The peer address reaches the core through `RawRequest.remote_addr`, and an adapter fills it only when `trusted_proxy` is set. | the lookup is a `getpeername` syscall (E176); the default deployment pays nothing for a setting it does not use |
+| D175 | Both event-stream helpers write `X-Accel-Buffering: no`, and a caller that supplies the header itself is refused. | nginx buffers a stream by default and turns it into one burst; every other proxy ignores the header |
+| D176 | The own transport is `adapter/own`: a hand-written parser that fills `RawRequest` from subslices of the read buffer, one accept loop with `Options.workers` threads on the phase-9 loop, and `Body.File` as a sendfile with an offset. TLS and HTTP/2 stay out and become separate adapters over the same `serve_into`. | `fasthttp` frames a chunked request without decoding it (E116), streams a file only from offset 0, refuses `-prealloc` on kqueue (R10) and carries a race in its BSD backend (E111) |
 
 ---
 
@@ -439,7 +445,7 @@ ship costs, and each package is an opt-in import.
 | # | Risk | Sev | State at 0.1.0 |
 | --- | --- | --- | --- |
 | R9 | A future M:N scheduler breaks every per-thread assumption at once | H | open: D65 states the obligations, and `-prealloc` degrades to unsupported instead of corrupting |
-| R10 | `-prealloc` is unsupported on the kqueue backend: the append handler gets a fresh `out` buffer per request that is never reclaimed (9.24 KB/req for a 2-byte response, 28.88 KB for 4 KB) | M | open: `fast.run` refuses the combination, the adapter's `-prealloc` tests are Linux-only; the fix is the own transport (D142) |
+| R10 | `-prealloc` is unsupported on the kqueue backend: the append handler gets a fresh `out` buffer per request that is never reclaimed (9.24 KB/req for a 2-byte response, 28.88 KB for 4 KB) | M | open: `fast.run` refuses the combination, the adapter's `-prealloc` tests are Linux-only; the fix is the own transport (D176) |
 | G5 | `HEAD` is not routed to the `GET` route of the same path | L | open: a `HEAD` route is registered explicitly; the adapter half is D85 |
 | G7 | Trailing-slash redirect defaults | L | open: an opt-in middleware, not a default |
 | G9 | An around middleware cannot change the status of a started `Stream` | L | open: documented; the pre-header half is D79 |

@@ -72,7 +72,7 @@ fn test_conn_sizes() {
 	// response grows. The request grew by the parsed-form pointer.
 	assert sizeof(Ctx) == 392
 	assert sizeof(Response) == 128
-	assert sizeof(RawRequest) == 336
+	assert sizeof(RawRequest) == 360
 	assert sizeof(Takeover) == 4
 }
 

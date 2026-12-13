@@ -419,6 +419,67 @@ process at startup instead of at the first request that needs it. A test calls t
 through the `build` it already uses, so a broken deployment fails the same way in both. See
 [`examples/config`](examples/config/main.v).
 
+## Deployment
+
+`vix` speaks plain HTTP/1.1 and terminates no TLS. Put it behind a proxy that does, and let the
+proxy own the certificate, HTTP/2 and compression. This is a decision, not a gap: TLS would put
+the handshake on the adapter's loop, and HTTP/2 is a stream where the adapter has a connection.
+
+Caddy is the shortest path — three lines get a certificate, HTTP/2 and WebSocket passthrough:
+
+```
+example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+nginx needs three settings a default server block gets wrong: the HTTP version and the upgrade
+headers for a long-lived connection, and buffering off for an event stream.
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;          # an event stream is not a document
+    proxy_read_timeout 1h;        # a quiet stream is not a dead one
+    client_max_body_size 4m;      # match Limits.max_body_size, or a 413 comes from nginx
+}
+```
+
+`proxy_buffering off` is belt and braces: `vix` already writes `X-Accel-Buffering: no` on every
+event stream, and nginx honours it.
+
+### The client address
+
+A forwarding header is what the client says about itself until the deployment says otherwise. Name
+the networks the requests arrive through, and `client_ip` reads the chain they forwarded; a peer
+outside the list is the client, and its headers are ignored.
+
+```v
+app.configure(trusted_proxy: ['10.0.0.0/8', '::1/128'])
+
+app.routes(fn (mut r vix.Router) ! {
+	r.get('/whoami', fn (mut c vix.Ctx) ! {
+		c.resp.text(c.req.client_ip() or { 'unknown' })
+	})!
+})!
+```
+
+`client_ip` answers the peer, the first hop of `X-Forwarded-For` that is not one of the named
+networks, `X-Real-IP`, or `none` when the request never crossed a socket. A malformed CIDR fails
+`run` at startup. The list has no environment variable: which proxies are trusted is a decision
+about the deployment, and a typo in a variable would trust the wrong network.
+
+One setting completes the picture: `base_url` is what `url_for` puts in front of a path, because
+the framework cannot derive the public scheme from a request that arrived over plain HTTP. A
+`Secure` cookie needs no setting of its own — the browser sees the proxy's HTTPS, and `Opts.secure`
+is already on by default.
+
 ## Background work
 
 A handler that waits on a slow call blocks a worker of the adapter for the whole call. The

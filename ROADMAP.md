@@ -1,7 +1,7 @@
 # vix — Roadmap
 
-The plan and the record of what is done. `v0.1.0` is released: phases 0–12, 14–18 and 20 are
-finished. What remains is the own transport (13), which replaces `fasthttp`; phase 19 is out
+The plan and the record of what is done. `v0.1.0` is released: phases 0–12, 14–18, 20 and 21
+are finished. What remains is the own transport (13), which replaces `fasthttp`; phase 19 is out
 of v0.1 and becomes a library over `vix.pool`.
 
 Decisions are `D*`, measured facts `E*`; both live in `SPECIFICATION.md`. A finished task is
@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**122 tasks** — 110 done, 9 open, 1 deferred, 2 removed.
+**125 tasks** — 113 done, 8 open, 2 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -27,6 +27,7 @@ regression over 20% in a benchmark blocks the change.
 | M5 Long-lived connections | 8–10 | done: takeover, `rt`, `hub`, WS, SSE |
 | M6 Own transport | 12–13 | kit done; the HTTP/1.1 transport is open |
 | M7 Ergonomics | 14–18, 20 | done except `18.4` |
+| M8 Deployment | 21 | done: the client address behind a proxy, an unbuffered event stream, the deployment docs |
 | Release | 11 | done: API review, changelog, tag, VPM |
 
 ---
@@ -50,16 +51,16 @@ regression over 20% in a benchmark blocks the change.
 project owns and compares the two on the same host before the old one is dropped.*
 
 **Why.** `fasthttp` is the floor vix sits on (0.226 µs/req bare against 0.340 for `vix_gc`,
-E121), and it brings its own reactor, its own limitations (E111, no `101`) and no path to the
-hub. The transport is an adapter like any other: it imports `vix`, implements `Server` and
-calls `App.serve_into`, so it adds no core API. It reuses the loop substrate of phase 9 and the
-kit of phase 12.
+E121), and it brings its own reactor, its own limitations (E111, no `101`) and a connection the
+hub can only borrow through a wrapper. The transport is an adapter like any other: it imports
+`vix`, implements `Server` and calls `App.serve_into`, so it adds no core API. It reuses the
+loop substrate of phase 9 and the kit of phase 12.
 
 **Depends on:** phase 12 (the kit) and phase 9 (the loop and the takeover contract).
 
 **Files:** `adapter/own/{own.v,parse.v,serve.v,worker.v}` (new), `benchmarks/`, `examples/`.
 
-- [ ] **13.1 The parser writes into `RawRequest`** (D142)
+- [ ] **13.1 The parser writes into `RawRequest`** (D176)
   A hand-written HTTP/1.1 parser fills `method`, `path`, `query`, the raw header block and the
   body source as subslices of the read buffer: no `net.http.parse_request` (E42), no
   intermediate struct. A chunked body is decoded in place, as `map_request` does. Every slice is
@@ -69,7 +70,7 @@ kit of phase 12.
   body, two pipelined requests and five malformed shapes; the parser costs under 100 ns on a
   500 B request, recorded as an `E*`.
 
-- [ ] **13.2 The connection loop** (D142)
+- [ ] **13.2 The connection loop** (D176)
   One `accept` loop and `Options.workers` threads, each with the phase-9 loop and its own
   read/write buffers: keep-alive, pipelining, `Connection: close`, idle and header timeouts. A
   response goes through the kit serializer into the connection's output buffer; `Body.File` is
@@ -80,7 +81,7 @@ kit of phase 12.
   10k requests over 64 connections recycle every buffer and leak no memory; `App.stop` drains
   within the timeout.
 
-- [ ] **13.3 Limits, shutdown and transport selection** (D142)
+- [ ] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
   path. An application picks the transport by importing `vix.adapter.own` instead of
   `vix.adapter.fast`, so the handler does not change and `Options` gains no field. `-prealloc`
@@ -89,14 +90,14 @@ kit of phase 12.
   **Done when:** every limit trips with its status on the own adapter too, and the e2e
   benchmark reports both transports side by side.
 
-- [ ] **13.4 The comparison** (D142)
+- [ ] **13.4 The comparison** (D176)
   `benchmarks/e2e.v` gains the own transport and the row is recorded against `vfast_bare`
   (0.226), `vix_gc` (0.340) and `go_fasthttp` (0.313) of E121 on the same host.
 
   **Done when:** the numbers are `E*` entries with the command and the flags, and a regression
   over 20% against the `fasthttp` adapter blocks the phase.
 
-- [ ] **13.5 TLS and HTTP/2 stay out** (D142)
+- [ ] **13.5 TLS and HTTP/2 stay out** (D176)
   Recorded, not built: TLS would wrap the `Conn` and put the handshake on the loop, and HTTP/2
   is a stream rather than a connection, so it is a separate adapter over the same `serve_into`.
 
@@ -112,7 +113,7 @@ v -prod run benchmarks/soak.v -- --seconds 60
 
 ### Phase 18 — Worker pool
 
-- [ ] **18.4 The queue depth** — *deferred indefinitely, no date*
+- [~] **18.4 The queue depth** — *deferred indefinitely, no date*
   `Pool.pending() int` — the jobs waiting plus the jobs running, so a caller can answer "shed or
   wait" before `submit` refuses the work.
 
@@ -368,6 +369,17 @@ The tasks are kept as the record of the plan; the shape moves to the backlog as 
 - [x] **12.2 The worker-buffer contract** — `kit.Worker`, `-prealloc` lifecycle in one place
   (D139, D157)
 
+### Phase 21 — Deployment behind a proxy
+
+*Post-0.1 hardening. TLS and HTTP/2 stay with the proxy (D24, D54); what the framework owes the
+deployment is the address of the client and a stream the proxy does not buffer.*
+
+- [x] **21.1 `Options.trusted_proxy` and `Request.client_ip`** — a CIDR list compiled once, the
+  chain walked from the right, a malformed entry failing `run` (D172, D173, D174, E176)
+- [x] **21.2 `X-Accel-Buffering: no` on every event stream** — both helpers, one header (D175)
+- [x] **21.3 The deployment section** — a Caddyfile, the three nginx settings a default block
+  gets wrong, and the client address (D172)
+
 ---
 
 ## v0.2 backlog
@@ -388,7 +400,7 @@ The tasks are kept as the record of the plan; the shape moves to the backlog as 
 | per-route body limit with a streaming adapter that matches before reading | D77, D82 |
 | green threads (M:N): `rt` and `hub` swap their task implementation | D65, R9, D135 |
 | ranged `File` body — a slice a handler chooses (see below) | D90, E133 |
-| own transport: TLS on the loop, HTTP/2 as a second adapter | D142, D24 |
+| own transport: TLS on the loop, HTTP/2 as a second adapter | D176, D24 |
 
 ---
 

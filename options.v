@@ -29,6 +29,19 @@ const default_shutdown_timeout = 10 * time.second
 // `workers` is resolved and passed to the adapter, but the `fasthttp` adapter
 // ignores it: its pool size is fixed by the transport. It is still resolved so an
 // adapter with a configurable pool, and the test client, see the same value.
+//
+// `trusted_proxy` names the networks a request may arrive through, as CIDRs:
+//
+//	app.configure(trusted_proxy: ['10.0.0.0/8', '2001:db8::/32'])
+//
+// A peer that is not in the list is the client, and its forwarding headers are
+// ignored — otherwise any caller could name itself. A peer that is in the list
+// is a hop of the deployment, and `Request.client_ip` reads the chain it
+// forwarded. The list has no environment variable: which proxies are trusted is
+// a decision about the deployment, not a per-host setting, and a typo in an
+// environment variable would silently trust the wrong network. A malformed entry
+// fails `App.run`, and a later `configure` replaces the list instead of adding to
+// it.
 @[params]
 pub struct Options {
 pub mut:
@@ -39,6 +52,7 @@ pub mut:
 	shutdown_timeout time.Duration
 	limits           Limits
 	multipart        MultipartOpts
+	trusted_proxy    []string
 }
 
 // from_env returns a copy of `o` with every field the code left unset — `none` for
