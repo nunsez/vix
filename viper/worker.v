@@ -41,6 +41,9 @@ mut:
 	// that arrives reuses them instead of allocating a read buffer per request.
 	free    []&LoopConn
 	next_id u64
+	// made counts the connection objects this worker allocated, so a test can see
+	// that a later connection reused the buffers of an earlier one.
+	made    int
 	stopped u64
 }
 
@@ -296,7 +299,8 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 
 // new_conn allocates a connection and the buffers it keeps for as long as the
 // worker reuses it.
-fn (w &Worker) new_conn() &LoopConn {
+fn (mut w Worker) new_conn() &LoopConn {
+	w.made++
 	return &LoopConn{
 		read:    []u8{len: w.srv.opts.read_buffer}
 		out:     []u8{cap: w.srv.opts.write_buffer}
@@ -428,16 +432,13 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 			vix.Text {
 				kit.write_response(mut c.out, &c.ctx, c.st.raw.method)
 			}
+			vix.File {
+				if !w.file(mut h, mut c) {
+					return
+				}
+			}
 			vix.Stream {
 				w.stream(mut h, mut c)
-				return
-			}
-			else {
-				w.error(mut h, mut c, vix.fail(
-					status:  500
-					code:    'unsupported_body'
-					message: 'this transport does not send file and stream bodies yet'
-				))
 				return
 			}
 		}

@@ -2,6 +2,7 @@ module viper
 
 import io
 import net
+import os
 import strconv
 import sync.stdatomic
 import time
@@ -13,6 +14,14 @@ import vix
 // pass a test the wire would fail.
 
 struct SocketApp {}
+
+// test_file_path is the file the `/file` route serves. The test writes it before
+// it asks for it, so the bytes and their length are known on both sides.
+const test_file_path = '/tmp/viper_serve_test_file.txt'
+
+// test_missing_path names a file the test never writes, so the route that serves
+// it answers the same way on every run.
+const test_missing_path = '/tmp/viper_serve_test_missing_file.txt'
 
 // socket_app returns the application the tests call: a route that answers a
 // constant, one that echoes the request body, one that sleeps and one only a HEAD
@@ -45,6 +54,21 @@ fn socket_app() !&vix.App {
 		r.get('/take', fn (mut c vix.Ctx) ! {
 			mut conn := c.takeover()!
 			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nraw!'.bytes())!
+		})!
+		r.get('/file', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.File{
+				path: test_file_path
+			}
+		})!
+		r.head('/file', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.File{
+				path: test_file_path
+			}
+		})!
+		r.get('/nofile', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.File{
+				path: test_missing_path
+			}
 		})!
 		r.get('/detach', fn (mut c vix.Ctx) ! {
 			mut conn := c.detach()!
@@ -395,6 +419,110 @@ fn test_two_workers_serve_two_requests_at_once() {
 	t.stop()!
 }
 
+// write_test_file puts a known body where the `/file` route looks for it.
+fn write_test_file() ! {
+	os.write_file(test_file_path, 'hello world')!
+}
+
+fn test_a_file_body_is_sent_with_its_length() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.head.contains('Content-Length: 11'), served.head
+	assert served.head.contains('Accept-Ranges: bytes'), served.head
+	assert served.body == 'hello world', served.body
+	// A file response leaves the connection in the loop, so the next request on it
+	// is served as usual.
+	c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
+	ok_hello(c.response(false)!)!
+	c.close()
+	t.stop()!
+}
+
+fn test_a_range_of_a_file_is_a_206() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file HTTP/1.1\r\nHost: a\r\nRange: bytes=6-10\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 206 Partial Content', served.head
+	assert served.head.contains('Content-Range: bytes 6-10/11'), served.head
+	assert served.body == 'world', served.body
+	c.close()
+	t.stop()!
+}
+
+fn test_a_suffix_range_of_a_file_is_a_206() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file HTTP/1.1\r\nHost: a\r\nRange: bytes=-5\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 206 Partial Content', served.head
+	assert served.head.contains('Content-Range: bytes 6-10/11'), served.head
+	assert served.body == 'world', served.body
+	c.close()
+	t.stop()!
+}
+
+fn test_an_unsatisfiable_range_is_a_416() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file HTTP/1.1\r\nHost: a\r\nRange: bytes=99-\r\n\r\n')!
+	served := c.response(true)!
+	assert served.status() == 'HTTP/1.1 416 Range Not Satisfiable', served.head
+	assert served.head.contains('Content-Range: bytes */11'), served.head
+	c.close()
+	t.stop()!
+}
+
+fn test_a_stale_if_range_sends_the_whole_file() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	// The handler wrote no validator, so a conditional range cannot be proven to
+	// name the same file and the whole representation answers it.
+	c.write('GET /file HTTP/1.1\r\nHost: a\r\nRange: bytes=0-4\r\nIf-Range: "v1"\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.body == 'hello world', served.body
+	c.close()
+	t.stop()!
+}
+
+fn test_a_head_of_a_file_has_no_body() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('HEAD /file HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(true)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.head.contains('Content-Length: 11'), served.head
+	c.close()
+	t.stop()!
+}
+
+fn test_a_missing_file_is_a_500() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /nofile HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 500 Internal Server Error', served.head
+	c.close()
+	t.stop()!
+}
+
 fn test_a_stream_body_is_chunked() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
@@ -434,6 +562,37 @@ fn test_a_detached_connection_stays_open() {
 	// stays open instead of an end of stream.
 	assert !c.eof(), 'a detached connection was closed by the transport'
 	c.close()
+	t.stop()!
+}
+
+fn test_a_soak_reuses_the_buffers_of_finished_connections() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 1)!
+	per_conn := 157
+	waves := 4
+	conns := 16
+	for _ in 0 .. waves {
+		mut clients := []Client{cap: conns}
+		for _ in 0 .. conns {
+			mut c := open(t.server.bound_addr())!
+			c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n'.repeat(per_conn))!
+			clients << c
+		}
+		for mut c in clients {
+			for _ in 0 .. per_conn {
+				ok_hello(c.response(false)!)!
+			}
+			c.close()
+		}
+		// The connections of this wave are finished before the next one starts, so
+		// their buffers are what the next wave reuses.
+		time.sleep(20 * time.millisecond)
+	}
+	assert t.server.live() == 0, 'a connection survived the soak'
+	// Every connection of the first wave allocated one object; the later waves
+	// reused them instead of allocating again.
+	made := t.server.workers[0].made
+	assert made <= conns, 'the soak allocated ${made} connection objects for ${conns} at a time'
 	t.stop()!
 }
 

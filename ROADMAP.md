@@ -96,8 +96,10 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   the idle and header timeouts, the connection limit, `Text` bodies and a shutdown that closes
   the idle connections and waits for the ones in flight are in `viper/{viper.v,serve.v}`, with a
   socket test per shape in `viper/serve_test.v`. A `Stream` body is framed chunked and written
-  as it is produced, a takeover and a detach hand the descriptor to the handler, and a `File`
-  body is still answered with a 500. `Options.workers` is the number
+  as it is produced, a `File` body is streamed with its `Range`, `If-Range` and `416` answers
+  (D181), a takeover and a detach hand the descriptor to the handler, and the soak runs 10k
+  requests over 64 connections with the buffers of a finished connection reused by the next
+  one. `Options.workers` is the number
   of loops, one per worker and the CPU count when unset: each loop is a `hub` and owns the
   connections it accepted, so a connection is registered on the thread that will read it and no
   state is shared between workers (D180).
