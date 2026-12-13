@@ -268,6 +268,11 @@ fn find_byte(buf []u8, from int, to int, b u8) int {
 // A request the buffer does not hold whole is a 400, so this is the entry point of a
 // caller that already has the whole request; a connection loop drives `HeadScan` and
 // `Chunked` itself and reads as it goes.
+//
+// Only the parser tests and their benchmark call it, so a build that serves requests
+// reports it as unused. `@[markused]` keeps that notice out of a user's build; the
+// attribute has no runtime effect.
+@[markused]
 fn parse_request(buf []u8, mut raw vix.RawRequest, limits vix.Limits) !int {
 	cursor := head_scan(new_cursor(), buf, limits)
 	if cursor.rc < 0 {
