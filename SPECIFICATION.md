@@ -383,6 +383,7 @@ that added it — this file keeps the decision, the number and the command that 
 | D167 | `ws.broadcast` frames a message once and publishes it to a topic. | `Hub.publish` fans out bytes, not messages, and the example shipped that bug once |
 | D168 | Static files are routes: `assets.mount` registers `GET`/`HEAD` `prefix/{*path}` and the router owns the matching; a miss is the mount's 404, and `assets.handler(prefix, opts, fallback)` is the primitive a SPA uses to serve its index for an unknown path. | a mount is a set of routes; a pre-router middleware duplicated matching and ran on every request |
 | D169 | `Request.form_value` is the single-field fast path: a urlencoded body is scanned in place and only the matched value is copied; `FormValue{value ?string}` keeps absent (`none`) and empty (`some('')`) apart. | `form()` builds the whole field list for one field (E172); `!?T` does not exist, and a `(string, bool)` tuple is a sentinel |
+| D170 | `plugin/` holds optional features that are neither a `vix.Middleware` nor a `vix.Server`: the hub protocols and the static mount. `middleware/` and `adapter/` stay interface-specific, and a root submodule is a standalone library. | `assets` is optional but plain request/response, so it fits neither bucket |
 | D171 | A typed accessor (`query_int`, `param_int`, `param_i64`, `form_int`) answers a missing, empty or malformed client value with a `400` (`invalid_query`, `invalid_path`, `invalid_form`), not a `500`. | the value comes from the client, so a `500` blames the server for a typo |
 
 ---
