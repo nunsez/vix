@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**126 tasks** — 117 done, 5 open, 2 deferred, 2 removed.
+**126 tasks** — 118 done, 4 open, 2 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -25,7 +25,7 @@ regression over 20% in a benchmark blocks the change.
 | M3 Serving | 4–5 | done: `App`, limits, test client, `fasthttp` adapter |
 | M4 Product | 6–7c | done: middleware, request body, examples, docs, benchmarks, hot-path allocations |
 | M5 Long-lived connections | 8–10 | done: takeover, `rt`, `hub`, WS, SSE |
-| M6 Own transport | 12–13 | kit done; the HTTP/1.1 transport is open |
+| M6 Own transport | 12–13 | done except the TLS/HTTP-2 record (`13.5`) |
 | M7 Ergonomics | 14–18, 20 | done except `18.4` |
 | M8 Deployment | 21 | done: the client address behind a proxy, an unbuffered event stream, the deployment docs |
 | Release | 11 | done: API review, changelog, tag, VPM |
@@ -122,12 +122,19 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   request scope is wired into the loop (D183), so a `-prealloc` build measures the arena the
   adapter measures. Open: the e2e row needs a quiet machine to be recorded.
 
-- [ ] **13.4 The comparison** (D176)
+- [x] **13.4 The comparison** (D176)
   `benchmarks/e2e.v` gains viper and the row is recorded against `vfast_bare`
   (0.226), `vix_gc` (0.340) and `go_fasthttp` (0.313) of E121 on the same host.
 
   **Done when:** the numbers are `E*` entries with the command and the flags, and a regression
   over 20% against the `fasthttp` adapter blocks the phase.
+
+  **State:** E183 records the rerun at `72a2982`: `viper_gc` is 0.280/0.421 µs against
+  0.328/0.502 for the same application on the `fasthttp` adapter, 0.303/0.492 for
+  `go_fasthttp` and 0.227/0.228 for `vfast_bare`, so the own transport is 15–16% cheaper than
+  the one it replaces and no regression on either route. `benchmarks/e2e.v` reports
+  89.0–92.8 µs/op for both transports on the macOS host, where the client is the bottleneck,
+  so the cross-framework matrix is the row that discriminates.
 
 - [ ] **13.5 TLS and HTTP/2 stay out** (D176)
   Recorded, not built: TLS would wrap the `Conn` and put the handshake on the loop, and HTTP/2
