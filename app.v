@@ -47,8 +47,12 @@ mut:
 	// watcher owns the read end and `restore_signals` closes the write end.
 	signal_pipe os.Pipe
 	serving     u64 // 1 between `run` taking the adapter and releasing it
-	env         Env // resolved run mode, read by the error renderer
-	server      Server
+	// stopped is 1 once the shutdown a `stop` started has finished. `run` waits
+	// for it before it returns: a process that exits while the shutdown is still
+	// closing connections is a promise the caller was given and did not get.
+	stopped u64
+	env     Env // resolved run mode, read by the error renderer
+	server  Server
 	// hub_loop is the optional event loop of phase 9, opaque to the core: the
 	// platform glue in `app_hub_bsd.v`/`app_hub_linux.v` owns the `hub.Hub` and
 	// fills the three calls. It is nil until `hub` creates it, and `run` starts it
@@ -404,10 +408,11 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 //
 // `run` also handles `SIGTERM` and `SIGINT`: the signal raises a flag, a watcher
 // goroutine calls `stop`, and the adapter is told to stop accepting while the
-// in-flight requests finish. A shutdown that outlives `shutdown_timeout` is
-// logged, not fatal — the adapter has already been told to stop. If `hub` created
-// an event loop, `run` starts it before the adapter accepts and `stop` closes it
-// after the adapter stops accepting.
+// in-flight requests finish. `run` then waits for that shutdown to finish, so a
+// caller that returns from `main` on `run` does not end the process under it. A
+// shutdown that outlives `shutdown_timeout` is logged, not fatal — the adapter has
+// already been told to stop. If `hub` created an event loop, `run` starts it before
+// the adapter accepts and `stop` closes it after the adapter stops accepting.
 pub fn (mut a App) run(server Server) ! {
 	if a.trusted_err != '' {
 		return error(a.trusted_err)
@@ -420,15 +425,22 @@ pub fn (mut a App) run(server Server) ! {
 	a.env = a.opts.env or { Env.dev }
 	a.server = server
 	stdatomic.store_u64(&a.signaled, 0)
+	// A `stop` that ran before `run` has already finished its wait, so the defer
+	// below must not wait for it again.
+	stdatomic.store_u64(&a.stopped, stdatomic.load_u64(&a.stopping))
 	a.install_signals()!
 	stdatomic.store_u64(&a.serving, 1)
 	defer {
 		stdatomic.store_u64(&a.serving, 0)
 		a.restore_signals()
 		// A shutdown that already started has had its wait; a second one here would
-		// give a stuck request another full timeout.
+		// give a stuck request another full timeout. It is still waited for: `run`
+		// returning ends the process, and a shutdown cut off there is a connection
+		// the caller was promised would be closed.
 		if stdatomic.load_u64(&a.stopping) == 0 {
 			a.settle() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
+		} else {
+			a.await_stopped()
 		}
 	}
 	app := &a
@@ -450,16 +462,20 @@ pub fn (mut a App) run(server Server) ! {
 
 // stop starts a graceful shutdown and waits for the requests already running. New
 // requests are refused with a 503 from the moment it starts, the adapter is told
-// to stop accepting, and `run` returns once the adapter does. A connection a
-// handler detached is closed too, so a handler blocked in a read returns, and a
-// connection attached to the hub is closed by the loop's close handshake, bounded
-// by the hub's `close_timeout`; the whole wait is bounded by `shutdown_timeout`,
-// and a second call only waits. A call before `run` has no adapter to stop and
-// returns after the in-flight requests and the detached handlers finish.
+// to stop accepting, and `run` returns once the whole shutdown has finished. A
+// connection a handler detached is closed too, so a handler blocked in a read
+// returns, and a connection attached to the hub is closed by the loop's close
+// handshake, bounded by the hub's `close_timeout`; the whole wait is bounded by
+// `shutdown_timeout`, and a second call only waits. A call before `run` has no
+// adapter to stop and returns after the in-flight requests and the detached
+// handlers finish.
 //
 // It is safe to call from any goroutine, and it is what a signal watcher and a
 // health endpoint use.
 pub fn (mut a App) stop() ! {
+	defer {
+		stdatomic.store_u64(&a.stopped, 1)
+	}
 	mut failure := ?IError(none)
 	if stdatomic.compare_and_swap_u64(&a.stopping, 0, 1) && stdatomic.load_u64(&a.serving) != 0 {
 		mut adapter := a.server
@@ -472,6 +488,22 @@ pub fn (mut a App) stop() ! {
 	}
 	if err := failure {
 		return err
+	}
+}
+
+// await_stopped waits for the shutdown another goroutine started, so `run` does
+// not return — and the process does not exit — while that shutdown is still
+// closing connections. The wait is bounded by `shutdown_timeout`, the promise
+// `stop` makes, and a shutdown still running at the deadline is reported rather
+// than waited for, for the same reason a request that outlives it is.
+fn (a &App) await_stopped() {
+	deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+	for stdatomic.load_u64(&a.stopped) == 0 {
+		if time.sys_mono_now() >= deadline {
+			eprintln('${err_prefix}shutdown: still running when the adapter returned')
+			return
+		}
+		time.sleep(drain_poll_interval)
 	}
 }
 

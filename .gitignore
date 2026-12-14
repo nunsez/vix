@@ -22,6 +22,10 @@ bin/
 *.db
 *.js
 
+# The HttpArena harness writes its json corpus here; HttpArena's own generator
+# makes it, so it is not part of the repository.
+/benchmarks/http_arena/corpus/
+
 /.imp/
 /make
 

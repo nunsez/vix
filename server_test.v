@@ -378,6 +378,47 @@ fn test_sigterm_stops_the_server() {
 	assert resp.status == 503, 'expected 503, got ${resp.status}'
 }
 
+// test_run_returns_after_the_shutdown_it_did_not_start pins the wait `run` owes a
+// shutdown another goroutine started. The adapter returns as soon as it is told to
+// stop, and `run` returning at that moment ends the process while `stop` is still
+// closing connections: the drain and the detached handlers are skipped, and under
+// `-prealloc` the memory `stop` is still reading is released with the process.
+fn test_run_returns_after_the_shutdown_it_did_not_start() {
+	state := &ServerState{}
+	started := chan bool{}
+	released := chan bool{}
+	app := slow_app(state, started, released)!
+	server := &BlockingServer{
+		started: chan bool{}
+		closed:  chan bool{}
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
+	_ := <-server.started
+	served := chan Reply{}
+	spawn serve_async(app, server_request('GET', '/slow'), served)
+	_ := <-started
+	stopped := chan bool{}
+	spawn stop_async(app, stopped)
+	assert wait_until(fn [server] () bool {
+		return stdatomic.load_u64(&server.shutdowns) > 0
+	}, 2 * time.second), 'the shutdown must reach the adapter'
+	// The adapter is past `run`, and the request the shutdown is draining is still
+	// blocked in its handler.
+	mut returned := false
+	select {
+		returned = <-finished {
+		}
+		100 * time.millisecond {
+		}
+	}
+	assert !returned, 'run returned while the shutdown it waited for was still draining a request'
+	released <- true
+	_ := <-stopped
+	_ := <-finished
+	_ := <-served
+}
+
 fn test_panic_in_a_handler_becomes_500() {
 	app := new(&ServerState{})
 	app.routes(fn (mut r Router) ! {
