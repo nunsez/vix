@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**126 tasks** — 114 done, 8 open, 2 deferred, 2 removed.
+**126 tasks** — 117 done, 5 open, 2 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -79,7 +79,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   is withdrawn: the vector scan is 33 ns of the 121 ns the C parser costs, and every alternative
   that trades structure or validation for speed measured at or below the current shape.
 
-- [ ] **13.2 The connection loop** (D176)
+- [x] **13.2 The connection loop** (D176)
   One `accept` loop and `Options.workers` threads, each with the phase-9 loop and its own
   read/write buffers: keep-alive, pipelining, `Connection: close`, idle and header timeouts, and
   the peer address captured once on `accept`, so `Request.client_ip` answers without a syscall
