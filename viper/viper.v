@@ -26,7 +26,14 @@ const default_header_timeout = 10 * time.second
 @[params]
 pub struct Options {
 pub mut:
-	read_buffer    int
+	// read_buffer is the read buffer each connection is accepted with, in bytes.
+	// It is the one buffer a connection pays for before it has sent anything.
+	read_buffer int
+	// write_buffer is how much unsent response a connection may hold before the
+	// worker stops serving it, as a multiple of this value: a peer that pipelines
+	// without reading must not grow the output without bound. It is not the size
+	// of the response buffer, which starts empty and grows with the answers the
+	// connection actually receives.
 	write_buffer   int
 	max_conns      int
 	idle_timeout   time.Duration

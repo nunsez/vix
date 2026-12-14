@@ -306,11 +306,18 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 
 // new_conn allocates a connection and the buffers it keeps for as long as the
 // worker reuses it.
+//
+// The response buffer starts empty and grows with the first response that needs
+// it. It is the buffer a connection holds while it is idle, and an idle
+// connection is most of what a transport that keeps a million of them holds: a
+// fixed 16 KiB per connection is 16 GB at the million, while the 60 bytes of a
+// baseline answer costs a 256-byte buffer. A large response grows it to what it
+// needs and the capacity stays with the connection, so a peer that keeps asking
+// for large answers pays the growth once.
 fn (mut w Worker) new_conn() &LoopConn {
 	w.made++
 	return &LoopConn{
 		read:    []u8{len: w.srv.opts.read_buffer}
-		out:     []u8{cap: w.srv.opts.write_buffer}
 		scan:    new_head_scan()
 		scratch: kit.new_worker()
 	}
