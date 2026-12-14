@@ -8,3 +8,7 @@ v.mod linguist-language=V
 .vdocignore linguist-language=ignore
 
 benchmarks/** -linguist-detectable
+
+# Request templates are sent to the wire byte for byte: their CRLF line endings
+# are the framing, so git must not normalize them.
+benchmarks/http_arena/raw/*.raw -text -diff
