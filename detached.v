@@ -45,18 +45,32 @@ pub fn (mut a App) track_detached(conn Conn) !u64 {
 // and closes it, unless a shutdown already closed it. It is the last thing a
 // detached handler does, so the application knows the handler has returned and
 // the connection has one closer.
+//
+// The entry stays registered until the close returns: `detached` is the count a
+// shutdown waits for, and a count that dropped before the descriptor was released
+// would let the caller reuse it while this thread still owned it.
 pub fn (mut a App) release_detached(id u64) {
 	a.detached_mu.lock()
 	entry := a.detached_conns[id] or {
 		a.detached_mu.unlock()
 		return
 	}
+	if entry.closed {
+		// The shutdown already closed it, so there is nothing left to wait for.
+		a.detached_conns.delete(id)
+		a.detached_mu.unlock()
+		return
+	}
+	a.detached_conns[id] = DetachedConn{
+		conn:   entry.conn
+		closed: true
+	}
+	a.detached_mu.unlock()
+	mut c := entry.conn
+	c.close() or { eprintln('${err_prefix}detached connection: ${err.msg()}') }
+	a.detached_mu.lock()
 	a.detached_conns.delete(id)
 	a.detached_mu.unlock()
-	if !entry.closed {
-		mut c := entry.conn
-		c.close() or { eprintln('${err_prefix}detached connection: ${err.msg()}') }
-	}
 }
 
 // detached returns how many detached handlers are still running. A shutdown waits

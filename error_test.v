@@ -6,9 +6,9 @@ fn response_text(r Reply) string {
 	return if r.body is Text { r.body.value } else { '' }
 }
 
-// content_type returns the default content type of a response, or `''` when it
+// reply_content_type returns the default content type of a response, or `''` when it
 // has none. A header the handler set through `Ctx` is not part of the value.
-fn content_type(r Reply) string {
+fn reply_content_type(r Reply) string {
 	return r.content_type
 }
 
@@ -103,7 +103,7 @@ fn test_render_negotiates_on_accept() {
 			accept: case.input
 			env:    .dev
 		)
-		assert content_type(r) == case.expected, '${case.input}: expected ${case.expected}, got ${content_type(r)}'
+		assert reply_content_type(r) == case.expected, '${case.input}: expected ${case.expected}, got ${reply_content_type(r)}'
 		assert r.status == 404, '${case.input}: expected 404, got ${r.status}'
 	}
 }

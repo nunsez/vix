@@ -7,7 +7,6 @@ import os
 import strconv
 import time
 import vix
-import vix.adapter.kit
 import vix.middleware.logger
 import vix.middleware.request_id
 

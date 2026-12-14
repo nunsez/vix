@@ -40,67 +40,40 @@ fn (mut p Pair) close() {
 	p.listener.close() or {}
 }
 
-// CountingConn counts its closes and reads nothing, so a test can prove that the
-// shutdown and the release do not both close the same connection.
-struct CountingConn {
+// FakeConn is a `vix.Conn` that reads nothing and records its closes, so a test
+// can watch the shutdown and the release without a socket. `on_close` runs inside
+// `close`, before the counter: a test uses it to report the close or to hold it.
+struct FakeConn {
 mut:
 	closes        u64
 	read_timeout  time.Duration
 	write_timeout time.Duration
+	on_close      fn () = unsafe { nil }
 }
 
-fn (mut c CountingConn) read(mut buf []u8) !int {
+fn (mut c FakeConn) read(mut buf []u8) !int {
 	if buf.len == 0 {
 		return 0
 	}
 	return io.Eof{}
 }
 
-fn (mut c CountingConn) write(data []u8) !int {
+fn (mut c FakeConn) write(data []u8) !int {
 	return data.len
 }
 
-fn (mut c CountingConn) close() ! {
-	stdatomic.add_u64(&c.closes, 1)
-}
-
-fn (mut c CountingConn) set_read_timeout(d time.Duration) {
-	c.read_timeout = d
-}
-
-fn (mut c CountingConn) set_write_timeout(d time.Duration) {
-	c.write_timeout = d
-}
-
-// StubbornConn ignores `close`, so a handler waiting on it outlives the shutdown
-// deadline and the timeout path is exercised.
-struct StubbornConn {
-mut:
-	closes        u64
-	read_timeout  time.Duration
-	write_timeout time.Duration
-}
-
-fn (mut c StubbornConn) read(mut buf []u8) !int {
-	if buf.len == 0 {
-		return 0
+fn (mut c FakeConn) close() ! {
+	if c.on_close != unsafe { nil } {
+		c.on_close()
 	}
-	return io.Eof{}
-}
-
-fn (mut c StubbornConn) write(data []u8) !int {
-	return data.len
-}
-
-fn (mut c StubbornConn) close() ! {
 	stdatomic.add_u64(&c.closes, 1)
 }
 
-fn (mut c StubbornConn) set_read_timeout(d time.Duration) {
+fn (mut c FakeConn) set_read_timeout(d time.Duration) {
 	c.read_timeout = d
 }
 
-fn (mut c StubbornConn) set_write_timeout(d time.Duration) {
+fn (mut c FakeConn) set_write_timeout(d time.Duration) {
 	c.write_timeout = d
 }
 
@@ -170,6 +143,38 @@ fn test_a_panic_in_a_detached_handler_is_contained() ! {
 	app.stop()!
 }
 
+// test_a_release_keeps_counting_until_the_connection_is_closed proves that the
+// registry entry outlives the descriptor: a release that unregistered the handler
+// before closing would let the caller reuse the descriptor while the thread still
+// owned it, and a late close would hit whatever socket took the number.
+fn test_a_release_keeps_counting_until_the_connection_is_closed() ! {
+	app := vix.new(&RtState{})
+	entered := chan bool{cap: 1}
+	release := chan bool{cap: 1}
+	conn := &FakeConn{
+		on_close: fn [entered, release] () {
+			entered <- true
+			_ := <-release
+		}
+	}
+	returned := chan bool{cap: 1}
+	serve(app, conn, fn [returned] (mut conn vix.Conn) ! {
+		returned <- true
+	})!
+	done := <-returned
+	assert done, 'the handler must run'
+	started := <-entered
+	assert started, 'the release must close the connection'
+	assert app.detached() == 1, 'the handler is counted until its connection is closed'
+	release <- true
+	released := wait_for(fn [app] () bool {
+		return app.detached() == 0
+	}, time.second)
+	assert released, 'the release must unregister the connection after the close'
+	assert stdatomic.load_u64(&conn.closes) == 1, 'the connection must be closed once'
+	app.stop()!
+}
+
 // test_the_runtime_closes_the_connection_when_the_handler_returns proves the
 // normal path: the handler writes, returns, and the runtime closes the socket, so
 // the peer reads the bytes and then an end of stream.
@@ -221,7 +226,7 @@ fn test_a_connection_handed_over_after_a_shutdown_is_refused() ! {
 fn test_a_shutdown_and_a_release_close_the_connection_once() ! {
 	app := vix.new(&RtState{})
 	app.configure(shutdown_timeout: time.second)
-	conn := &CountingConn{}
+	conn := &FakeConn{}
 	release := chan bool{}
 	serve(app, conn, fn [release] (mut conn vix.Conn) ! {
 		<-release
@@ -249,7 +254,7 @@ fn test_a_shutdown_and_a_release_close_the_connection_once() ! {
 fn test_a_handler_that_outlives_the_timeout_is_reported() ! {
 	app := vix.new(&RtState{})
 	app.configure(shutdown_timeout: 50 * time.millisecond)
-	conn := &StubbornConn{}
+	conn := &FakeConn{}
 	release := chan bool{}
 	serve(app, conn, fn [release] (mut conn vix.Conn) ! {
 		<-release

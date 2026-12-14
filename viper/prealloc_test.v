@@ -72,10 +72,10 @@ fn free_addr() !string {
 	return addr.str()
 }
 
-// start binds a server to a free port and waits until it answers. A port taken
+// start_prealloc_server binds a server to a free port and waits until it answers. A port taken
 // between `free_addr` and the bind makes `run` return an error; that attempt is
 // retried with a fresh app.
-fn start() !(&vix.App, string, chan string) {
+fn start_prealloc_server() !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
 		mut app := pre_app()!
 		addr := free_addr()!
@@ -216,7 +216,7 @@ fn check(mut conn net.TcpConn, path string, want_body string, want_header string
 // request scope, so a scope that is not freed, or a reused context that still
 // points into a freed one, shows up here.
 fn test_ten_thousand_requests_do_not_grow_rss() {
-	app, addr, done := start()!
+	app, addr, done := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	for _ in 0 .. 1_000 {
 		check(mut conn, '/alloc/1', 'body-1', 'yes')!
@@ -253,7 +253,7 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 // freed right after the write: a buffer grown in the arena would leave the second
 // response in memory the arena already reclaimed.
 fn test_a_body_over_the_write_buffer_survives_the_scope() {
-	app, addr, done := start()!
+	app, addr, done := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	want := big_body()
 	check(mut conn, '/big', want, '')!
@@ -268,7 +268,7 @@ fn test_a_body_over_the_write_buffer_survives_the_scope() {
 // stays current: the producer's chunk allocations must be freed with the request,
 // and the response must still reach the client whole.
 fn test_a_stream_producer_runs_in_the_arena() {
-	app, addr, done := start()!
+	app, addr, done := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	scope := unsafe { prealloc_scope_begin() }
 	conn.write_string('GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')!
@@ -293,7 +293,7 @@ fn test_an_arena_file_path_is_copied_before_the_scope_is_freed() {
 	defer {
 		os.rm(arena_file) or {}
 	}
-	app, addr, done := start()!
+	app, addr, done := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	check(mut conn, '/file', payload, '')!
 	conn.close()!
