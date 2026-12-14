@@ -4,7 +4,7 @@ Eight servers answer the same two routes on Linux, so the difference between a r
 one is the framework, its transport and its memory mode, not the work the handler does:
 
 - `GET /` — `200`, `Hello, World!`, no middleware.
-- `GET /plugs` — `200`, `plugs`, five middleware layers. Each layer adds one response header
+- `GET /plugs` — `200`, `middleware`, five middleware layers. Each layer adds one response header
   (`X-Plug-1: 1` … `X-Plug-5: 1`) with a constant value and passes the request on. No logging,
   no timers, no allocation of its own: the layers are identical in cost, so they measure the
   chain, not the middleware body.
@@ -25,7 +25,7 @@ transports, so a `vix_*`-against-`viper_*` pair is the transport difference alon
 
 `vfast_bare` is the transport floor, not a framework row: it ignores the path and has no
 middleware, so its `/plugs` row does the same work as its `/` row. The gap between it and
-`vix_*` is what the framework adds on top of the transport.
+`vix_*` or `viper_*` is what the framework adds on top of the transport.
 
 ## Files
 
@@ -85,9 +85,8 @@ Linux 6.15 (Fedora 42 container in a podman VM on an Apple M1 Pro host), 4 vCPU,
 V 0.5.3, Go 1.27.4, `fasthttp` v1.81.0. The client and the server share the VM's loopback, so
 the numbers are relative to this setup, not absolute.
 
-The tables below are the last `results.tsv`, measured at `662f0ff` with the default knobs.
-That run predates the `viper_*` rows: it still lists `go_nethttp`, which the matrix no longer
-builds.
+The tables below are the last `results.tsv`, measured at `72a2982` with the default knobs and
+all eight rows.
 
 ## Results — pipelined throughput
 
@@ -96,13 +95,14 @@ builds.
 
 | server | `/` req/s | `/` µs/req | `/plugs` req/s | `/plugs` µs/req | 5 middleware cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `vfast_bare` | 4 461 596 | 0.22 | 4 377 106 | 0.23 | — |
-| `go_fasthttp` | 3 205 552 | 0.31 | 2 013 066 | 0.50 | +0.18 µs |
-| `vix_gc` | 3 016 083 | 0.33 | 1 977 353 | 0.51 | +0.17 µs |
-| `vix_prealloc` | 1 900 653 | 0.53 | 1 514 586 | 0.66 | +0.13 µs |
-| `veb_prealloc` | 655 626 | 1.53 | 605 135 | 1.65 | +0.13 µs |
-| `go_nethttp` | 401 526 | 2.49 | 318 830 | 3.14 | +0.65 µs |
-| `veb_gc` | 292 760 | 3.42 | 262 480 | 3.81 | +0.39 µs |
+| `vfast_bare` | 4 411 046 | 0.23 | 4 391 931 | 0.23 | — |
+| `viper_gc` | 3 574 111 | 0.28 | 2 375 593 | 0.42 | +0.14 µs |
+| `go_fasthttp` | 3 303 789 | 0.30 | 2 034 552 | 0.49 | +0.19 µs |
+| `vix_gc` | 3 045 921 | 0.33 | 1 993 745 | 0.50 | +0.17 µs |
+| `viper_prealloc` | 2 041 838 | 0.49 | 1 711 919 | 0.58 | +0.09 µs |
+| `vix_prealloc` | 1 866 131 | 0.54 | 1 541 819 | 0.65 | +0.11 µs |
+| `veb_prealloc` | 667 351 | 1.50 | 627 614 | 1.59 | +0.09 µs |
+| `veb_gc` | 293 927 | 3.40 | 263 891 | 3.79 | +0.39 µs |
 
 ## Results — request/response
 
@@ -111,48 +111,51 @@ microseconds.
 
 | server | `/` req/s | `/` p50 | `/` p99 | `/plugs` req/s | `/plugs` p50 | `/plugs` p99 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `vfast_bare` | 362 136 | 81 | 2 530 | 357 995 | 83 | 2 579 |
-| `vix_gc` | 323 851 | 99 | 1 657 | 302 762 | 102 | 2 214 |
-| `vix_prealloc` | 322 641 | 100 | 1 854 | 301 561 | 102 | 2 243 |
-| `go_fasthttp` | 270 957 | 185 | 1 031 | 271 686 | 188 | 1 042 |
-| `veb_prealloc` | 219 203 | 171 | 3 183 | 220 966 | 167 | 3 198 |
-| `go_nethttp` | 202 100 | 246 | 1 666 | 178 576 | 274 | 1 908 |
-| `veb_gc` | 174 138 | 225 | 2 332 | 164 401 | 228 | 2 327 |
+| `vfast_bare` | 357 559 | 87 | 2 577 | 355 779 | 82 | 2 599 |
+| `viper_gc` | 353 659 | 83 | 2 309 | 331 625 | 90 | 2 048 |
+| `viper_prealloc` | 339 100 | 92 | 1 823 | 319 544 | 99 | 1 998 |
+| `vix_gc` | 321 206 | 100 | 1 739 | 300 410 | 97 | 2 311 |
+| `vix_prealloc` | 316 741 | 96 | 1 810 | 299 833 | 95 | 2 528 |
+| `go_fasthttp` | 284 650 | 180 | 879 | 271 999 | 186 | 1 003 |
+| `veb_prealloc` | 228 140 | 198 | 1 734 | 233 885 | 203 | 1 487 |
+| `veb_gc` | 178 078 | 226 | 1 992 | 167 029 | 237 | 2 009 |
 
 ## What the numbers say
 
-- **The transport floor is 0.22 µs/request.** On Linux the V `fasthttp` backend answers 4.46M
-  requests/s, ahead of Go `fasthttp` at 3.21M. The transport is not the V-side bottleneck.
-- **`vix` adds 0.11 µs on `/` and 0.28 µs on `/plugs` over the bare transport** (0.33 and 0.51
-  against 0.22 and 0.23). The whole framework cost — router match, the chain, the header block
-  and the serializer — is that gap.
-- **Five layers cost `vix` less than Go `fasthttp`** (+0.17 against +0.18 µs). The layers are
-  identical in both servers, so the difference is the chain and the header append, not the
-  middleware body.
-- **`vix` is within 2% of `go_fasthttp` on `/plugs`** (0.51 against 0.50 µs) and 6% behind on
-  `/` (0.33 against 0.31). Under request/response it is 20% ahead (324k against 271k req/s,
-  p50 99 against 185 µs), because the Linux backend answers a whole buffered burst with one
-  `send` and Go's server does not.
-- **GC is faster than `-prealloc` on both routes** (0.33/0.51 against 0.53/0.66). The response
-  header block lives in a buffer the adapter reuses per worker, so a response allocates nothing
-  and the arena has nothing to make cheap; it only pays for `prealloc_scope_begin/end`. The gap
-  narrowed since the first run: `-prealloc` went 0.59/0.71 → 0.53/0.66 while GC stayed flat, so
-  more of the path now reuses per-worker buffers instead of allocating. `veb` still gains 2.2x
-  from its arena (3.42 → 1.53), which is what a per-request header allocation looks like.
-- **`veb` is still the slowest server in the pipelined table** even with the arena (1.53 against
-  `vix_prealloc` 0.53 µs) and only beats `go_nethttp` with prealloc. Its dispatch, not the
-  shared transport, is the cost.
-- **Request/response ranks differently from pipelining.** `vix` and the bare transport lead
-  because the Linux backend answers a whole buffered burst with one `send`; Go `fasthttp` is
-  fourth, and `net/http` and `veb` trail. Pipelining measures per-request CPU, `rtt` measures
-  per-request latency; neither is the whole truth.
-- **`go_nethttp` cannot batch responses**: its HTTP/1.1 server writes one response at a time per
-  connection, so pipelining buys it 2x (401k against 202k) while `vix` gains 9x and Go
-  `fasthttp` 12x.
-- **A move under ~15% between runs is noise, not a code effect.** The `veb` rows moved 11–16%
-  between this run and the previous one (`/plugs` 4.30 → 3.81 with GC, 1.96 → 1.65 with the
-  arena) although `veb_app.v` changed only by a rename. Read the `vix`-against-`go_fasthttp`
-  gap, not the last digit.
+- **The transport floor is 0.23 µs/request.** On Linux the V `fasthttp` backend answers 4.41M
+  requests/s on both routes; `vfast_bare` ignores the path, so its two rows are the same
+  measurement. The transport is not the V-side bottleneck.
+- **`viper_gc` is the fastest framework row.** 0.28 µs on `/` and 0.42 µs on `/plugs` — 0.05
+  and 0.19 µs over the bare transport, against 0.10 and 0.27 µs for `vix_gc`. It is ahead of Go
+  `fasthttp` on both routes (3.57M against 3.30M req/s, 2.38M against 2.03M).
+- **The transport is worth 17–19% to the same application.** `viper_gc` and `vix_gc` run the
+  same handler, router and middleware; the own transport answers 3.57M against 3.05M req/s on
+  `/` and 2.38M against 1.99M on `/plugs`. Under request/response the gap is 10% (354k against
+  321k).
+- **Five layers cost `viper` less than `vix`** (+0.14 against +0.17 µs) and both less than Go
+  `fasthttp` (+0.19). The layers are identical in every server, so the difference is the chain
+  and the header append, not the middleware body.
+- **GC beats `-prealloc` on both transports** (0.28/0.42 against 0.49/0.58 for `viper`,
+  0.33/0.50 against 0.54/0.65 for `vix`). The response header block lives in a buffer the
+  transport reuses per worker, so a response allocates nothing and the arena has nothing to
+  make cheap; it only pays for `prealloc_scope_begin/end`. Under request/response the arena
+  costs 1–4% (321k → 317k, 354k → 339k): most of its cost hides behind the round trip and
+  surfaces only when pipelining measures per-request CPU.
+- **`veb` needs its arena and is still last.** It gains 2.3x from prealloc (3.40 → 1.50 µs) —
+  what a per-request header allocation looks like — and remains 2.8x behind `vix_prealloc`
+  (1.50 against 0.54 µs). Its dispatch, not the shared transport, is the cost: pipelining buys
+  it only 1.7x (178k → 294k) where the `fasthttp` backends gain 9–12x.
+- **Request/response ranks differently from pipelining.** `viper_gc` sits at the transport
+  floor (354k against 358k req/s, p50 83 against 87 µs); `vix` follows at 321k, Go `fasthttp`
+  at 285k, and `veb` trails. Pipelining measures per-request CPU, `rtt` measures per-request
+  latency; neither is the whole truth.
+- **Go `fasthttp` has the tightest tail.** p99 is 879/1003 µs against 1.5–2.6 ms for the V
+  rows. The median does not predict it: on `/` `viper_gc` answers in 83 µs, the lowest of any
+  row, and still has a p99 of 2.3 ms, 1.4 ms above Go `fasthttp`.
+- **Pipelined throughput repeats within ~4%**; the tail does not. Against the previous run at
+  `662f0ff` every `pipe` row moved 0.4–3.7% (`vix_gc` +1%, `go_fasthttp` +3%), while
+  `veb_prealloc` p99 on `/plugs` went 3 198 → 1 487 µs. Read the `viper`-against-`vix` gap and
+  the `vix`-against-`go_fasthttp` gap, not the last digit.
 
 ## Limitations
 
@@ -162,6 +165,8 @@ microseconds.
   CPU cost; the `rtt` table is the realistic one.
 - Response framing differs slightly: `vix` and `viper` send
   `Content-Type: text/plain; charset=utf-8`, `veb` `text/plain`, `fasthttp` is told explicitly.
-  All bodies are 13 bytes and all five headers are sent by every server.
+  The `/` body is 13 bytes everywhere; on `/plugs` `vix` and `viper` send `middleware`
+  (10 bytes), Go `fasthttp` sends `plugs` (5 bytes) and `vfast_bare` keeps its 13-byte body.
+  All five headers are sent by every server.
 - Go dependency: the Go server uses `github.com/valyala/fasthttp` (see `go.mod`). This is
   benchmark-only code; the V module itself stays dependency-free.
