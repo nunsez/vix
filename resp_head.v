@@ -189,7 +189,8 @@ fn (mut c Response) append_header_raw(name string, value string, replace bool) !
 	if transport_header(name) {
 		return
 	}
-	if strings.equal_fold(name, HeaderName.content_type.str()) {
+	content_type := HeaderName.content_type.str()
+	if name.len == content_type.len && strings.equal_fold(name, content_type) {
 		c.content_type_set = true
 	}
 	c.write_header(name, value, replace)
@@ -314,9 +315,14 @@ fn transport_header_name(name HeaderName) bool {
 
 // transport_header is `transport_header_name` for a name the enum does not
 // spell; it folds the string case-insensitively because an application may write
-// `content-length` in any case.
+// `content-length` in any case. A fold needs equal lengths, so the name's length
+// picks the one header it could be: a name of another length is not a transport
+// header without comparing a byte.
 fn transport_header(key string) bool {
-	return strings.equal_fold(key, HeaderName.content_length.str())
-		|| strings.equal_fold(key, HeaderName.transfer_encoding.str())
-		|| strings.equal_fold(key, HeaderName.connection.str())
+	return match key.len {
+		10 { strings.equal_fold(key, HeaderName.connection.str()) }
+		14 { strings.equal_fold(key, HeaderName.content_length.str()) }
+		17 { strings.equal_fold(key, HeaderName.transfer_encoding.str()) }
+		else { false }
+	}
 }
