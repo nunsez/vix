@@ -159,7 +159,7 @@ The hot path is measured, not guessed. Before touching it:
 
 ## Benchmarks
 
-A benchmark lives in one of two places, and which one is decided by what it needs to reach:
+A benchmark lives in one of three places, and which one is decided by what it needs to reach:
 
 - **Private internals** — a `*_bench_test.v` in the module that owns the private symbol (the
   root module for core internals, `adapter/fast/` for the adapter, `middleware/` for a middleware),
@@ -170,6 +170,11 @@ A benchmark lives in one of two places, and which one is decided by what it need
   `v -prod run benchmarks/<name>.v`, which is the command an `E*` entry cites. A helper two
   benchmark programs share lives in `benchmarks/wire/` (`module wire`): `v run benchmarks/x.v`
   compiles that file alone, so a sibling `.v` file would not be part of the program.
+- **A manual harness** — a directory under `benchmarks/` with its own runner, README and, when it
+  has one, its own check. It measures against an external driver or another host, so it is not a
+  program `v make.vsh bench` can run and not a row it should fail on: `bench_programs` lists the
+  programs explicitly and a directory is never part of it. `benchmarks/http_arena/` is the one
+  that exists.
 
 A benchmark measures its table twice and reports the second pass: the first pass pays for the
 CPU frequency ramp, which is worth 2x on a row that costs nanoseconds (E93).

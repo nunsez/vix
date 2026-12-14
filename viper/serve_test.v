@@ -398,8 +398,9 @@ fn test_a_connection_over_the_limit_is_refused() {
 
 fn test_a_body_larger_than_the_read_buffer_is_served() {
 	app := socket_app()!
-	// The transport reads 64 KiB at a time, so a body over that grows the buffer
-	// instead of being refused: the limit is the application's, not the buffer's.
+	// The transport reads one default buffer at a time, so a body over it grows the
+	// buffer instead of being refused: the limit is the application's, not the
+	// buffer's.
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	body := 'a'.repeat(200 << 10)
 	mut c := open(t.server.bound_addr())!

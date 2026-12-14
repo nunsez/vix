@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**126 tasks** — 118 done, 4 open, 2 deferred, 2 removed.
+**127 tasks** — 118 done, 5 open, 2 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -25,7 +25,7 @@ regression over 20% in a benchmark blocks the change.
 | M3 Serving | 4–5 | done: `App`, limits, test client, `fasthttp` adapter |
 | M4 Product | 6–7c | done: middleware, request body, examples, docs, benchmarks, hot-path allocations |
 | M5 Long-lived connections | 8–10 | done: takeover, `rt`, `hub`, WS, SSE |
-| M6 Own transport | 12–13 | done except the TLS/HTTP-2 record (`13.5`) |
+| M6 Own transport | 12–13 | done except the TLS/HTTP-2 record (`13.5`) and the benchmark harness (`13.6`) |
 | M7 Ergonomics | 14–18, 20 | done except `18.4` |
 | M8 Deployment | 21 | done: the client address behind a proxy, an unbuffered event stream, the deployment docs |
 | Release | 11 | done: API review, changelog, tag, VPM |
@@ -102,7 +102,10 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   one. `Options.workers` is the number
   of loops, one per worker and the CPU count when unset: each loop is a `hub` and owns the
   connections it accepted, so a connection is registered on the thread that will read it and no
-  state is shared between workers (D180).
+  state is shared between workers (D180). The buffers a connection keeps are what it will use and
+  not a fixed reservation: the response buffer grows with the answer (D187) and the read buffer
+  is 4 KiB until a request outgrows it (D188), which is 7 815 B for an idle connection against
+  69 345 before (E186).
 
 - [x] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
@@ -141,6 +144,27 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   is a stream rather than a connection, so it is a separate adapter over the same `serve_into`.
 
   **Done when:** the two rows are in `v0.2 backlog` and no field was added for them.
+
+- [ ] **13.6 The HttpArena harness** (D187, D188)
+  `benchmarks/http_arena/` answers the public HTTP benchmark on `viper`, so the transport is
+  compared to the other frameworks on the profiles their board runs and not only on the
+  project's own rows. It is a directory and not a `benchmarks/<name>.v` program: it is a manual
+  harness for a Linux host with `gcannon` and a Postgres for the two database profiles, it is
+  never part of `v make.vsh bench`, and its own `check.sh` answers every route so a run cannot
+  report a number for a broken server.
+
+  **Done when:** every covered profile has a number with the command, the flags and the host;
+  a profile that cannot be run is named with the reason, and the README says both.
+
+  **State:** the app covers `baseline`, `limited-conn`, `pipeline`, `json`, `json-comp`, `async`,
+  `async-db`, `fortunes` and `echo-ws`, and `check.sh` answers 16/16 with a database and 15/15
+  without one (the two DB routes are a 503 and are skipped). `json` is served by a document
+  parsed into a flat tape, 550 MB/s to parse and 295 MB/s to parse, reorder and encode against
+  118.6 and 71.5 for the first shape, and the corpus is HttpArena's own, so
+  `scripts/validate-json.py` passes 24/24. The memory work the harness drove is D187 and D188
+  with E185 and E186. Open: no run on a Linux host yet, so no profile has a number, and the
+  latency profiles need `zrk` in a container because a loopback request on the macOS host costs
+  more system time than the request itself.
 
 **Gate**
 

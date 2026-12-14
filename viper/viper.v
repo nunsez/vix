@@ -12,7 +12,7 @@ const err_prefix = 'vix/viper: '
 
 // The transport's defaults. A zero field of `Options` means "use the default",
 // so a caller configures only what it cares about.
-const default_read_buffer = 64 * 1024
+const default_read_buffer = 4 * 1024
 const default_write_buffer = 16 * 1024
 const default_max_conns = 1024
 const default_idle_timeout = 60 * time.second
@@ -27,7 +27,10 @@ const default_header_timeout = 10 * time.second
 pub struct Options {
 pub mut:
 	// read_buffer is the read buffer each connection is accepted with, in bytes.
-	// It is the one buffer a connection pays for before it has sent anything.
+	// It is the one buffer a connection pays for before it has sent anything, so
+	// it is also the floor of the transport's per-connection memory: the 4 KiB
+	// default is what `fasthttp` and Go's `net/http` reserve, and a request that
+	// does not fit grows the buffer instead of being refused.
 	read_buffer int
 	// write_buffer is how much unsent response a connection may hold before the
 	// worker stops serving it, as a multiple of this value: a peer that pipelines
