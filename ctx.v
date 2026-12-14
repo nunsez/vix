@@ -24,6 +24,14 @@ pub mut:
 	// from its own parse. Zero means "not supplied" and the dispatcher counts the
 	// lines itself, so a hand-built request is still checked.
 	header_count int
+	// now is the monotonic clock reading the transport took when it began serving
+	// this request, in nanoseconds in the epoch of `time.sys_mono_now`. The
+	// dispatcher starts the request deadline from it, so a transport that already
+	// read the clock once per event does not make the core read it again. Zero
+	// means "unknown" and the dispatcher reads the clock itself. It matters only
+	// when the application set a `request_timeout`; with no deadline nothing reads
+	// the clock.
+	now u64
 	// conn is the connection the handler may take away from the adapter, or no
 	// connection at all. The adapter owns it and overwrites it per request, so a
 	// reused `RawRequest` carries it across requests the way it carries the rest

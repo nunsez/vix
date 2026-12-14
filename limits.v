@@ -8,19 +8,21 @@ import time
 const default_max_body_size = i64(4 << 20)
 const default_max_header_count = 100
 const default_max_header_size = 64 * 1024
-const default_request_timeout = 30 * time.second
 const default_max_concurrent = 1024
 
 // Limits is the per-request budget of an application: the largest body, the
 // number of header lines and the size of the raw header block, the deadline of a
-// request and how many requests it serves at once. Every limit is on by default,
-// and a violation is an `HttpError` the chain never runs for.
+// request and how many requests it serves at once. A violation is an `HttpError`
+// the chain never runs for.
 //
-// The defaults are 4 MiB of body, 100 headers in a 64 KiB block, a 30 s deadline
-// and 1024 requests at once.
+// The defaults are 4 MiB of body, 100 headers in a 64 KiB block and 1024 requests
+// at once. The request deadline is off by default: it is the only limit that costs
+// a clock read on every request, and it cannot interrupt a handler, so an
+// application that wants one sets it explicitly. `middleware.timeout` narrows it
+// per scope and works whether or not the application set one.
 //
-// A zero field means "the default" — a limit is never off. To change one limit,
-// set only that field:
+// A zero field means "the default" for every limit but the deadline, where a zero
+// means "no deadline". To change one limit, set only that field:
 //
 //	app.configure(limits: Limits{max_body_size: 8 << 20})
 @[params]
@@ -68,9 +70,6 @@ fn (l Limits) resolved() Limits {
 	}
 	if out.max_header_size <= 0 {
 		out.max_header_size = default_max_header_size
-	}
-	if out.request_timeout <= 0 {
-		out.request_timeout = default_request_timeout
 	}
 	if out.max_concurrent <= 0 {
 		out.max_concurrent = default_max_concurrent

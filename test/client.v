@@ -25,7 +25,12 @@ pub struct Client {
 mut:
 	// ctx is reused across requests through `App.serve_into`, so the client also
 	// exercises `Ctx.reset()`: a leaked field would show up in the next request.
-	ctx     vix.Ctx
+	ctx vix.Ctx
+	// raw is reused the way an adapter reuses its request struct, so the client
+	// exercises the same reuse discipline and does not allocate a request per
+	// send. `serve_into` resets the per-request body marks and `finish` clears the
+	// temp paths, so no field survives into the next request.
+	raw     vix.RawRequest
 	headers []vix.HeaderKV
 	cookies []string
 	payload []u8
@@ -202,7 +207,7 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 			data: payload
 		})
 	}
-	raw := &vix.RawRequest{
+	c.raw = vix.RawRequest{
 		method:       method.str().bytes()
 		path:         path.bytes()
 		query:        query.bytes()
@@ -212,7 +217,7 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 		conn:         c.conn
 		remote_addr:  c.remote_addr
 	}
-	c.app.serve_into(mut c.ctx, raw)
+	c.app.serve_into(mut c.ctx, &c.raw)
 	response := c.ctx.resp.snapshot()
 	headers := c.ctx.resp.headers.clone()
 	c.store_response_cookies(headers, path)

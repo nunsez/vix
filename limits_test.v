@@ -61,7 +61,7 @@ fn test_every_unset_limit_resolves_to_its_default() {
 	assert got.max_body_size == default_max_body_size, 'expected the default ${default_max_body_size}, got ${got.max_body_size}'
 	assert got.max_header_count == default_max_header_count, 'expected the default ${default_max_header_count}, got ${got.max_header_count}'
 	assert got.max_header_size == default_max_header_size, 'expected the default ${default_max_header_size}, got ${got.max_header_size}'
-	assert got.request_timeout == default_request_timeout, 'expected the default ${default_request_timeout}, got ${got.request_timeout}'
+	assert got.request_timeout == 0, 'expected no deadline by default, got ${got.request_timeout}'
 	assert got.max_concurrent == default_max_concurrent, 'expected the default ${default_max_concurrent}, got ${got.max_concurrent}'
 }
 

@@ -413,6 +413,10 @@ fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 // is left before anything reaches the connection buffer, which outlives the request
 // and must not grow inside a scope that is about to be freed.
 fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
+	// One clock reading per event, shared by every request in the buffer, and only
+	// when the application set a deadline: with no `request_timeout` the core never
+	// reads the clock, so neither does the transport.
+	c.st.raw.now = if w.srv.limits.request_timeout > 0 { time.sys_mono_now() } else { 0 }
 	for {
 		code := c.scan.feed(c.read[..c.filled], mut c.st.raw, w.srv.limits)
 		if code < 0 {

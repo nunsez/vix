@@ -616,6 +616,12 @@ fn test_a_global_middleware_sees_the_deadline_and_the_scratch() {
 	app := new(&TestApp{
 		db: &TestDB{}
 	})
+	// The deadline is opt-in, so the test sets one to see it.
+	app.configure(
+		limits: Limits{
+			request_timeout: 30 * time.second
+		}
+	)
 	key := app.scratch[AppSetupBuf](
 		factory: fn () Resettable {
 			return &AppSetupBuf{}

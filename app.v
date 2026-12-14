@@ -167,28 +167,10 @@ pub fn (mut a App) use(mw Middleware) {
 // the limits and dispatches. It runs when the `App` is created and on every `use`,
 // never per request.
 fn (mut a App) compose_chain() {
-	mut chain := []Middleware{cap: a.global.len + 2}
-	chain << a.core_recover()
+	mut chain := []Middleware{cap: a.global.len + 1}
 	chain << a.core_setup()
 	chain << a.global
 	a.chain = compose(chain, a.serve_terminal)
-}
-
-// core_recover is the default panic frame, at the head of the global chain so a user
-// recover middleware installed through `App.use` catches first and this one remains
-// the last resort: `fasthttp` recovers nothing, so a request must never take the
-// process down when no middleware is installed.
-fn (a &App) core_recover() Middleware {
-	return fn [a] (next Handler) Handler {
-		return fn [a, next] (mut c Ctx) ! {
-			defer {
-				if msg := recover() {
-					a.panic_response(mut c, msg)
-				}
-			}
-			next(mut c)!
-		}
-	}
 }
 
 // path_for returns the absolute path of a named route, with every `{param}` and
@@ -675,7 +657,15 @@ fn (a &App) core_setup() Middleware {
 			defer {
 				a.release()
 			}
-			c.req.deadline = time.sys_mono_now() + u64(limits.request_timeout)
+			// The deadline is the only per-request cost of the limits, and it is off
+			// unless the application set one: with no `request_timeout` nothing reads
+			// the clock. The start is the transport's reading when it supplied one, so a
+			// transport that already read the clock per event does not make the core read
+			// it again.
+			if limits.request_timeout > 0 {
+				start := if c.req.raw.now != 0 { c.req.raw.now } else { time.sys_mono_now() }
+				c.req.deadline = start + u64(limits.request_timeout)
+			}
 			mut scratch := &a.scratch_pool
 			// The release is registered before the lease, so a slot factory that panics
 			// still returns the slot the pool may have taken. A nil pointer is the no-key
@@ -716,8 +706,18 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	c.req.raw.body_taken = false
 	c.req.raw.body_complete = false
 	c.req.raw.body_read = 0
+	// The recover frame is here rather than in the chain so that it wraps the whole
+	// request with one defer and no middleware layer, while a user recover installed
+	// through `App.use` still catches first: it runs inside the chain, this is the
+	// last resort. `finish` is registered first, so a caught panic renders its
+	// response before the status hooks run and the context is marked expired.
 	defer {
 		a.finish(mut c)
+	}
+	defer {
+		if msg := recover() {
+			a.panic_response(mut c, msg)
+		}
 	}
 	c.req.method = request_method(raw.method)
 	a.chain(mut c) or { a.fail_response(mut c, err) }
