@@ -192,6 +192,12 @@ struct Post {
 // call from any thread, and it is how a protocol hands the loop a connection it
 // took over in a request handler: the loop, not the caller, mutates the hub's
 // state, so a connection is registered without racing the loop.
+//
+// The closure outlives the call, and its environment is allocated where the
+// closure is written, not inside `post`. A transport that runs a handler in an
+// arena frees that arena when the handler returns, so a handler under `-prealloc`
+// creates `cb` between `prealloc_heap_begin` and `prealloc_heap_end`, or the loop
+// runs it with whatever the next request on that thread captured.
 pub fn (mut h Hub) post(cb fn (mut h Hub)) {
 	if cb == unsafe { nil } {
 		return

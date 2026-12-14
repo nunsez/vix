@@ -81,6 +81,11 @@ Knobs: `CONNS`, `WS_CONNS`, `ASYNC_CONNS`, `DB_CONNS`, `THREADS`, `DURATION`,
   connection and speaks the little HTTP/1.1 the profile needs on the hub. What
   the profile measures is still the vix stack — the hub's timer heap and the
   event loop — but the last step is this file's, not the framework's.
+- **The handover closure is created outside the request arena.** `delay.v` posts
+  the attach to the loop, and the loop runs it after the handler returned: under
+  `-prealloc` the request's arena is gone by then, so the closure is built
+  between `prealloc_heap_begin` and `prealloc_heap_end`. Without it the loop runs
+  it with another request's captures and attaches the wrong descriptor.
 - **The `json` profile's answer is checked by HttpArena's strictness suite**
   (`validate-json.py`: the JSONTestSuite cases, 1 MiB bodies, numbers with their
   type). `check.sh` covers the round trip, the number types and a 4xx on a broken

@@ -51,7 +51,11 @@ if [ -z "${ADDR:-}" ]; then
 		}
 	fi
 	echo "== starting $BIN on ${HOST}:${PORT}"
-	ADDR="${HOST}:${PORT}" MAX_CONNS=${MAX_CONNS:-4096} "$BIN" &
+	# One worker: a correctness run does not measure throughput, and a single
+	# worker makes a request's arena reused by the next request on the same
+	# thread, which is the shape that exposes a closure queued on the loop that
+	# outlives its request.
+	ADDR="${HOST}:${PORT}" MAX_CONNS=${MAX_CONNS:-4096} WORKERS=${WORKERS:-1} "$BIN" &
 	started=$!
 	for _ in $(seq 1 100); do
 		if curl -s --max-time 1 -o /dev/null "${BASE}/baseline11?a=1&b=1"; then break; fi
@@ -216,6 +220,46 @@ if awk -v t="$ELAPSED" 'BEGIN { exit !(t >= 0.1 && t < 1.0) }'; then
 	ok "50 concurrent /delay/100 finished in ${ELAPSED}s"
 else
 	no "50 concurrent /delay/100 took ${ELAPSED}s: the wait is holding the server"
+fi
+# A connection that stays open and asks again is the shape the fifty above do
+# not cover: the handover queues a closure on the loop, and the next request on
+# the same worker reuses the arena that closure was built in. The race is not
+# deterministic, so three rounds: a red round is a real failure, a green one only
+# means the round did not lose.
+KEEPALIVE=$(python3 - "$HOST" "$PORT" <<'PY2'
+import socket, sys, threading
+host, port = sys.argv[1], int(sys.argv[2])
+bad = []
+def one(i):
+    try:
+        s = socket.create_connection((host, port), timeout=10)
+        for _ in range(10):
+            s.sendall(b'GET /delay/10 HTTP/1.1\r\nHost: x\r\n\r\n')
+            buf = b''
+            while b'\r\n\r\n' not in buf:
+                data = s.recv(4096)
+                if not data:
+                    bad.append(f'connection {i}: closed before the answer')
+                    return
+                buf += data
+        s.close()
+    except Exception as e:
+        bad.append(f'connection {i}: {e!r}')
+for _ in range(3):
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if bad:
+        break
+print('ok' if not bad else bad[0])
+PY2
+)
+if [ "$KEEPALIVE" = "ok" ]; then
+	ok "16 keep-alive connections answered 10 /delay/10 each, three rounds"
+else
+	no "keep-alive /delay/10: ${KEEPALIVE}"
 fi
 
 # ── WebSocket echo ─────────────────────────────────────────────────────────
