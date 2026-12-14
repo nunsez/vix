@@ -2,11 +2,19 @@ module kit
 
 import vix
 
-// Worker is the scratch an adapter keeps between the requests one worker thread
-// serves: the response header block, the three request slices a fresh `Ctx` is
-// seeded with, and the buffer that holds a file path across the request arena.
-// One instance belongs to one thread and is never shared, so an adapter that
-// builds a fresh context per request still allocates none of these slices.
+// Worker is the scratch an adapter keeps between requests: the response header
+// block, the three request slices a fresh `Ctx` is seeded with, and the buffer
+// that holds a file path across the request arena. One instance belongs to one
+// thread and is never shared, so an adapter that builds a fresh context per
+// request still allocates none of these slices.
+//
+// How long an instance lives is the adapter's choice. One per thread is the
+// default shape: the context is dead once the request is answered, so the next
+// request on the thread takes the slices back. An adapter whose context can
+// outlive its request — `Ctx.detach` hands the connection, and the context with
+// it, to another owner — keeps one per connection instead, because `store` runs
+// before the takeover and would otherwise hand the same slices to two contexts
+// at once. `viper` is the second shape.
 //
 // A `-prealloc` build keeps nothing but the file-path buffer: the slices and the
 // header block live in the request arena, so `seed` and `store` compile to
@@ -30,9 +38,9 @@ mut:
 	state_kvs  []vix.StateKV
 }
 
-// new_worker returns the scratch of one worker thread. An adapter calls it from
-// its transport's per-thread setup hook, once per thread, and passes the pointer
-// to every request that thread serves.
+// new_worker returns one scratch. An adapter calls it from its transport's
+// per-thread setup hook and passes the pointer to every request that thread
+// serves, or once per connection when its context outlives a request.
 pub fn new_worker() &Worker {
 	return &Worker{}
 }
