@@ -104,8 +104,9 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   connections it accepted, so a connection is registered on the thread that will read it and no
   state is shared between workers (D180). The buffers a connection keeps are what it will use and
   not a fixed reservation: the response buffer grows with the answer (D187) and the read buffer
-  is 4 KiB until a request outgrows it (D188), which is 7 815 B for an idle connection against
-  69 345 before (E186).
+  is 4 KiB until a request outgrows it (D188), and the connection a handler takes is a view of the
+  accepted one rather than a copy (D189): 7 569–7 586 B for an idle connection against 69 345
+  before (E186, E187).
 
 - [x] **13.3 Limits, shutdown and transport selection** (D176)
   `Limits` are enforced before the body is read and the concurrency slot is released on every
@@ -145,7 +146,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
 
   **Done when:** the two rows are in `v0.2 backlog` and no field was added for them.
 
-- [ ] **13.6 The HttpArena harness** (D187, D188)
+- [ ] **13.6 The HttpArena harness** (D187, D188, D189)
   `benchmarks/http_arena/` answers the public HTTP benchmark on `viper`, so the transport is
   compared to the other frameworks on the profiles their board runs and not only on the
   project's own rows. It is a directory and not a `benchmarks/<name>.v` program: it is a manual

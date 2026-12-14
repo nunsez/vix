@@ -16,10 +16,6 @@ import vix.adapter.kit
 // that a producer failed after the head was already on the wire.
 const stream_terminator = '0\r\n\r\n'
 
-// stream_write_timeout bounds a write to a client that stopped reading while a
-// stream was being produced.
-const stream_write_timeout = 30 * time.second
-
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.fcntl(fd i32, cmd i32, arg voidptr) i32
@@ -71,19 +67,20 @@ mut:
 	st          ConnState
 	ctx         vix.Ctx
 	scratch     &kit.Worker = unsafe { nil }
-	// vconn is the connection a handler may take. It is one heap value per
-	// connection, so a request that does not take it allocates nothing.
-	vconn   &ViperConn = unsafe { nil }
+	// vconn is the connection a handler may take, and it is a view of the one the
+	// transport accepted: a connection that is never taken costs no allocation and
+	// no copy of the socket.
+	vconn   ViperConn
 	closing bool
 }
 
 // ViperConn is the connection of a request as a handler sees it. It delegates to
-// the `net` connection of the same descriptor, which waits for the socket with a
-// timeout instead of blocking, so a handler that took the connection cannot hang a
-// worker for ever.
+// the `net` connection the transport accepted, which waits for the socket with its
+// 30 s read and write timeouts instead of blocking, so a handler that took the
+// connection cannot hang a worker for ever.
 struct ViperConn {
 mut:
-	conn net.TcpConn
+	conn &net.TcpConn = unsafe { nil }
 }
 
 fn (mut c ViperConn) read(mut buf []u8) !int {
@@ -111,24 +108,6 @@ fn (mut c ViperConn) set_read_timeout(d time.Duration) {
 
 fn (mut c ViperConn) set_write_timeout(d time.Duration) {
 	c.conn.set_write_timeout(d)
-}
-
-// conn_from builds the `net` connection of a descriptor the transport owns. The
-// descriptor stays non-blocking: `read` and `write` wait for it with their
-// timeout, which is what lets a taken connection be closed from another thread.
-fn conn_from(fd int) net.TcpConn {
-	net.set_blocking(fd, false) or {}
-	return net.TcpConn{
-		sock:          net.TcpSocket{
-			Socket: net.Socket{
-				handle: fd
-			}
-		}
-		handle:        fd
-		is_blocking:   false
-		read_timeout:  stream_write_timeout
-		write_timeout: stream_write_timeout
-	}
 }
 
 // StreamWriter frames each chunk a producer writes and pushes it to the socket at
@@ -284,11 +263,8 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	c.fd = fd
 	c.last = h.now()
 	c.st.raw.remote_addr = peer_addr(conn)
-	if isnil(c.vconn) {
-		c.vconn = &ViperConn{}
-	}
-	c.vconn.conn = conn_from(fd)
-	c.st.raw.conn = c.vconn
+	c.vconn.conn = conn
+	c.st.raw.conn = &c.vconn
 	w.conns[c.id] = c
 	h.watch(hub.Watch{
 		id:       c.id
@@ -648,7 +624,6 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	}
 	c.st.raw.conn = vix.Conn(unsafe { nil })
 	c.conn = unsafe { nil }
-	c.vconn = unsafe { nil }
 }
 
 // stream answers a `Stream` body. The head and every chunk go straight to the

@@ -145,6 +145,10 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			// it was accepted: the loop goes on rather than take the server down.
 			continue
 		}
+		// A handler that takes the connection reads it through `net`, which waits
+		// for the socket with its timeout only when the connection is marked
+		// non-blocking; the descriptor itself is made non-blocking on the worker.
+		conn.is_blocking = false
 		if s.live() >= s.opts.max_conns {
 			mut out := []u8{cap: s.opts.write_buffer}
 			write_error(mut out, vix.fail(
