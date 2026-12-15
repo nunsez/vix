@@ -804,6 +804,51 @@ fn test_pool_runs_a_job_and_stop_closes_it() {
 	assert false, 'a submit after stop must be an error'
 }
 
+fn app_stop_async(app &App, done chan bool) {
+	app.stop() or {}
+	done <- true
+}
+
+fn test_concurrent_stop_waits_for_the_pool_job() {
+	mut app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.configure(shutdown_timeout: 2 * time.second)
+	workers := app.pool(workers: 1)!
+	started := chan bool{}
+	release := chan bool{}
+	workers.submit(fn [started, release] () ! {
+		started <- true
+		_ := <-release
+	})!
+	_ := <-started
+	first_done := chan bool{cap: 1}
+	spawn app_stop_async(app, first_done)
+	deadline := time.sys_mono_now() + u64(2 * time.second)
+	for app.worker_pool != unsafe { nil } && time.sys_mono_now() < deadline {
+		time.sleep(1 * time.millisecond)
+	}
+	if app.worker_pool != unsafe { nil } {
+		release <- true
+		_ := <-first_done
+		assert false, 'the first stop never reached the pool'
+	}
+	second_done := chan bool{cap: 1}
+	spawn app_stop_async(app, second_done)
+	mut second_returned := false
+	select {
+		_ := <-second_done {
+			second_returned = true
+		}
+		100 * time.millisecond {
+		}
+	}
+	release <- true
+	_ := <-first_done
+	_ := <-second_done
+	assert !second_returned, 'the second stop returned while the pool job was still running'
+}
+
 fn test_a_second_pool_is_an_error() {
 	mut app := new(&TestApp{
 		db: &TestDB{}

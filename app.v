@@ -72,6 +72,10 @@ mut:
 	error_fn      fn (mut Ctx, IError) = unsafe { nil }
 	status_fns    []fn (mut Ctx)
 	panic_fn      fn (mut Ctx, string) = unsafe { nil }
+	// shutdown_mu serializes the one shutdown that closes the adapter, drains the
+	// requests and closes the pool, so a concurrent stop and a returning run cannot
+	// run `settle` twice or observe `stopped` before the work is done.
+	shutdown_mu sync.Mutex
 	// detached_mu guards detached_conns, which is touched only when a handler
 	// detaches a connection and when a shutdown closes the set.
 	detached_mu    sync.Mutex
@@ -426,14 +430,10 @@ pub fn (mut a App) run(server Server) ! {
 	// A `stop` that ran before `run` leaves nothing to serve. Returning here also
 	// prevents a later adapter from starting after the shutdown already finished.
 	if stdatomic.load_u64(&a.stopping) != 0 {
-		stdatomic.store_u64(&a.stopped, 1)
 		return
 	}
 	a.server = server
 	stdatomic.store_u64(&a.signaled, 0)
-	// A `stop` that ran before `run` has already finished its wait, so the defer
-	// below must not wait for it again.
-	stdatomic.store_u64(&a.stopped, stdatomic.load_u64(&a.stopping))
 	a.install_signals()!
 	stdatomic.store_u64(&a.serving, 1)
 	defer {
@@ -444,8 +444,14 @@ pub fn (mut a App) run(server Server) ! {
 		// returning ends the process, and a shutdown cut off there is a connection
 		// the caller was promised would be closed.
 		if stdatomic.load_u64(&a.stopping) == 0 {
-			a.settle() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
-		} else {
+			a.shutdown_mu.lock()
+			if stdatomic.load_u64(&a.stopping) == 0 {
+				a.settle() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
+				stdatomic.store_u64(&a.stopped, 1)
+			}
+			a.shutdown_mu.unlock()
+		}
+		if stdatomic.load_u64(&a.stopping) != 0 {
 			a.await_stopped()
 		}
 	}
@@ -484,19 +490,25 @@ pub fn (mut a App) run(server Server) ! {
 // It is safe to call from any goroutine, and it is what a signal watcher and a
 // health endpoint use.
 pub fn (mut a App) stop() ! {
-	defer {
-		stdatomic.store_u64(&a.stopped, 1)
+	if !stdatomic.compare_and_swap_u64(&a.stopping, 0, 1) {
+		a.await_stopped()
+		return
 	}
 	mut failure := ?IError(none)
-	if stdatomic.compare_and_swap_u64(&a.stopping, 0, 1) && stdatomic.load_u64(&a.serving) != 0 {
-		mut adapter := a.server
-		adapter.shutdown() or { failure = err }
-	}
-	a.settle() or {
-		if failure == none {
-			failure = err
+	a.shutdown_mu.lock()
+	if stdatomic.load_u64(&a.stopped) == 0 {
+		if stdatomic.load_u64(&a.serving) != 0 {
+			mut adapter := a.server
+			adapter.shutdown() or { failure = err }
 		}
+		a.settle() or {
+			if failure == none {
+				failure = err
+			}
+		}
+		stdatomic.store_u64(&a.stopped, 1)
 	}
+	a.shutdown_mu.unlock()
 	if err := failure {
 		return err
 	}
