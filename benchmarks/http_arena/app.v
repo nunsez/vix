@@ -220,15 +220,6 @@ fn build() !&vix.App {
 }
 
 fn main() {
-	// `--bench-json <corpus-dir>` measures the document work without a socket; see
-	// json_bench.v.
-	if os.args.len > 1 && os.args[1] == '--bench-json' {
-		run_json_bench(os.args[2]) or {
-			eprintln(err.msg())
-			exit(1)
-		}
-		return
-	}
 	mut app := build() or {
 		eprintln(err.msg())
 		exit(1)

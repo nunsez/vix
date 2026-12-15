@@ -48,8 +48,8 @@ struct Fortune {
 }
 
 // connect_db opens the pool once, before the server starts. A database that is
-// not there is reported and not fatal: the profiles that need it answer 503, and
-// the rest of the app is still benchmarkable.
+// not there is reported and not fatal: `/fortunes` answers 503, `/async-db`
+// answers an empty list, and the rest of the app is still benchmarkable.
 fn (mut s State) connect_db() {
 	url := os.getenv_opt('DATABASE_URL') or { '' }
 	if url == '' {

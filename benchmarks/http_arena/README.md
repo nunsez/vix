@@ -13,7 +13,6 @@ approximations of them.
 | --- | --- |
 | `app.v` | the application: routes, state, `main` |
 | `json_doc.v` | the `json` profile's route: reorder via `vix.jsondoc`, write back |
-| `json_bench.v` | that document work alone, without a socket: `--bench-json` |
 | `delay.v` | the `async` profile: a 10 ms timer on the hub, off the workers |
 | `db.v` | the two database profiles on `db.pg` |
 | `raw/` | gcannon's raw request templates, byte for byte from HttpArena |
@@ -91,13 +90,13 @@ Knobs: `CONNS`, `WS_CONNS`, `ASYNC_CONNS`, `DB_CONNS`, `THREADS`, `DURATION`,
   (`validate-json.py`: the JSONTestSuite cases, 1 MiB bodies, numbers with their
   type). `check.sh` covers the round trip, the number types and a 4xx on a broken
   document, not that whole suite.
-- **The `json` profile's cost is measured on its own by `bin/app --bench-json
-  <corpus-dir>`**, which runs the corpus through the same parse, reorder and
-  encode the route uses and reports the throughput of each phase. That number
-  moves when the document code moves and does not depend on the transport, so a
-  change to `vix/jsondoc` or the reorder is judged on it; the profile's own
-  number is that work plus the transport, which on a laptop is mostly the
-  transport.
+- **The `json` profile's cost is measured on its own by
+  `v -prod run benchmarks/jsondoc.v <corpus-dir>`**, which runs the corpus
+  through the same parse, reorder and encode the route uses and reports the
+  throughput of each phase. That number moves when the document code moves and
+  does not depend on the transport, so a change to `vix/jsondoc` or the reorder
+  is judged on it; the profile's own number is that work plus the transport,
+  which on a laptop is mostly the transport.
 
 ## Sources
 

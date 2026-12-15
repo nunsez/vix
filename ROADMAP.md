@@ -159,7 +159,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
 
   **State:** the app covers `baseline`, `limited-conn`, `pipeline`, `json`, `json-comp`, `async`,
   `async-db`, `fortunes` and `echo-ws`, and `check.sh` answers 19/19 with a database and 18/18
-  without one (the two DB routes are a 503 and are skipped). `json` is served by `vix.jsondoc`
+  without one (the database check is skipped). `json` is served by `vix.jsondoc`
   (D193): a document parsed into a flat tape that owns every string and number, 510 MB/s to
   parse and 288 MB/s to parse, reorder and encode against 518/274 for the old benchmark parser
   (E193), and the corpus is HttpArena's own, so `scripts/validate-json.py` passes 24/24. The

@@ -1,13 +1,16 @@
 module main
 
-// The `json` profile's document work, measured without a socket: `app --bench-json
-// <corpus-dir>` reads the arena's request corpus, runs every body through the same
-// parse and encode the route uses, and prints the throughput of each phase.
+// The `json` profile's document work, measured without a socket: reads a
+// directory of `.raw` requests (HttpArena's corpus), runs every body through the
+// same parse, reorder and encode the route uses, and prints the throughput of
+// each phase. Without a directory argument it measures the dataset body instead,
+// so `v make.vsh bench` can run it without the corpus.
 //
 // It exists because the profile's number on the board is a mix of this and the
 // transport, and a change to the parser needs a number of its own. Best of
 // several rounds, so a scheduling hiccup does not decide the result.
 import os
+import strconv
 import strings
 import time
 import vix.jsondoc
@@ -15,10 +18,14 @@ import vix.jsondoc
 // bench_rounds is how many times each phase runs; the fastest round is reported.
 const bench_rounds = 15
 
-fn run_json_bench(dir string) ! {
-	bodies, total := bench_corpus(dir)!
+fn main() {
+	bodies, total := bench_bodies(os.args) or {
+		eprintln(err.msg())
+		exit(1)
+	}
 	if bodies.len == 0 {
-		return error('no .raw files with a JSON body in ${dir}')
+		eprintln('no JSON bodies to measure')
+		exit(1)
 	}
 	println('${bodies.len} bodies, ${total / bodies.len} bytes average')
 	for _ in 0 .. 3 {
@@ -29,6 +36,58 @@ fn run_json_bench(dir string) ! {
 	full := best_of(bodies, bench_full)
 	println('parse                ${bench_mbps(total, parse):7.1f} MB/s')
 	println('parse+encode         ${bench_mbps(total, full):7.1f} MB/s')
+}
+
+fn bench_bodies(args []string) !([][]u8, int) {
+	if args.len > 1 {
+		return bench_corpus(args[1])!
+	}
+	raw := os.read_file('benchmarks/http_arena/data/dataset.json')!
+	body := raw.bytes()
+	mut bodies := [][]u8{}
+	bodies << body
+	return bodies, body.len
+}
+
+// reorder reverses every array at every depth and rotates it right by `k` mod its
+// length, which is each side of the cut reversed in place.
+fn reorder(mut v jsondoc.Value, k i64) {
+	match v.kind() {
+		.array {
+			n := v.len()
+			for i in 0 .. n {
+				mut item := v.at(i)
+				reorder(mut item, k)
+			}
+			if n > 1 {
+				mut r := int(k % i64(n))
+				if r < 0 {
+					r += n
+				}
+				reverse(mut v, 0, r)
+				reverse(mut v, r, n)
+			}
+		}
+		.object {
+			n := v.len()
+			for i in 0 .. n {
+				mut item := v.value(i)
+				reorder(mut item, k)
+			}
+		}
+		else {}
+	}
+}
+
+// reverse reverses items `from .. to` of the array `v`.
+fn reverse(mut v jsondoc.Value, from int, to int) {
+	mut i := from
+	mut j := to - 1
+	for i < j {
+		v.swap(i, j)
+		i++
+		j--
+	}
 }
 
 // bench_corpus reads the bodies out of a directory of `.raw` requests, filling the
@@ -70,8 +129,8 @@ fn bench_fill(src []u8) []u8 {
 			}
 			parts := src[i + 6..end].bytestr().split(':')
 			if parts.len == 2 {
-				lo := parts[0].i64()
-				hi := parts[1].i64()
+				lo := strconv.parse_int(parts[0], 10, 64) or { 0 }
+				hi := strconv.parse_int(parts[1], 10, 64) or { 0 }
 				sb.write_string(((lo + hi) / 2).str())
 				i = end + 1
 				continue

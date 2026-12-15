@@ -5,7 +5,7 @@
 #   ./check.sh                       # builds and starts the app itself
 #   ADDR=127.0.0.1:18080 ./check.sh  # checks a server that is already running
 #
-# The database profiles are skipped when the server answers 503 for them.
+# The database check is skipped when /fortunes answers 503.
 set -uo pipefail
 cd "$(dirname "$0")"
 
