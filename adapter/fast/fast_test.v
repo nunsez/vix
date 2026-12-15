@@ -1035,6 +1035,13 @@ fn test_dechunk_rejects_an_overflowing_chunk_size() {
 	assert failed, 'expected an overflowing chunk size to be an error'
 }
 
+fn test_chunk_size_rejects_a_chunk_larger_than_the_remaining_body() {
+	body := '8\r\nX\r\n\r\n'.bytes()
+	mut failed := false
+	chunk_size(body, 0) or { failed = true }
+	assert failed, 'expected a chunk larger than the remaining body to be an error'
+}
+
 fn test_shutdown_before_run_returns() {
 	mut transport := new()
 	transport.shutdown()!

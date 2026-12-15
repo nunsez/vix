@@ -503,7 +503,11 @@ fn chunk_size(body []u8, at int) !(int, int) {
 	if pos + 1 >= body.len || body[pos + 1] != `\n` {
 		return error('chunk size without a CRLF')
 	}
-	return int(size), pos + 2
+	data := pos + 2
+	if size > u64(body.len - data) {
+		return error('chunk size exceeds the body')
+	}
+	return int(size), data
 }
 
 // line_end returns the offset of the `\n` that ends the line starting at `from`,
