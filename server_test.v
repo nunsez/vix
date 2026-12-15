@@ -450,6 +450,35 @@ fn test_run_returns_after_the_shutdown_it_did_not_start() {
 	_ := <-served
 }
 
+fn test_request_stop_from_a_handler_returns_before_the_shutdown() {
+	state := &ServerState{}
+	app := new(state)
+	app.configure(shutdown_timeout: 500 * time.millisecond)
+	app.routes(fn [app] (mut r Router) ! {
+		r.get('/stop', fn [app] (mut c Ctx) ! {
+			app.request_stop()
+			c.resp.text('stopping')
+		})!
+	})!
+	server := &BlockingServer{
+		started: chan bool{}
+		closed:  chan bool{}
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
+	_ := <-server.started
+	started := time.sys_mono_now()
+	resp := app.serve(server_request('GET', '/stop'))
+	elapsed := time.sys_mono_now() - started
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert server_body_text(resp) == 'stopping', server_body_text(resp)
+	assert elapsed < u64(100 * time.millisecond), 'request_stop blocked the handler for ${elapsed} ns'
+	assert wait_until(fn [server] () bool {
+		return stdatomic.load_u64(&server.shutdowns) > 0
+	}, 2 * time.second), 'request_stop must shut the adapter down'
+	_ := <-finished
+}
+
 fn test_panic_in_a_handler_becomes_500() {
 	app := new(&ServerState{})
 	app.routes(fn (mut r Router) ! {

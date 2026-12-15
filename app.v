@@ -477,6 +477,18 @@ pub fn (mut a App) run(server Server) ! {
 	return adapter.run(a, a.opts)
 }
 
+// request_stop starts the graceful shutdown on a goroutine of its own and returns
+// immediately. It is the call a handler uses: the request that calls it is still
+// part of the in-flight work `stop` waits for, so a handler calling `stop` would
+// wait for itself until the shutdown deadline. The shutdown failures are logged
+// the same way the signal watcher logs them.
+pub fn (mut a App) request_stop() {
+	app := &a
+	spawn fn [app] () {
+		app.stop() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
+	}()
+}
+
 // stop starts a graceful shutdown and waits for the requests already running. New
 // requests are refused with a 503 from the moment it starts, the adapter is told
 // to stop accepting, and `run` returns once the whole shutdown has finished. A
@@ -487,8 +499,9 @@ pub fn (mut a App) run(server Server) ! {
 // adapter to stop and returns after the in-flight requests and the detached
 // handlers finish.
 //
-// It is safe to call from any goroutine, and it is what a signal watcher and a
-// health endpoint use.
+// It is safe to call from any goroutine outside the request it is draining, and
+// it is what a signal watcher uses. A handler starts a shutdown with
+// `request_stop`, which does not wait for the request that called it.
 pub fn (mut a App) stop() ! {
 	if !stdatomic.compare_and_swap_u64(&a.stopping, 0, 1) {
 		a.await_stopped()
