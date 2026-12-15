@@ -8,6 +8,11 @@ import time
 // in-flight requests when neither the code nor the environment set a timeout.
 const default_shutdown_timeout = 10 * time.second
 
+// max_workers is the ceiling on the event loops an application may start. Past a
+// few thousand threads the scheduler costs more than the loops, and a typo in a
+// worker count must fail the start instead of exhausting the process.
+const max_workers = 4096
+
 // Options is the deployment configuration of an application. A field left at its
 // zero value is taken from the environment by `from_env`, and a value written in
 // code wins over the environment.
@@ -28,7 +33,8 @@ const default_shutdown_timeout = 10 * time.second
 //
 // `workers` is resolved and passed to the adapter, but the `fasthttp` adapter
 // ignores it: its pool size is fixed by the transport. It is still resolved so an
-// adapter with a configurable pool, and the test client, see the same value.
+// adapter with a configurable pool, and the test client, see the same value. A
+// negative value, or one above `max_workers`, fails `from_env` and `App.run`.
 //
 // `trusted_proxy` names the networks a request may arrive through, as CIDRs:
 //
@@ -97,6 +103,12 @@ fn (o Options) from_lookup(lookup fn (key string) string) !Options {
 			out.shutdown_timeout = shutdown_timeout_from(value)!
 		}
 	}
+	if out.workers < 0 {
+		return vix_error('Options.workers must not be negative, got ${out.workers}')
+	}
+	if out.workers > max_workers {
+		return vix_error('Options.workers must not exceed ${max_workers}, got ${out.workers}')
+	}
 	return out
 }
 
@@ -137,6 +149,9 @@ fn workers_from(value string) !int {
 	}
 	if n <= 0 {
 		return vix_error('VIX_WORKERS must be a positive integer, got "${value}"')
+	}
+	if n > max_workers {
+		return vix_error('VIX_WORKERS must not exceed ${max_workers}, got "${value}"')
 	}
 	return n
 }

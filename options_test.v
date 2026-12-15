@@ -71,6 +71,19 @@ fn test_a_broken_value_for_a_field_set_in_code_is_ignored() {
 	assert (got.env or { Env.dev }) == .prod, '${got.env}'
 }
 
+fn test_a_worker_count_outside_the_range_is_an_error() {
+	for bad in [-1, -100, 4097] {
+		if got := Options{
+			workers: bad
+		}.from_lookup(vars_lookup({})) {
+			assert false, 'workers=${bad}: expected an error, got ${got}'
+			continue
+		} else {
+			assert err.msg().contains('Options.workers'), 'workers=${bad}: got "${err.msg()}"'
+		}
+	}
+}
+
 fn test_the_default_of_an_optional_field_is_still_the_code_word() {
 	// `.dev` is a setting, not "unset": it must survive the environment, which a
 	// plain zero value could not do.
@@ -94,6 +107,7 @@ const bad_env_cases = [
 	BadEnvCase{'VIX_WORKERS', 'many', 'VIX_WORKERS must be a positive integer'},
 	BadEnvCase{'VIX_WORKERS', '0', 'VIX_WORKERS must be a positive integer'},
 	BadEnvCase{'VIX_WORKERS', '-2', 'VIX_WORKERS must be a positive integer'},
+	BadEnvCase{'VIX_WORKERS', '4097', 'VIX_WORKERS must not exceed 4096'},
 	BadEnvCase{'VIX_SHUTDOWN_TIMEOUT', 'soon', 'VIX_SHUTDOWN_TIMEOUT must be a duration'},
 	BadEnvCase{'VIX_SHUTDOWN_TIMEOUT', '-1s', 'VIX_SHUTDOWN_TIMEOUT must not be negative'},
 ]

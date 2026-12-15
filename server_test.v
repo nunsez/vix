@@ -250,6 +250,17 @@ fn test_run_reports_a_broken_environment() {
 	assert false, 'a malformed VIX_WORKERS must fail the start'
 }
 
+fn test_run_rejects_an_invalid_worker_count() {
+	app := server_app(&ServerState{})!
+	app.configure(workers: -1)
+	app.run(&FakeServer{}) or {
+		assert err.msg().contains('Options.workers'), err.msg()
+		return
+	}
+	assert false, 'a negative worker count must fail the start'
+}
+
+// slow_app returns an app whose `/slow` route blocks until the test sends on
 // slow_app returns an app whose `/slow` route blocks until the test sends on
 // `released`, so a shutdown has an in-flight request to wait for.
 fn slow_app(state &ServerState, started chan bool, released chan bool) !&App {
