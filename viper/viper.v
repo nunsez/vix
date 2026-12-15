@@ -186,12 +186,16 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			conn.close() or {}
 			continue
 		}
+		// Reserve the slot before the worker sees the connection: the attach runs
+		// asynchronously, so a check of the live count alone would let the accept
+		// loop take every connection that arrives while the worker is busy.
+		stdatomic.add_u64(&s.conns, 1)
 		w := s.workers[next % s.workers.len]
 		next++
 		// The connection is registered on the loop's own thread: the backend is
 		// watched by that thread, so the descriptor enters it where it turns.
 		w.loop.post(fn [w, conn] (mut h hub.Hub) {
-			w.attach(mut h, conn) or { conn.close() or {} }
+			w.attach(mut h, conn) or {}
 		})
 	}
 }

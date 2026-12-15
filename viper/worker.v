@@ -257,6 +257,8 @@ fn (mut w Worker) run() {
 fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	fd := conn.sock.handle
 	if C.fcntl(fd, C.F_SETFL, voidptr(C.O_NONBLOCK)) != 0 {
+		conn.close() or {}
+		stdatomic.sub_u64(&w.srv.conns, 1)
 		return error('viper: could not make a connection non-blocking')
 	}
 	mut c := if w.free.len > 0 { w.free.pop() } else { w.new_conn() }
@@ -279,7 +281,6 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 		w.finish(mut h, mut c)
 		return err
 	}
-	stdatomic.add_u64(&w.srv.conns, 1)
 	h.add_timer(c.id, c.last + ms_of(w.srv.opts.idle_timeout), worker_on_timeout)
 }
 

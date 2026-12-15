@@ -431,6 +431,44 @@ fn test_a_connection_over_the_limit_is_refused() {
 	t.stop()!
 }
 
+fn test_max_conns_is_enforced_for_simultaneous_accepts() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 1, max_conns: 2)!
+	mut slow := open(t.server.bound_addr())!
+	slow.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
+	// The worker is inside the slow handler, so it cannot attach the connections
+	// the accept loop takes while it sleeps. The limit has to be reserved by the
+	// accept loop itself or every one of them passes the check.
+	time.sleep(20 * time.millisecond)
+	n := 8
+	mut clients := []Client{cap: n}
+	for _ in 0 .. n {
+		clients << open(t.server.bound_addr())!
+	}
+	for mut c in clients {
+		c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n') or {}
+	}
+	slow_reply := slow.response(false)!
+	assert slow_reply.status().contains('200'), slow_reply.head
+	mut served := 0
+	mut refused := 0
+	for mut c in clients {
+		r := c.response(false)!
+		if r.status().contains('200') {
+			served++
+		} else if r.status().contains('503') {
+			refused++
+		} else {
+			assert false, 'unexpected response: ${r.status()}'
+		}
+		c.close()
+	}
+	slow.close()
+	assert served == 1, 'expected exactly one extra connection served, got ${served}'
+	assert refused == n - 1, 'expected ${n - 1} refusals, got ${refused}'
+	t.stop()!
+}
+
 fn test_a_body_larger_than_the_read_buffer_is_served() {
 	app := socket_app()!
 	// The transport reads one default buffer at a time, so a body over it grows the
