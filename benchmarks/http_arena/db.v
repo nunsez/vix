@@ -14,11 +14,11 @@ module main
 //
 // Both use `db.pg`'s pool, which is thread-safe, so the workers share one `&pg.DB`
 // and the pool is sized by `DATABASE_MAX_CONN`. A run without a database still
-// serves every other profile: the two routes answer 503 instead.
+// serves every other profile: `/fortunes` answers 503 and `/async-db` answers an
+// empty list.
 import db.pg
 import json2
 import os
-import strconv
 import strings
 import vix
 
@@ -53,12 +53,10 @@ struct Fortune {
 fn (mut s State) connect_db() {
 	url := os.getenv_opt('DATABASE_URL') or { '' }
 	if url == '' {
-		eprintln('http_arena: DATABASE_URL is not set; /async-db and /fortunes are disabled')
+		eprintln('http_arena: DATABASE_URL is not set; /async-db answers an empty list and /fortunes answers 503')
 		return
 	}
-	requested := int(strconv.parse_int(os.getenv_opt('DATABASE_MAX_CONN') or { '16' }, 10, 32) or {
-		16
-	})
+	requested := env_int('DATABASE_MAX_CONN', 16)
 	size := if requested < 1 {
 		16
 	} else if requested > 256 {
@@ -69,11 +67,11 @@ fn (mut s State) connect_db() {
 	// `max_idle_conns` equals `max_open_conns` on purpose: the pool's default of two
 	// idle connections closes and re-handshakes every other release, which is a
 	// connect per request under this load.
-	s.db = pg.connect(parse_db_url(url), pg.PoolConfig{
+	s.db = pg.connect_with_conninfo(url, pg.PoolConfig{
 		max_open_conns: size
 		max_idle_conns: size
 	}) or {
-		eprintln('http_arena: no database at ${url}: ${err.msg()}; /async-db and /fortunes answer 503')
+		eprintln('http_arena: no database at ${url}: ${err.msg()}; /async-db answers an empty list and /fortunes answers 503')
 		return
 	}
 }
@@ -85,12 +83,9 @@ fn async_db_route(state &State) vix.Handler {
 			c.resp.set_header(.content_type, content_type_json)!
 			return
 		}
-		min_s := c.req.query('min')
-		max_s := c.req.query('max')
-		limit_s := c.req.query('limit')
-		min := if min_s == '' { i64(10) } else { qint(min_s) }
-		max := if max_s == '' { i64(50) } else { qint(max_s) }
-		mut limit := if limit_s == '' { i64(50) } else { qint(limit_s) }
+		min := i64(c.req.query_int('min') or { 10 })
+		max := i64(c.req.query_int('max') or { 50 })
+		mut limit := i64(c.req.query_int('limit') or { 50 })
 		if limit < 1 {
 			limit = 1
 		}
@@ -186,27 +181,4 @@ fn nn(v ?string) string {
 @[inline]
 fn nn3(v ?string, fallback string) string {
 	return v or { fallback }
-}
-
-// parse_db_url turns `postgres://user:pass@host:port/db` into a config. It is the
-// one form the profiles' `DATABASE_URL` uses.
-fn parse_db_url(u string) pg.Config {
-	mut s := u
-	if s.contains('://') {
-		s = s.all_after('://')
-	}
-	creds := s.all_before('@')
-	rest := s.all_after('@')
-	host_port := rest.all_before('/')
-	mut port := 5432
-	if host_port.contains(':') {
-		port = strconv.parse_int(host_port.all_after(':'), 10, 32) or { 5432 }
-	}
-	return pg.Config{
-		host:     host_port.all_before(':')
-		port:     port
-		user:     creds.all_before(':')
-		password: creds.all_after(':')
-		dbname:   rest.all_after('/')
-	}
 }

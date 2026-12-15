@@ -60,8 +60,8 @@ Requirements:
   `run.sh` stops with that message and points at `check.sh`.
 - **Postgres** for `async-db` and `fortunes`: `run.sh` starts a container from
   `docker.io/library/postgres:18` on port 55432 and seeds it, or uses
-  `DATABASE_URL` if it is set. Without a database the app answers 503 on those
-  two routes and every other profile still runs.
+  `DATABASE_URL` if it is set. Without a database `/fortunes` answers 503, `/async-db`
+  answers an empty list, and every other profile still runs.
 - **`HTTPARENA_DIR`** for the `json` profile: the 4096 request bodies come from
   HttpArena's `scripts/json_bodies.py`, which is deterministic and
   fingerprint-checked there, so this repository does not carry a second copy.

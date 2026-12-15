@@ -326,7 +326,7 @@ check 'GET /ws echoes text frames' ok "$WS"
 # ── database profiles ──────────────────────────────────────────────────────
 echo "[test] database"
 if [ "$(curl -s -o /dev/null -w '%{http_code}' "${BASE}/fortunes")" != 200 ]; then
-	echo '  SKIP no database: /fortunes and /async-db answer 503'
+	echo '  SKIP no database: /fortunes answers 503 and /async-db answers an empty list'
 else
 	DB=$(python3 - "$BASE" <<'PY'
 import json, sys, urllib.request

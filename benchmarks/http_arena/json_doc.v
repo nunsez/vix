@@ -53,11 +53,10 @@ fn reverse(mut v jsondoc.Value, from int, to int) {
 // array reversed and rotated right by `k`. A body that is not JSON is a 400,
 // which is what the arena's strictness suite expects.
 fn json_route_post(mut c vix.Ctx) ! {
-	k := qint(c.req.query('k'))
+	k := i64(c.req.query_int('k') or { 0 })
 	body := c.req.body_str() or { '' }
-	// A view of the body's bytes, not a copy: the document points into it for
-	// every number and every string without an escape, and the body lives until
-	// the response is written.
+	// A view of the body's bytes, not a copy: the parser reads it once and copies
+	// every string and number into the document, so the body outlives the call.
 	src := unsafe { body.str.vbytes(body.len) }
 	mut doc := jsondoc.parse(src) or {
 		c.resp.status(400)

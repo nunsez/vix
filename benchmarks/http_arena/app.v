@@ -83,10 +83,6 @@ mut:
 	dataset  []DatasetItem
 }
 
-fn qint(s string) i64 {
-	return strconv.parse_int(s, 10, 64) or { 0 }
-}
-
 fn env_int(name string, fallback int) int {
 	raw := os.getenv_opt(name) or { return fallback }
 	return int(strconv.parse_int(raw, 10, 32) or { fallback })
@@ -94,7 +90,9 @@ fn env_int(name string, fallback int) int {
 
 // baseline answers `a + b`, which is the whole of the profile's work.
 fn baseline(mut c vix.Ctx) ! {
-	c.resp.text((qint(c.req.query('a')) + qint(c.req.query('b'))).str())
+	a := i64(c.req.query_int('a') or { 0 })
+	b := i64(c.req.query_int('b') or { 0 })
+	c.resp.text((a + b).str())
 }
 
 // pipeline is the route the manual's `-p 16` command drives. The current profile
@@ -114,7 +112,9 @@ fn baseline_post(mut c vix.Ctx) ! {
 		c.resp.text('the body is not an integer')
 		return
 	}
-	c.resp.text((qint(c.req.query('a')) + qint(c.req.query('b')) + n).str())
+	a := i64(c.req.query_int('a') or { 0 })
+	b := i64(c.req.query_int('b') or { 0 })
+	c.resp.text((a + b + n).str())
 }
 
 // json_items is the `json-comp` answer: the first `count` items of the dataset
@@ -145,7 +145,7 @@ fn (s &State) json_items(count int, m i64) string {
 fn json_route(state &State) vix.Handler {
 	return fn [state] (mut c vix.Ctx) ! {
 		n := c.req.param_int('count') or { 0 }
-		mut m := qint(c.req.query('m'))
+		mut m := i64(c.req.query_int('m') or { 0 })
 		if m == 0 {
 			m = 1
 		}
