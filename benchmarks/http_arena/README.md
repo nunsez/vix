@@ -27,7 +27,7 @@ approximations of them.
 | --- | --- | --- |
 | `baseline` | `GET`/`POST /baseline11?a=&b=` | runs |
 | `limited-conn` | the same, `-r 10` | runs |
-| `json-comp` | `GET /json/{count}?m=`, gzip on `Accept-Encoding` | runs |
+| `json-comp` | `GET /json/{count}?m=`, gzip middleware on `Accept-Encoding` | runs |
 | `json` | `POST /json?k=`, every array reversed and rotated | runs, needs the corpus |
 | `async` | `GET /delay/{ms}` | runs |
 | `async-db` | `GET /async-db?min=&max=&limit=` | runs, needs Postgres |

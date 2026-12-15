@@ -177,11 +177,12 @@ field and an empty one are different answers; `Form.file` returns the upload as 
 `c.req.multipart()`; [`examples/upload`](examples/upload/main.v) is a working form with a
 field and a file saved to the temp directory.
 
-For a JSON document whose shape is not known at compile time, `vix.jsondoc` parses it into a
-dynamic `Doc`: `Value.kind`, `len`, `at`, `key`, `value` read it, `Value.swap` changes an
-array in place, and `Doc.encode` writes it back. Numbers keep the exact text they arrived
-in, so `1` stays an integer and `1.0` stays a fraction. The document owns its values, so the
-input bytes may be reused after `parse`.
+For a JSON document whose shape is not known at compile time, `vix.jsondoc` is the standard
+dynamic JSON document module: it parses the body into a `Doc`, where `Value.kind`, `len`,
+`at`, `key`, `value` read it, `Value.swap` changes an array in place, and `Doc.encode`
+writes it back. Numbers keep the exact text they arrived in, so `1` stays an integer and
+`1.0` stays a fraction. The document owns its values, so the input bytes may be reused after
+`parse`. The module is optional: the root does not import it.
 
 ```v
 import vix.jsondoc
@@ -321,6 +322,20 @@ that is not 1 to 128 printable ASCII bytes is replaced. The middleware writes th
 error response. Installed with `app.use`, it covers every request, a 404 included; installed on a
 group, only the group's matched routes. `header:` names another header, and `vix.uuidv7` is the
 generator the middleware uses if you need ids of your own.
+
+## Compression
+
+`vix.middleware.gzip` compresses a text response on every request when the client accepts
+gzip, sets `Content-Encoding: gzip`, and adds `Vary: Accept-Encoding` to a compressible
+response. A body under 256 bytes, a file or stream body, and a response that already carries
+`Content-Encoding` are left alone. The middleware honours q-values, so `gzip;q=0` refuses
+compression and `*` grants it:
+
+```v
+import vix.middleware.gzip
+
+app.use(gzip.new())
+```
 
 ## Sessions
 
@@ -598,7 +613,7 @@ the router.
 
 `0.1.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
 body, limits, shutdown and the in-process test client), the `fasthttp` adapter (serializer,
-file and stream responses, the request arena), seven middleware packages (logger, request ids, CORS, timeout, session, CSRF, auth), the
+file and stream responses, the request arena), eight middleware packages (logger, request ids, CORS, timeout, session, CSRF, auth, gzip), the
 `assets` plugin for static files, the worker pool and the
 long-lived-connection runtimes (`vix.rt`, `vix.hub` with the `ws` and `sse` plugins) are
 implemented, and every example builds. `CHANGELOG.md` records the release; the constraints

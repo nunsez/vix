@@ -146,7 +146,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
 
   **Done when:** the two rows are in `v0.2 backlog` and no field was added for them.
 
-- [ ] **13.6 The HttpArena harness** (D187, D188, D189, D190, D191, D192, D193, D194)
+- [ ] **13.6 The HttpArena harness** (D187, D188, D189, D190, D191, D192, D193, D194, D195, D196)
   `benchmarks/http_arena/` answers the public HTTP benchmark on `viper`, so the transport is
   compared to the other frameworks on the profiles their board runs and not only on the
   project's own rows. It is a directory and not a `benchmarks/<name>.v` program: it is a manual
@@ -164,8 +164,11 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   parse and 288 MB/s to parse, reorder and encode against 518/274 for the old benchmark parser
   (E193), and the corpus is HttpArena's own, so `scripts/validate-json.py` passes 24/24. The
   module's public API is `Kind`, `Doc`, `Value`, `parse`, `Doc.root`, `Doc.encode`,
-  `Value.kind`, `Value.len`, `Value.at`, `Value.key`, `Value.value` and `Value.swap`. The core
-  adds `vix.html_escape` (D194), shared by the error pages and the fortunes renderer. The
+  `Value.kind`, `Value.len`, `Value.at`, `Value.key`, `Value.value` and `Value.swap`; it is
+  the framework's standard dynamic JSON document model (D196). The framework also adds the
+  built-in `vix.middleware.gzip` (D195), which `json-comp` uses through `Response.json`, and
+  the core adds `vix.html_escape` (D194), shared by the error pages and the fortunes renderer.
+  The
   memory work the harness drove is D187 and D188 with E185 and E186, and the `async` profile
   drove D190 with E188: the
   closure it queues on the loop outlives the request, so it is built outside the request

@@ -1,7 +1,9 @@
 module main
 
-// The `json` profile's route: the body is parsed with `vix.jsondoc`, every array
-// in it is reversed and rotated right by `k`, and the document is written back.
+// The `json` profile's route: `vix.jsondoc` is the framework's standard dynamic
+// JSON document module, so the body is parsed into its `Doc`, every array in it
+// is reversed and rotated right by `k`, and the document is written back with
+// `Doc.encode`.
 //
 // The reorder swaps item indices and never touches values, so a document is
 // transformed without copying anything.

@@ -1,0 +1,182 @@
+module gzip
+
+import compress.gzip as std_gzip
+import io
+import vix
+import vix.test
+
+// GzipState is the application struct the middleware tests hand to `vix.new`.
+struct GzipState {}
+
+// gzip_app builds an application with the middleware installed globally and
+// routes for a large body, a small body, an already encoded body, a stream and
+// an existing Vary header.
+fn gzip_app() !&vix.App {
+	app := vix.new(&GzipState{})
+	app.use(new())
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/large', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+		})!
+		r.get('/small', fn (mut c vix.Ctx) ! {
+			c.resp.text('ok')
+		})!
+		r.get('/encoded', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.content_encoding, 'br')!
+		})!
+		r.get('/stream', fn (mut c vix.Ctx) ! {
+			c.resp.stream(fn (mut w io.Writer) ! {
+				w.write('a'.repeat(400).bytes())!
+			})
+		})!
+		r.get('/vary', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.vary, 'Origin')!
+		})!
+		r.get('/vary-exists', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.vary, 'Accept-Encoding')!
+		})!
+		r.get('/vary-star', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.vary, '*')!
+		})!
+		r.get('/binary', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.content_type, 'application/octet-stream')!
+		})!
+		r.get('/reset', fn (mut c vix.Ctx) ! {
+			c.resp.status(205)
+			c.resp.text('a'.repeat(400))
+		})!
+	})!
+	return app
+}
+
+fn test_gzip_compresses_when_accepted() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'br, gzip').get('/large')
+	assert r.status() == 200
+	assert r.header(.content_encoding) == 'gzip'
+	assert r.header(.vary).contains('Accept-Encoding')
+	plain := std_gzip.decompress(r.body()) or { panic(err.msg()) }
+	assert plain.bytestr() == 'a'.repeat(400)
+}
+
+fn test_gzip_skips_without_accept_encoding() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.get('/large')
+	assert r.header(.content_encoding) == ''
+	assert r.text() == 'a'.repeat(400)
+	assert r.header(.vary).contains('Accept-Encoding')
+}
+
+fn test_gzip_honours_q_zero() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip;q=0, *;q=1').get('/large')
+	assert r.header(.content_encoding) == ''
+	assert r.text() == 'a'.repeat(400)
+}
+
+fn test_gzip_accepts_a_wildcard() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, '*').get('/large')
+	assert r.header(.content_encoding) == 'gzip'
+	plain := std_gzip.decompress(r.body()) or { panic(err.msg()) }
+	assert plain.bytestr() == 'a'.repeat(400)
+}
+
+fn test_gzip_skips_a_small_body() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/small')
+	assert r.header(.content_encoding) == ''
+	assert r.header(.vary) == ''
+	assert r.text() == 'ok'
+}
+
+fn test_gzip_skips_an_already_encoded_body() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/encoded')
+	assert r.header(.content_encoding) == 'br'
+	assert r.text() == 'a'.repeat(400)
+}
+
+fn test_gzip_leaves_a_stream_alone() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/stream')
+	assert r.raw().body is vix.Stream
+	assert r.header(.content_encoding) == ''
+	assert r.header(.vary) == ''
+	assert r.stream() or { panic(err.msg()) } == 'a'.repeat(400)
+}
+
+fn test_gzip_keeps_an_existing_vary_header() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/vary')
+	values := r.header_values(.vary)
+	assert values.len == 2, 'expected Origin and Accept-Encoding, got ${values}'
+	assert values[0] == 'Origin'
+	assert values[1] == 'Accept-Encoding'
+}
+
+fn test_gzip_does_not_duplicate_accept_encoding_in_vary() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/vary-exists')
+	values := r.header_values(.vary)
+	assert values.len == 1, 'expected one Vary value, got ${values}'
+	assert values[0] == 'Accept-Encoding'
+}
+
+fn test_gzip_accepts_x_gzip_and_ignores_case() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'GZIP; q=0.5').get('/large')
+	assert r.header(.content_encoding) == 'gzip'
+	x := client.header(.accept_encoding, 'x-gzip').get('/large')
+	assert x.header(.content_encoding) == 'gzip'
+}
+
+fn test_gzip_honours_a_zero_with_whitespace() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip; q = 0.000').get('/large')
+	assert r.header(.content_encoding) == ''
+	assert r.text() == 'a'.repeat(400)
+}
+
+fn test_gzip_skips_a_non_compressible_content_type() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/binary')
+	assert r.header(.content_encoding) == ''
+	assert r.header(.vary) == ''
+	assert r.text() == 'a'.repeat(400)
+}
+
+fn test_gzip_skips_a_205_response() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/reset')
+	assert r.status() == 205
+	assert r.header(.content_encoding) == ''
+	assert r.text() == 'a'.repeat(400)
+}
+
+fn test_gzip_does_not_add_vary_after_a_star() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/vary-star')
+	values := r.header_values(.vary)
+	assert values.len == 1, 'expected one Vary value, got ${values}'
+	assert values[0] == '*'
+}

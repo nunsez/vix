@@ -19,13 +19,13 @@ module main
 // this app answers and what each needs.
 //
 //	ADDR=127.0.0.1:8080 v -prod run benchmarks/http_arena
-import compress.gzip
 import db.pg
 import json2
 import os
 import strconv
 import vix
 import vix.hub
+import vix.middleware.gzip
 import vix.plugin.ws
 import vix.viper
 
@@ -120,7 +120,7 @@ fn baseline_post(mut c vix.Ctx) ! {
 // json_items is the `json-comp` answer: the first `count` items of the dataset
 // with `total` computed from the request's multiplier. The body is serialized
 // from the current items on every request, never cached.
-fn (s &State) json_items(count int, m i64) string {
+fn (s &State) json_items(count int, m i64) DatasetResp {
 	mut items := []DatasetOut{cap: count}
 	for i in 0 .. count {
 		it := s.dataset[i]
@@ -136,12 +136,15 @@ fn (s &State) json_items(count int, m i64) string {
 			total:    it.price * it.quantity * m
 		}
 	}
-	return json2.encode(DatasetResp{
+	return DatasetResp{
 		items: items
 		count: count
-	})
+	}
 }
 
+// json_route answers the `json-comp` profile. The body is serialized with the
+// framework's `Response.json` on every request; the gzip middleware installed on
+// the route compresses it when the client accepts gzip.
 fn json_route(state &State) vix.Handler {
 	return fn [state] (mut c vix.Ctx) ! {
 		n := c.req.param_int('count') or { 0 }
@@ -156,21 +159,7 @@ fn json_route(state &State) vix.Handler {
 		} else {
 			n
 		}
-		body := state.json_items(count, m)
-		// The profile asks for gzip and accepts br; gzip is the one the standard
-		// library has, and a client that sent both accepts either.
-		if c.req.header(.accept_encoding).contains('gzip') {
-			gz := gzip.compress(body.bytes()) or {
-				c.resp.text(body)
-				c.resp.set_header(.content_type, content_type_json)!
-				return
-			}
-			c.resp.text(gz.bytestr())
-			c.resp.set_header(.content_encoding, 'gzip')!
-		} else {
-			c.resp.text(body)
-		}
-		c.resp.set_header(.content_type, content_type_json)!
+		c.resp.json(state.json_items(count, m))
 	}
 }
 
@@ -210,7 +199,11 @@ fn build() !&vix.App {
 		r.post('/baseline11', baseline_post)!
 		r.get('/pipeline', pipeline)!
 		r.get('/delay/{ms}', delay_route(state))!
-		r.get('/json/{count}', json_route(state))!
+		gz := gzip.new()
+		r.group('/json', fn [state, gz] (mut g vix.Group) ! {
+			g.use(gz)
+			g.get('/{count}', json_route(state))!
+		})!
 		r.post('/json', json_route_post)!
 		r.get('/fortunes', fortunes_route(state))!
 		r.get('/async-db', async_db_route(state))!
@@ -227,10 +220,11 @@ fn main() {
 	// `-prealloc` frees a request's arena when the request ends, and `json2`
 	// initialises a process-global the first time a type is encoded or decoded. A
 	// request that paid for that initialisation would put it in the arena that is
-	// freed right after it, so the two types the request path uses are warmed up
+	// freed right after it, so the types the request path uses are warmed up
 	// before the first request.
 	_ := json2.decode[[]string]('[]') or { [] }
 	_ := json2.encode(DbResp{})
+	_ := json2.encode(DatasetResp{})
 	addr := os.getenv_opt('ADDR') or { default_addr }
 	workers := env_int('WORKERS', 0)
 	max_conns := env_int('MAX_CONNS', 0)
