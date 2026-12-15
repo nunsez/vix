@@ -95,6 +95,7 @@ const bench_tests = [
 	'viper/parse_bench_test.v',
 	'middleware/cors/cors_bench_test.v',
 	'middleware/logger/logger_bench_test.v',
+	'middleware/gzip/gzip_bench_test.v',
 	'middleware/request_id/request_id_bench_test.v',
 	'plugin/assets/assets_bench_test.v',
 ]

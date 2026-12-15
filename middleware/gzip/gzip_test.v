@@ -186,6 +186,46 @@ fn test_gzip_does_not_add_vary_after_a_star() {
 	assert values[0] == '*'
 }
 
+fn test_gzip_does_not_copy_a_text_body() {
+	mut raw := []u8{len: 1024}
+	for i in 0 .. raw.len {
+		raw[i] = u8((i * 73 + 41) % 256)
+	}
+	body := raw.bytestr()
+	app := vix.new(&GzipState{})
+	app.use(new())
+	app.routes(fn [body] (mut r vix.Router) ! {
+		r.get('/large', fn [body] (mut c vix.Ctx) ! {
+			c.resp.text(body)
+		})!
+		r.get('/bytes', fn [body] (mut c vix.Ctx) ! {
+			c.resp.body_buf.clear()
+			c.resp.body_buf << unsafe { body.str.vbytes(body.len) }
+			c.resp.body = vix.Bytes{}
+			c.resp.content_type = 'text/plain; charset=utf-8'
+		})!
+	})!
+	mut client := test.new(app)
+	client.header(.accept_encoding, 'gzip').get('/large')
+	client.header(.accept_encoding, 'gzip').get('/bytes')
+	if gc_heap_usage().total_bytes == 0 {
+		eprintln('skipping: the heap is not accounted in this build')
+		return
+	}
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. 100 {
+		client.header(.accept_encoding, 'gzip').get('/large')
+	}
+	after_text := gc_heap_usage().total_bytes
+	for _ in 0 .. 100 {
+		client.header(.accept_encoding, 'gzip').get('/bytes')
+	}
+	after_bytes := gc_heap_usage().total_bytes
+	text_alloc := after_text - before
+	bytes_alloc := after_bytes - after_text
+	assert text_alloc <= bytes_alloc, 'the text body allocated more than a bytes body: text ${text_alloc} B vs bytes ${bytes_alloc} B'
+}
+
 fn test_gzip_compresses_a_bytes_body() {
 	app := gzip_app()!
 	mut client := test.new(app)

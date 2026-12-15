@@ -232,6 +232,7 @@ decision, the number and the command that reproduces it.
 | E197 | `Response.html_bytes` renders the 96 KB page in 13.4–14.2 µs/516 B against 18.2–21.3 µs/385 408 B for builder→string→`Response.html`; a prebuilt string is 1.1–1.6 µs/16 B. | same as E196 |
 | E198 | The response serializer copies the raw header block as bytes instead of allocating a string: `write_response` 15 ns/op against 27 ns/op for one header and a 12 B body (1M iterations), and 0 B/op against 16 B/op over 1000 calls. | `env VIX_BENCH=1 v -prod -stats test adapter/kit/write_bench_test.v`; `v test adapter/kit/write_test.v -run-only test_write_response_reuses_the_header_block_without_allocating`, macOS arm64 |
 | E199 | An absent request id allocates nothing: logger text 464 B/op against 480 B/op and logger JSON 672 B/op against 688 B/op; timing 232.8 vs 234.3 ns/op and 395.9 vs 400.1 ns/op (within noise), and 0 B against 16 368 B over 1000 calls. | `env VIX_BENCH=1 v -prod -stats test middleware/logger/logger_bench_test.v`; `v test middleware/logger/logger_test.v -run-only test_an_absent_request_id_allocates_nothing`, macOS arm64 |
+| E200 | gzip compresses a `Text` body without copying it: 24 352 ns/op and 72 351 B/op against 25 718 ns/op and 76 479 B/op for a 4 KiB body (5 000 requests, second pass), saving 4 128 B/op. | `env VIX_BENCH=1 v -prod -stats test middleware/gzip/gzip_bench_test.v`; `v test middleware/gzip/gzip_test.v -run-only test_gzip_does_not_copy_a_text_body`, macOS arm64 |
 
 ---
 

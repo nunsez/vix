@@ -66,7 +66,7 @@ fn compress_response(mut c vix.Ctx) ! {
 		return
 	}
 	raw := match c.resp.body {
-		vix.Text { c.resp.body.value.bytes() }
+		vix.Text { unsafe { c.resp.body.value.str.vbytes(c.resp.body.value.len) } }
 		vix.Bytes { c.resp.body_buf }
 		else { return }
 	}
