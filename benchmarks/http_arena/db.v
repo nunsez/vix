@@ -154,7 +154,7 @@ fn render_fortunes(fortunes []Fortune) string {
 		sb.write_string('<tr><td>')
 		sb.write_decimal(f.id)
 		sb.write_string('</td><td>')
-		sb.write_string(escape_html(f.message))
+		sb.write_string(vix.html_escape(f.message))
 		sb.write_string('</td></tr>')
 	}
 	sb.write_string('</table></body></html>')
@@ -187,35 +187,6 @@ fn nn(v ?string) string {
 @[inline]
 fn nn3(v ?string, fallback string) string {
 	return v or { fallback }
-}
-
-// escape_html encodes the five characters that end a text node or an attribute.
-// It is what the fortunes profile checks with its XSS row.
-fn escape_html(s string) string {
-	mut needed := false
-	for i in 0 .. s.len {
-		b := s[i]
-		if b == `&` || b == `<` || b == `>` || b == `"` || b == `'` {
-			needed = true
-			break
-		}
-	}
-	if !needed {
-		return s
-	}
-	mut sb := strings.new_builder(s.len + 16)
-	for i in 0 .. s.len {
-		b := s[i]
-		match b {
-			`&` { sb.write_string('&amp;') }
-			`<` { sb.write_string('&lt;') }
-			`>` { sb.write_string('&gt;') }
-			`"` { sb.write_string('&quot;') }
-			`'` { sb.write_string('&apos;') }
-			else { sb.write_u8(b) }
-		}
-	}
-	return sb.str()
 }
 
 // parse_db_url turns `postgres://user:pass@host:port/db` into a config. It is the

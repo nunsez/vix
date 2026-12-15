@@ -1,6 +1,5 @@
 module vix
 
-import encoding.html
 import strings
 
 // max_suggestions is how many near patterns a dev 404 page lists: three is enough
@@ -58,7 +57,7 @@ fn dev_request(mut c Ctx, env Env) DevRequest {
 // message only and the frames are unwound before the framework sees the panic, so a
 // 5xx page says that instead of pretending.
 fn render_dev_html(e HttpError, message string, req DevRequest) Reply {
-	code := html.escape(e.code)
+	code := html_escape(e.code)
 	mut sb := strings.new_builder(768)
 	sb.write_string('<!doctype html>\n<html><head><meta charset="utf-8"><title>')
 	sb.write_decimal(e.status)
@@ -68,7 +67,7 @@ fn render_dev_html(e HttpError, message string, req DevRequest) Reply {
 	sb.write_string2(' ', code)
 	sb.write_string('</h1>')
 	if message != '' {
-		sb.write_string2('<p>', html.escape(message))
+		sb.write_string2('<p>', html_escape(message))
 		sb.write_string('</p>')
 	}
 	write_dev_facts(mut sb, req)
@@ -109,7 +108,7 @@ fn write_dev_facts(mut sb strings.Builder, req DevRequest) {
 			opened = true
 		}
 		sb.write_string2('<dt>', row[0])
-		sb.write_string2('</dt><dd>', html.escape(row[1]))
+		sb.write_string2('</dt><dd>', html_escape(row[1]))
 		sb.write_string('</dd>')
 	}
 	if opened {
@@ -126,7 +125,7 @@ fn write_dev_suggestions(mut sb strings.Builder, req DevRequest) {
 	}
 	sb.write_string('<h2>Did you mean</h2><ul>')
 	for r in suggestions {
-		sb.write_string2('<li><code>', html.escape(r.str()))
+		sb.write_string2('<li><code>', html_escape(r.str()))
 		sb.write_string('</code></li>')
 	}
 	sb.write_string('</ul>')

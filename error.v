@@ -1,6 +1,5 @@
 module vix
 
-import encoding.html
 import json2
 import strings
 
@@ -248,7 +247,7 @@ fn render_text(e HttpError, message string) Reply {
 // escaped, and nothing a handler wrote. The message is not on it, because outside
 // dev the client learns the code and the log carries the rest.
 fn render_html(e HttpError) Reply {
-	code := html.escape(e.code)
+	code := html_escape(e.code)
 	mut sb := strings.new_builder(256)
 	sb.write_string('<!doctype html>\n<html><head><meta charset="utf-8"><title>')
 	sb.write_decimal(e.status)
