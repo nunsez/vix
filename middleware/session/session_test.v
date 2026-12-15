@@ -144,6 +144,31 @@ fn test_the_memory_store_sends_only_an_id() {
 	assert client.get('/me').text() == '42'
 }
 
+fn test_a_rotated_cookie_value_no_longer_loads() {
+	mut clock := &Clock{}
+	store := cookie_store(clock, time.hour)!
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	first := client.get('/login').cookies()[0].value
+	second := client.get('/login').cookies()[0].value
+	assert first != second, 'expected a new cookie value after a rotation'
+	client.set_cookie('vix_session', first)
+	assert client.get('/me').text() == 'anonymous', 'the retired cookie must not load the session'
+}
+
+fn test_a_logged_out_cookie_no_longer_loads() {
+	mut clock := &Clock{}
+	store := cookie_store(clock, time.hour)!
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	first := client.get('/login').cookies()[0].value
+	client.get('/logout')
+	client.set_cookie('vix_session', first)
+	assert client.get('/me').text() == 'anonymous', 'the cookie from before logout must not load'
+}
+
 fn test_the_memory_store_rotates_to_a_new_id() {
 	mut clock := &Clock{}
 	store := MemoryStore.new(

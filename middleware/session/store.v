@@ -60,11 +60,23 @@ pub:
 // verify, does not parse or has outlived `ttl` is not a session: the middleware
 // starts a new one. The `v1` prefix is part of the signed text, so a later format
 // can be introduced without a client's old cookie being mistaken for a new one.
+// Rotations are retired in this process's memory; a multi-process deployment that
+// must revoke a cookie across processes needs a shared store.
 pub struct CookieStore {
 	secret           []u8
 	previous_secrets [][]u8
 	ttl              i64
-	now              fn () i64 = unsafe { nil }
+	now              fn () i64    = unsafe { nil }
+	state            &CookieState = unsafe { nil }
+}
+
+// CookieState holds the signatures retired by a rotation. A signed cookie is
+// otherwise valid until its ttl, so a logout or login rotation must remember the
+// old signature to make the promise that the retired cookie stops working.
+struct CookieState {
+mut:
+	mu      sync.Mutex
+	revoked map[string]i64
 }
 
 // cookie_version is the prefix of every value this store writes and the first field
@@ -109,6 +121,9 @@ pub fn CookieStore.new(opts CookieStoreOpts) !CookieStore {
 		previous_secrets: previous
 		ttl:              opts.ttl / time.second
 		now:              now
+		state:            &CookieState{
+			revoked: map[string]i64{}
+		}
 	}
 }
 
@@ -124,6 +139,9 @@ fn (s &CookieStore) load(raw string) ![]Entry {
 	signature := base64.url_decode(parts[2])
 	if !s.verifies(signature, body) {
 		return error('session: cookie signature does not verify')
+	}
+	if s.is_revoked(parts[2]) {
+		return error('session: cookie was rotated')
 	}
 	payload := json2.decode[CookiePayload](base64.url_decode_str(parts[1]))!
 	if s.now() - payload.iat > s.ttl {
@@ -147,13 +165,15 @@ fn (s &CookieStore) verifies(signature []u8, body string) bool {
 	return false
 }
 
-// save encodes the data and signs it. The value changes on every save, so a
-// rotation needs no special case: a new signature and a new timestamp are a new
-// cookie.
-fn (s &CookieStore) save(_ string, data []Entry, _ bool) !string {
+// save encodes the data and signs it. A rotation gets a fresh random nonce and
+// retires the signature the request carried, so the retired cookie no longer
+// verifies as a session even before its ttl expires.
+fn (s &CookieStore) save(previous string, data []Entry, rotate bool) !string {
+	nonce := if rotate { new_id() } else { '' }
 	payload := json2.encode(CookiePayload{
-		iat:  s.now()
-		data: data
+		iat:   s.now()
+		data:  data
+		nonce: nonce
 	})
 	body := '${cookie_version}.${base64.url_encode(payload.bytes())}'
 	signature := hmac.new(s.secret, body.bytes(), sha256.sum, 64)
@@ -161,7 +181,69 @@ fn (s &CookieStore) save(_ string, data []Entry, _ bool) !string {
 	if value.len > max_cookie_value {
 		return error('session: the encoded session is ${value.len} bytes, over the ${max_cookie_value} a browser accepts; use MemoryStore or keep less in the cookie')
 	}
+	if rotate {
+		s.revoke(previous)
+	}
 	return value
+}
+
+// is_revoked reports whether `signature` was retired by a rotation and has not
+// yet reached the ttl that would have ended it anyway.
+fn (s &CookieStore) is_revoked(signature string) bool {
+	if isnil(s.state) {
+		return false
+	}
+	mut state := s.state
+	state.mu.lock()
+	defer {
+		state.mu.unlock()
+	}
+	if expiry := state.revoked[signature] {
+		if expiry <= s.now() {
+			state.revoked.delete(signature)
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// revoke retires the signature of `previous` when it is a valid cookie of this
+// store. A malformed or foreign value is ignored, so a rotation never lets a
+// client grow the revocation map with arbitrary strings.
+fn (s &CookieStore) revoke(previous string) {
+	if previous == '' || isnil(s.state) {
+		return
+	}
+	parts := previous.split('.')
+	if parts.len != cookie_parts || parts[0] != cookie_version {
+		return
+	}
+	body := '${parts[0]}.${parts[1]}'
+	signature := base64.url_decode(parts[2])
+	if !s.verifies(signature, body) {
+		return
+	}
+	payload := json2.decode[CookiePayload](base64.url_decode_str(parts[1])) or { return }
+	expiry := payload.iat + s.ttl
+	if expiry <= s.now() {
+		return
+	}
+	mut state := s.state
+	state.mu.lock()
+	defer {
+		state.mu.unlock()
+	}
+	state.revoked[parts[2]] = expiry
+	if state.revoked.len > 256 {
+		now := s.now()
+		keys := state.revoked.keys()
+		for key in keys {
+			if state.revoked[key] <= now {
+				state.revoked.delete(key)
+			}
+		}
+	}
 }
 
 // CookiePayload is what the signed text carries: the moment it was issued, in
@@ -169,8 +251,9 @@ fn (s &CookieStore) save(_ string, data []Entry, _ bool) !string {
 // `json2` reads and writes them by name.
 struct CookiePayload {
 pub:
-	iat  i64
-	data []Entry
+	iat   i64
+	data  []Entry
+	nonce string
 }
 
 // MemoryStoreOpts configures the server-side store.
