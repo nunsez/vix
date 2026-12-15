@@ -184,7 +184,10 @@ fn header_count_upto(raw []u8, limit int) int {
 			word |= u64(unsafe { data[offset + i] }) << (u64(i) * 8)
 		}
 		diff := word ^ repeated
-		markers := ~((diff & low) + low) & high
+		// The high bit of `(diff & low) + low` is clear only when the low seven
+		// bits of the byte are zero; `~diff` rejects the byte `0x80`, which is
+		// not a newline either.
+		markers := ~((diff & low) + low) & ~diff & high
 		count += int((markers >> 7) * ones >> 56)
 		if count > limit {
 			return limit + 1

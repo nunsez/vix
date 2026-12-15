@@ -295,6 +295,13 @@ fn test_the_header_count_agrees_with_the_byte_loop() {
 	assert_header_count('\r\n'.bytes(), 1)
 }
 
+fn test_the_header_count_does_not_count_0x8a_as_a_newline() {
+	for raw in ['X: \xd0\x8a\r\nY: 1\r\n'.bytes(), 'X: \x8a\r\nY: 1\r\n'.bytes()] {
+		assert_header_count(raw, 100)
+		assert header_count_upto(raw, 100) == 2, 'expected 2 headers, got ${header_count_upto(raw, 100)}'
+	}
+}
+
 fn test_a_vertical_tab_after_a_newline_is_one_header() {
 	// The mask the classic zero-byte trick uses has a borrow that crosses a byte
 	// boundary: a `0x0b` right after a `\n` in the same word gets a marker of its
