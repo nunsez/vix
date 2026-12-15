@@ -177,6 +177,30 @@ field and an empty one are different answers; `Form.file` returns the upload as 
 `c.req.multipart()`; [`examples/upload`](examples/upload/main.v) is a working form with a
 field and a file saved to the temp directory.
 
+For a JSON document whose shape is not known at compile time, `vix.jsondoc` parses it into a
+dynamic `Doc`: `Value.kind`, `len`, `at`, `key`, `value` read it, `Value.swap` changes an
+array in place, and `Doc.encode` writes it back. Numbers keep the exact text they arrived
+in, so `1` stays an integer and `1.0` stays a fraction. The source bytes must outlive the
+document.
+
+```v
+import vix.jsondoc
+
+fn reorder(mut c vix.Ctx) ! {
+	body := c.req.body_str() or { '' }
+	mut doc := jsondoc.parse(body.bytes()) or {
+		c.resp.status(400)
+		c.resp.text('invalid JSON')
+		return
+	}
+	mut root := doc.root()
+	if root.kind() == .array && root.len() > 1 {
+		root.swap(0, root.len() - 1)
+	}
+	c.resp.text(doc.encode())
+}
+```
+
 A buffered body is parsed in place, so a part is a view into it and nothing is copied. A
 streamed one is parsed as it arrives: a part stays in memory up to
 `MultipartOpts.memory_threshold` (1 MiB by default), and a larger *file* part is written to a

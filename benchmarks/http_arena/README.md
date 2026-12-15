@@ -12,7 +12,7 @@ approximations of them.
 | path | what it is |
 | --- | --- |
 | `app.v` | the application: routes, state, `main` |
-| `json_doc.v` | the `json` profile's document: parse, reorder, write back |
+| `json_doc.v` | the `json` profile's route: reorder via `vix.jsondoc`, write back |
 | `json_bench.v` | that document work alone, without a socket: `--bench-json` |
 | `delay.v` | the `async` profile: a 10 ms timer on the hub, off the workers |
 | `db.v` | the two database profiles on `db.pg` |
@@ -95,8 +95,9 @@ Knobs: `CONNS`, `WS_CONNS`, `ASYNC_CONNS`, `DB_CONNS`, `THREADS`, `DURATION`,
   <corpus-dir>`**, which runs the corpus through the same parse, reorder and
   encode the route uses and reports the throughput of each phase. That number
   moves when the document code moves and does not depend on the transport, so a
-  change to `json_doc.v` is judged on it; the profile's own number is that work
-  plus the transport, which on a laptop is mostly the transport.
+  change to `vix/jsondoc` or the reorder is judged on it; the profile's own
+  number is that work plus the transport, which on a laptop is mostly the
+  transport.
 
 ## Sources
 

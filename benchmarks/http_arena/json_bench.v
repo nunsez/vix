@@ -10,6 +10,7 @@ module main
 import os
 import strings
 import time
+import vix.jsondoc
 
 // bench_rounds is how many times each phase runs; the fastest round is reported.
 const bench_rounds = 15
@@ -104,8 +105,8 @@ fn bench_parse(bodies [][]u8) i64 {
 	start := time.sys_mono_now()
 	mut sink := 0
 	for body in bodies {
-		doc := parse_json(body) or { continue }
-		sink += doc.nodes.len
+		doc := jsondoc.parse(body) or { continue }
+		sink += doc.root().len()
 	}
 	return bench_elapsed(start, sink)
 }
@@ -114,8 +115,9 @@ fn bench_full(bodies [][]u8) i64 {
 	start := time.sys_mono_now()
 	mut sink := 0
 	for body in bodies {
-		mut doc := parse_json(body) or { continue }
-		doc.reorder(7)
+		mut doc := jsondoc.parse(body) or { continue }
+		mut root := doc.root()
+		reorder(mut root, 7)
 		sink += doc.encode().len
 	}
 	return bench_elapsed(start, sink)
