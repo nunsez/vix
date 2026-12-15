@@ -16,6 +16,10 @@ import vix.adapter.kit
 // that a producer failed after the head was already on the wire.
 const stream_terminator = '0\r\n\r\n'
 
+// max_request_line_size is the room the read-buffer ceiling keeps for the request
+// line, which `max_header_size` does not count.
+const max_request_line_size = 8 * 1024
+
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.fcntl(fd i32, cmd i32, arg voidptr) i32
@@ -346,9 +350,9 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 // connection object, so the next connection on this worker starts with it.
 fn (mut w Worker) grow(mut c LoopConn) bool {
 	ceiling := if c.head_done {
-		int(w.srv.limits.max_header_size) + int(w.srv.limits.max_body_size) + 2
+		c.scan.body_at + int(w.srv.limits.max_body_size)
 	} else {
-		int(w.srv.limits.max_header_size) + 2
+		int(w.srv.limits.max_header_size) + max_request_line_size + 2
 	}
 	if c.read.len >= ceiling {
 		return false

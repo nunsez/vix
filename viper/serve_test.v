@@ -591,6 +591,31 @@ fn test_a_request_over_the_header_limit_is_refused() {
 	t.stop()!
 }
 
+fn test_a_header_block_at_the_limit_plus_a_request_line_is_served() {
+	app := socket_app()!
+	// The read buffer starts at 4096 bytes, and this head is 4103 bytes: the
+	// header block itself is exactly at max_header_size, so the ceiling must leave
+	// room for the request line before it decides the head is too large.
+	max_header_size := 4080
+	limits := vix.Limits{
+		max_body_size:    1 << 20
+		max_header_count: 100
+		max_header_size:  max_header_size
+	}
+	t := start_server(app, limits, 0)!
+	prefix := 'Host: a\r\nX-Pad: '
+	header_block := prefix + 'a'.repeat(max_header_size - prefix.len - 2) + '\r\n'
+	assert header_block.len == max_header_size
+	request := 'GET /hello HTTP/1.1\r\n' + header_block + '\r\n'
+	mut c := open(t.server.bound_addr())!
+	c.write(request)!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.body == 'hello', served.body
+	c.close()
+	t.stop()!
+}
+
 fn test_two_workers_serve_two_requests_at_once() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 2)!
