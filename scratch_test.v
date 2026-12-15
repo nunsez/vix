@@ -152,6 +152,28 @@ fn test_scratch_resets_scratch_on_each_request() {
 	assert probe.seen[0] == 0 && probe.seen[1] == 0 && probe.seen[2] == 0, 'every request must see clean scratch, got ${probe.seen}'
 }
 
+fn test_scratch_resets_a_newly_created_slot() {
+	probe := &ScratchProbe{}
+	app := new(probe)
+	key := app.scratch[ScratchBuf](
+		factory: fn () Resettable {
+			return &ScratchBuf{
+				touched: 99
+			}
+		}
+	)
+	app.routes(fn [probe, key] (mut r Router) ! {
+		r.get('/slot', fn [probe, key] (mut c Ctx) ! {
+			buf := c.scratch[ScratchBuf](key)
+			probe.note(buf.touched)
+			c.resp.text('ok')
+		})!
+	})!
+	resp := app.serve(worker_request())
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert probe.seen == [0], 'the first access must reset a new slot, got ${probe.seen}'
+}
+
 fn test_scratch_keys_are_independent() {
 	probe := &ScratchProbe{}
 	app := new(probe)

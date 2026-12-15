@@ -122,6 +122,7 @@ pub fn (c &Ctx) scratch[T](key ScratchKey) &T {
 	mut value := slot.values[key.idx]
 	if slot.reset_ids[key.idx] == 0 {
 		value = c.req.app_ptr.scratch_pool.factories[key.idx]()
+		value.reset()
 		slot.values[key.idx] = value
 		slot.reset_ids[key.idx] = slot.req_id
 	} else if slot.reset_ids[key.idx] != slot.req_id {
