@@ -180,6 +180,34 @@ fn test_a_rotated_cookie_value_no_longer_loads() {
 	assert client.get('/me').text() == 'anonymous', 'the retired cookie must not load the session'
 }
 
+fn test_a_revoked_cookie_with_a_non_canonical_signature_does_not_load() {
+	mut clock := &Clock{}
+	store := cookie_store(clock, time.hour)!
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	first := client.get('/login').cookies()[0].value
+	second := client.get('/login').cookies()[0].value
+	assert first != second, 'expected a new cookie value after a rotation'
+	parts := first.split('.')
+	assert parts.len == 3, 'expected a three-part cookie, got ${parts.len}'
+	// Appending padding changes the raw signature string while decoding to the
+	// same bytes, so the revocation check must compare the decoded signature.
+	alias := '${parts[0]}.${parts[1]}.${parts[2]}='
+	client.set_cookie('vix_session', alias)
+	assert client.get('/me').text() == 'anonymous', 'a re-spelled retired cookie must not load the session'
+
+	// A rotation that receives a non-canonical spelling must still retire the
+	// canonical signature, so the original cookie cannot come back either.
+	third := client.get('/login').cookies()[0].value
+	third_parts := third.split('.')
+	third_alias := '${third_parts[0]}.${third_parts[1]}.${third_parts[2]}='
+	client.set_cookie('vix_session', third_alias)
+	client.get('/login')
+	client.set_cookie('vix_session', third)
+	assert client.get('/me').text() == 'anonymous', 'a rotation of a re-spelled cookie must retire the canonical signature'
+}
+
 fn test_a_logged_out_cookie_no_longer_loads() {
 	mut clock := &Clock{}
 	store := cookie_store(clock, time.hour)!

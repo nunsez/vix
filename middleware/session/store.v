@@ -140,7 +140,7 @@ fn (s &CookieStore) load(raw string) ![]Entry {
 	if !s.verifies(signature, body) {
 		return error('session: cookie signature does not verify')
 	}
-	if s.is_revoked(parts[2]) {
+	if s.is_revoked(signature) {
 		return error('session: cookie was rotated')
 	}
 	payload := json2.decode[CookiePayload](base64.url_decode_str(parts[1]))!
@@ -188,19 +188,22 @@ fn (s &CookieStore) save(previous string, data []Entry, rotate bool) !string {
 }
 
 // is_revoked reports whether `signature` was retired by a rotation and has not
-// yet reached the ttl that would have ended it anyway.
-fn (s &CookieStore) is_revoked(signature string) bool {
+// yet reached the ttl that would have ended it anyway. The key is the canonical
+// base64url spelling of the decoded signature, so another valid spelling of the
+// same bytes cannot evade the lookup.
+fn (s &CookieStore) is_revoked(signature []u8) bool {
 	if isnil(s.state) {
 		return false
 	}
+	key := base64.url_encode(signature)
 	mut state := s.state
 	state.mu.lock()
 	defer {
 		state.mu.unlock()
 	}
-	if expiry := state.revoked[signature] {
+	if expiry := state.revoked[key] {
 		if expiry <= s.now() {
-			state.revoked.delete(signature)
+			state.revoked.delete(key)
 			return false
 		}
 		return true
@@ -229,18 +232,19 @@ fn (s &CookieStore) revoke(previous string) {
 	if expiry <= s.now() {
 		return
 	}
+	key := base64.url_encode(signature)
 	mut state := s.state
 	state.mu.lock()
 	defer {
 		state.mu.unlock()
 	}
-	state.revoked[parts[2]] = expiry
+	state.revoked[key] = expiry
 	if state.revoked.len > 256 {
 		now := s.now()
 		keys := state.revoked.keys()
-		for key in keys {
-			if state.revoked[key] <= now {
-				state.revoked.delete(key)
+		for revoked_key in keys {
+			if state.revoked[revoked_key] <= now {
+				state.revoked.delete(revoked_key)
 			}
 		}
 	}
