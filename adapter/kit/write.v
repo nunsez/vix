@@ -43,6 +43,7 @@ pub fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
 pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) {
 	mut body_ptr := voidptr(unsafe { nil })
 	mut body_len := 0
+	mut is_bytes := false
 	match c.resp.body {
 		vix.Text {
 			body_ptr = voidptr(c.resp.body.value.str)
@@ -51,13 +52,19 @@ pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) 
 		vix.Bytes {
 			body_ptr = voidptr(c.resp.body_buf.data)
 			body_len = c.resp.body_buf.len
+			is_bytes = true
 		}
 		else {}
+	}
+	content_type := if is_bytes && !c.resp.content_type_is_set() && c.resp.content_type == '' {
+		'application/octet-stream'
+	} else {
+		c.resp.content_type_or(c.resp.content_type)
 	}
 	head := Head{
 		status:       c.resp.status
 		headers:      c.resp.headers
-		content_type: c.resp.content_type_or(c.resp.content_type)
+		content_type: content_type
 		date:         date
 		length:       i64(body_len)
 	}

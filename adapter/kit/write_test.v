@@ -135,6 +135,28 @@ fn test_write_response_writes_a_bytes_body() {
 	assert text.ends_with('Content-Length: 11\r\n\r\nhello bytes'), 'expected the bytes body, got ${text}'
 }
 
+fn test_write_response_writes_the_binary_type_for_bytes() {
+	mut out := []u8{}
+	mut c := vix.Ctx{}
+	c.resp.bytes(fn (mut out []u8) ! {
+		out << 'raw'.bytes()
+	})!
+	write_response(mut out, &c, 'GET'.bytes())
+	text := out.bytestr()
+	assert text.contains('Content-Type: application/octet-stream\r\n'), 'expected the binary type, got ${text}'
+
+	mut custom_out := []u8{}
+	mut custom := vix.Ctx{}
+	custom.resp.append_header(.content_type, 'application/x-custom')!
+	custom.resp.bytes(fn (mut out []u8) ! {
+		out << 'raw'.bytes()
+	})!
+	write_response(mut custom_out, &custom, 'GET'.bytes())
+	custom_text := custom_out.bytestr()
+	assert custom_text.contains('Content-Type: application/x-custom\r\n'), 'expected the handler type, got ${custom_text}'
+	assert custom_text.count('Content-Type') == 1, 'expected one Content-Type, got ${custom_text}'
+}
+
 fn test_write_response_writes_content_length_once() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}
