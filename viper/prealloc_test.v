@@ -91,7 +91,7 @@ fn start_prealloc_server() !(&vix.App, string, chan string) {
 
 fn serve_prealloc(mut app vix.App, done chan string) {
 	mut message := ''
-	serve(mut app) or { message = err.msg() }
+	app.run(new()) or { message = err.msg() }
 	done <- message
 }
 

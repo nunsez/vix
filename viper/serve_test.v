@@ -282,6 +282,11 @@ fn ok_hello(r Response) ! {
 // test_responses_carry_one_transport_date proves the viper adapter owns `Date`:
 // every response gets one line from the worker cache, and a handler that sets
 // its own Date does not produce a second one.
+fn test_new_builds_the_transport_for_app_run() {
+	mut transport := new(max_conns: 8, read_buffer: 8192)
+	transport.shutdown()!
+}
+
 fn test_responses_carry_one_transport_date() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!

@@ -65,19 +65,18 @@ fn (o Options) resolved() Options {
 	return r
 }
 
-// serve runs `app` on viper and returns when the application stops. It is the
-// transport's entry point, and `opts` configures the transport itself:
+// new returns the viper transport for `App.run`, configured with `opts`:
 //
-//	viper.serve(mut app, max_conns: 2048)!
+//	app.listen(':8080').run(viper.new(max_conns: 2048))!
 //
 // The application keeps the settings it owns — `App.listen`, `App.configure`, the
-// environment, the signals, the graceful stop and the hub loop — because viper
-// hands itself to `App.run` as a transport and does not repeat them.
-pub fn serve(mut app vix.App, opts Options) ! {
-	mut s := &Server{
+// environment, the signals, the graceful stop and the hub loop — and passes them
+// to `App.run`; `Options` carries only the transport's own buffers, connection
+// limit and timeouts.
+pub fn new(opts Options) vix.Server {
+	return &Server{
 		opts: opts.resolved()
 	}
-	app.run(s)!
 }
 
 // server is the transport `App.run` drives. It is internal: the public entry

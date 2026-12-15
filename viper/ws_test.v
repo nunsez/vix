@@ -25,7 +25,7 @@ fn free_addr() !string {
 
 fn serve_ws(mut app vix.App, done chan string) {
 	mut message := ''
-	serve(mut app) or { message = err.msg() }
+	app.run(new()) or { message = err.msg() }
 	done <- message
 }
 
