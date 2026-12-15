@@ -27,6 +27,28 @@ fn test_a_connection_starts_with_no_response_buffer() {
 	assert c.out.cap == 0, 'a connection was accepted with a ${c.out.cap}-byte response buffer'
 }
 
+// test_grow_does_not_over_allocate_the_read_buffer pins the capacity the read
+// buffer reaches when it doubles: the slice length is the new size, so capacity
+// must not be several times that.
+fn test_grow_does_not_over_allocate_the_read_buffer() {
+	mut s := &Server{
+		opts:   Options{}.resolved()
+		limits: vix.Limits{
+			max_body_size:    1 << 20
+			max_header_count: 100
+			max_header_size:  65534
+		}
+	}
+	mut w := &Worker{
+		srv: s
+	}
+	mut c := w.new_conn()
+	for _ in 0 .. 4 {
+		assert w.grow(mut c), 'the buffer should still be below the ceiling'
+		assert c.read.cap <= c.read.len, 'the read buffer grew to len ${c.read.len} with cap ${c.read.cap}'
+	}
+}
+
 // test_the_response_buffer_grows_to_the_answer holds the other half: an empty
 // buffer is not a broken one. The writer sizes it from the response, so a small
 // answer costs a small buffer and a large one still goes out whole.

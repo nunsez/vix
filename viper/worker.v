@@ -357,7 +357,7 @@ fn (mut w Worker) grow(mut c LoopConn) bool {
 	if next > ceiling {
 		next = ceiling
 	}
-	c.read.grow_cap(next)
+	c.read.ensure_cap(next)
 	unsafe {
 		c.read.len = next
 	}
