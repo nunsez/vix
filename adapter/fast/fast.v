@@ -22,11 +22,14 @@ const err_prefix = 'vix/fast: '
 @[heap]
 pub struct Fast {
 mut:
-	lock     sync.Mutex
-	handle   fasthttp.ServerHandle
-	timeout  time.Duration
-	started  bool
-	endpoint &Endpoint = unsafe { nil }
+	lock             sync.Mutex
+	handle           fasthttp.ServerHandle
+	timeout          time.Duration
+	started          bool
+	running          bool
+	stopping         bool
+	shutdown_started bool
+	endpoint         &Endpoint = unsafe { nil }
 }
 
 // new returns a fasthttp adapter. The transport is configured by the address and
@@ -200,26 +203,77 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	mut server := fasthttp.new_server(config)!
 	handle := server.handle()
 	f.lock.lock()
+	if f.stopping {
+		f.lock.unlock()
+		return
+	}
 	f.handle = handle
 	f.timeout = opts.shutdown_timeout
 	f.started = true
 	f.lock.unlock()
-	server.run()!
+	defer {
+		f.lock.lock()
+		f.running = false
+		f.started = false
+		f.lock.unlock()
+	}
+	mut done := chan string{}
+	spawn fn [server, done] () {
+		mut message := ''
+		server.run() or { message = err.msg() }
+		done <- message
+	}()
+	// Wait until the server is accepting or has returned with an error. A
+	// shutdown that arrived while the server was still binding is remembered in
+	// `stopping` and applied once the server is actually running.
+	mut running := false
+	for !running {
+		mut message := ''
+		if done.try_pop(mut message) == .success {
+			if message != '' {
+				return error(message)
+			}
+			return
+		}
+		if handle.wait_till_running(max_retries: 1, retry_period_ms: 1) or { -1 } >= 0 {
+			running = true
+		}
+	}
+	f.lock.lock()
+	f.running = true
+	stopping := f.stopping
+	f.lock.unlock()
+	if stopping {
+		f.request_shutdown() or {}
+	}
+	message := <-done
+	if message != '' {
+		return error(message)
+	}
+}
+
+// request_shutdown records a shutdown request and, once the server is running,
+// stops it. A request that arrives before `run` reaches the transport is kept and
+// applied by `run`, so a stop racing with startup cannot be lost.
+fn (mut f Fast) request_shutdown() ! {
+	f.lock.lock()
+	f.stopping = true
+	if !f.running || f.shutdown_started {
+		f.lock.unlock()
+		return
+	}
+	f.shutdown_started = true
+	handle := f.handle
+	timeout := f.timeout
+	f.lock.unlock()
+	return handle.shutdown(timeout: timeout)
 }
 
 // shutdown stops accepting connections and waits for the in-flight requests,
 // bounded by the shutdown timeout the application resolved. A shutdown before
-// `run` reached the transport has nothing to stop and returns.
+// `run` reached the transport is remembered so `run` does not start after it.
 fn (mut f Fast) shutdown() ! {
-	f.lock.lock()
-	started := f.started
-	handle := f.handle
-	timeout := f.timeout
-	f.lock.unlock()
-	if !started {
-		return
-	}
-	return handle.shutdown(timeout: timeout)
+	return f.request_shutdown()
 }
 
 // handle_request is the fasthttp append handler: it maps the request into a

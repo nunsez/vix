@@ -1013,6 +1013,31 @@ fn test_dechunk_rejects_an_overflowing_chunk_size() {
 	assert failed, 'expected an overflowing chunk size to be an error'
 }
 
+fn test_shutdown_before_run_returns() {
+	mut transport := new()
+	transport.shutdown()!
+	app := build(vix.Limits{})!
+	opts := vix.Options{
+		addr:             free_addr()!
+		shutdown_timeout: 200 * time.millisecond
+		limits:           vix.Limits{}.resolved()
+	}
+	mut done := chan bool{}
+	spawn fn [transport, app, opts, done] () {
+		transport.run(app, opts) or {}
+		done <- true
+	}()
+	mut returned := false
+	select {
+		_ := <-done {
+			returned = true
+		}
+		500 * time.millisecond {
+		}
+	}
+	assert returned, 'fast run did not return after shutdown before run'
+}
+
 fn test_write_file_sends_the_path_and_its_length() {
 	path := temp_file('body.txt', 'hello')!
 	defer {

@@ -4,6 +4,7 @@ import hub
 import net
 import runtime
 import strconv
+import sync
 import sync.stdatomic
 import time
 import vix
@@ -86,6 +87,7 @@ pub fn new(opts Options) vix.Server {
 @[heap]
 struct Server {
 mut:
+	mu               sync.Mutex
 	app              &vix.App = unsafe { nil }
 	opts             Options
 	limits           vix.Limits
@@ -104,10 +106,13 @@ mut:
 // bound_addr returns the address the transport listens on, which a test needs
 // when it asked for a port the operating system chose.
 fn (mut s Server) bound_addr() string {
-	if s.listener == unsafe { nil } {
+	s.mu.lock()
+	listener := s.listener
+	s.mu.unlock()
+	if listener == unsafe { nil } {
 		return ''
 	}
-	addr := s.listener.addr() or { return '' }
+	addr := listener.addr() or { return '' }
 	return addr.str()
 }
 
@@ -117,22 +122,36 @@ fn (s &Server) live() int {
 }
 
 fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
+	if stdatomic.load_u64(&s.stopping) != 0 {
+		return
+	}
 	mut listener := listen(opts.addr)!
+	s.mu.lock()
+	if stdatomic.load_u64(&s.stopping) != 0 {
+		s.mu.unlock()
+		listener.close() or {}
+		return
+	}
 	s.app = app
 	s.limits = opts.limits
 	s.shutdown_timeout = opts.shutdown_timeout
 	s.listener = listener
-	defer {
-		listener.close() or {}
-	}
 	// One loop per worker, and the application's worker count decides how many:
 	// each loop owns its descriptors and its buffers, so two connections that are
 	// ready at the same moment are answered at the same moment.
 	count := if opts.workers == 0 { runtime.nr_cpus() } else { opts.workers }
 	for _ in 0 .. count {
-		w := new_worker(s)!
+		w := new_worker(s) or {
+			s.mu.unlock()
+			listener.close() or {}
+			return err
+		}
 		s.workers << w
 		spawn w.run()
+	}
+	s.mu.unlock()
+	defer {
+		listener.close() or {}
 	}
 	mut next := 0
 	for {
@@ -175,17 +194,24 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 // A request that is being served when the shutdown arrives finishes first: the
 // close runs on the loop's thread, and the loop only reaches it between events.
 fn (mut s Server) shutdown() ! {
+	s.mu.lock()
 	stdatomic.store_u64(&s.stopping, 1)
-	if s.listener != unsafe { nil } {
-		s.listener.close() or {}
-	}
+	listener := s.listener
+	mut workers := []&Worker{cap: s.workers.len}
 	for w in s.workers {
+		workers << w
+	}
+	s.mu.unlock()
+	if listener != unsafe { nil } {
+		listener.close() or {}
+	}
+	for w in workers {
 		w.loop.post(fn [w] (mut h hub.Hub) {
 			w.close_all(mut h)
 		})
 	}
 	deadline := time.sys_mono_now() + u64(s.shutdown_timeout)
-	for w in s.workers {
+	for w in workers {
 		for stdatomic.load_u64(&w.stopped) == 0 {
 			if time.sys_mono_now() >= deadline {
 				return

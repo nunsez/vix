@@ -423,6 +423,12 @@ pub fn (mut a App) run(server Server) ! {
 	a.opts.multipart = a.multipart
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
 	a.env = a.opts.env or { Env.dev }
+	// A `stop` that ran before `run` leaves nothing to serve. Returning here also
+	// prevents a later adapter from starting after the shutdown already finished.
+	if stdatomic.load_u64(&a.stopping) != 0 {
+		stdatomic.store_u64(&a.stopped, 1)
+		return
+	}
 	a.server = server
 	stdatomic.store_u64(&a.signaled, 0)
 	// A `stop` that ran before `run` has already finished its wait, so the defer
@@ -442,6 +448,11 @@ pub fn (mut a App) run(server Server) ! {
 		} else {
 			a.await_stopped()
 		}
+	}
+	// A stop that raced with the transition above saw `serving == 0` and did not
+	// call the adapter; do not start it now that the shutdown is in progress.
+	if stdatomic.load_u64(&a.stopping) != 0 {
+		return
 	}
 	app := &a
 	spawn watch_signals(app)

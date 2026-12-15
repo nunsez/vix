@@ -696,6 +696,32 @@ fn test_a_soak_reuses_the_buffers_of_finished_connections() {
 	t.stop()!
 }
 
+fn test_shutdown_before_run_returns() {
+	mut transport := new(max_conns: 8)
+	transport.shutdown()!
+	app := vix.new(&SocketApp{})
+	opts := vix.Options{
+		addr:             free_addr()!
+		shutdown_timeout: 200 * time.millisecond
+		limits:           vix.Limits{}.resolved()
+	}
+	mut done := chan bool{}
+	spawn fn [transport, app, opts, done] () {
+		mut t := transport
+		t.run(app, opts) or {}
+		done <- true
+	}()
+	mut returned := false
+	select {
+		_ := <-done {
+			returned = true
+		}
+		500 * time.millisecond {
+		}
+	}
+	assert returned, 'viper run did not return after shutdown before run'
+}
+
 fn test_the_accept_loop_serves_two_clients_and_stops() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!

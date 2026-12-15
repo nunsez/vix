@@ -360,6 +360,26 @@ fn test_stop_shuts_down_the_adapter_once() {
 	assert resp.status == 503, 'expected 503, got ${resp.status}'
 }
 
+fn test_run_after_stop_returns_without_starting_the_adapter() {
+	app := server_app(&ServerState{})!
+	app.stop()!
+	server := &BlockingServer{
+		started: chan bool{}
+		closed:  chan bool{}
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
+	mut returned := false
+	select {
+		_ := <-finished {
+			returned = true
+		}
+		200 * time.millisecond {
+		}
+	}
+	assert returned, 'run did not return after stop before run'
+}
+
 fn test_sigterm_stops_the_server() {
 	app := server_app(&ServerState{})!
 	server := &BlockingServer{
