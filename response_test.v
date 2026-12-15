@@ -14,10 +14,13 @@ fn test_response_size() {
 	// The budget is a test, not a comment: a field added to Response, Reply or to
 	// the largest Body variant has to be paid for here. `Stream` carries one
 	// function pointer, which fits in the `Body` budget the largest variant sets.
-	assert sizeof(Response) == 128
+	// The reusable body buffer grew Response from 128 to 176 bytes; `Bytes` is a
+	// marker variant, so the sumtype stays 32 bytes.
+	assert sizeof(Response) == 176
 	assert sizeof(Reply) == 64
 	assert sizeof(Body) == 32
 	assert sizeof(Text) == 24
+	assert sizeof(Bytes) == 1
 	assert sizeof(File) == 24
 	assert sizeof(Stream) == 8
 }
@@ -67,6 +70,52 @@ fn test_json_method_encodes_structs() {
 		value: 'b'
 	})
 	assert body_text(c.resp.snapshot()) == '{"key":"a","value":"b"}'
+}
+
+fn test_json_writes_into_the_response_buffer_and_reuses_it() {
+	mut c := Ctx{}
+	c.resp.json({
+		'ok': true
+	})
+	assert c.resp.body is Bytes, 'expected a Bytes body, got ${c.resp.body.type_name()}'
+	assert c.resp.body_buf.bytestr() == '{"ok":true}'
+	ptr := c.resp.body_buf.data
+	c.resp.reset()
+	c.resp.json({
+		'ok': true
+	})
+	assert c.resp.body_buf.data == ptr, 'expected reset to keep the body buffer capacity'
+	assert body_text(c.resp.snapshot()) == '{"ok":true}'
+}
+
+fn test_bytes_method_builds_the_body_in_place() {
+	mut c := Ctx{}
+	c.resp.bytes(fn (mut out []u8) ! {
+		out << 'hello '.bytes()
+		out << 'world'.bytes()
+	})!
+	assert c.resp.body is Bytes
+	assert c.resp.body_buf.bytestr() == 'hello world'
+	assert c.resp.content_type == ''
+	r := c.resp.snapshot()
+	assert body_text(r) == 'hello world'
+	// The snapshot owns its string: reusing the response buffer must not change it.
+	c.resp.reset()
+	c.resp.bytes(fn (mut out []u8) ! {
+		out << 'other'.bytes()
+	})!
+	assert body_text(r) == 'hello world'
+	assert body_text(c.resp.snapshot()) == 'other'
+}
+
+fn test_html_bytes_method_sets_html_content_type() {
+	mut c := Ctx{}
+	c.resp.html_bytes(fn (mut out []u8) ! {
+		out << '<p>hi</p>'.bytes()
+	})!
+	assert c.resp.body is Bytes
+	assert c.resp.content_type == 'text/html; charset=utf-8'
+	assert body_text(c.resp.snapshot()) == '<p>hi</p>'
 }
 
 fn test_ctx_redirect_sets_status_and_location() {

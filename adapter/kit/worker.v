@@ -3,10 +3,10 @@ module kit
 import vix
 
 // Worker is the scratch an adapter keeps between requests: the response header
-// block, the three request slices a fresh `Ctx` is seeded with, and the buffer
-// that holds a file path across the request arena. One instance belongs to one
-// thread and is never shared, so an adapter that builds a fresh context per
-// request still allocates none of these slices.
+// block and body buffer, the three request slices a fresh `Ctx` is seeded with,
+// and the buffer that holds a file path across the request arena. One instance
+// belongs to one thread and is never shared, so an adapter that builds a fresh
+// context per request still allocates none of these slices.
 //
 // How long an instance lives is the adapter's choice. One per thread is the
 // default shape: the context is dead once the request is answered, so the next
@@ -26,6 +26,9 @@ mut:
 	// its capacity must survive the request; under `-prealloc` it is
 	// request-scoped instead and this field stays empty.
 	headers []u8
+	// body_buf is the reusable byte buffer of a `Bytes` body, kept for the same
+	// reason and in the same way as the header block.
+	body_buf []u8
 	// path_buf holds the copy of an arena-owned file path, which the transport
 	// reads after the handler returned and the arena is freed.
 	path_buf []u8
@@ -56,6 +59,7 @@ pub fn new_worker() &Worker {
 pub fn (mut w Worker) seed(mut c vix.Ctx) {
 	$if !prealloc {
 		c.resp.headers = w.headers
+		c.resp.body_buf = w.body_buf
 		c.req.headers = w.header_kvs
 		c.req.params = w.param_kvs
 		c.req.state = w.state_kvs
@@ -67,6 +71,7 @@ pub fn (mut w Worker) seed(mut c vix.Ctx) {
 pub fn (mut w Worker) store(c &vix.Ctx) {
 	$if !prealloc {
 		w.headers = c.resp.headers
+		w.body_buf = c.resp.body_buf
 		w.header_kvs = c.req.headers
 		w.param_kvs = c.req.params
 		w.state_kvs = c.req.state
@@ -81,6 +86,7 @@ pub fn (mut w Worker) store(c &vix.Ctx) {
 pub fn (mut w Worker) detach(mut c vix.Ctx) {
 	$if prealloc {
 		c.resp.headers = []
+		c.resp.body_buf = []
 		c.req.headers = []
 		c.req.params = []
 		c.req.state = []

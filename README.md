@@ -223,6 +223,27 @@ so `body_reader` reads from that buffer and saves no memory yet. There is no str
 `body_str` is the accessor to use today. The spill path exists for one: with `fasthttp` a form
 is always buffered, so its parts are views and no temp file is created.
 
+## Writing a response
+
+`c.resp.text` and `c.resp.html` take a ready string and the adapter writes it in one copy. For
+JSON and for a large page built per request, the body can be written into the response's
+reusable byte buffer instead:
+
+```v
+fn page(mut c vix.Ctx) ! {
+	c.resp.html_bytes(fn [items] (mut out []u8) ! {
+		render_page(mut out, items)
+	})!
+}
+```
+
+`c.resp.json(value)` uses the same buffer (`json2.encode_append`), so a JSON response builds no
+intermediate body string; `c.resp.bytes(fn (mut out []u8) ! { ... })!` is the generic form when
+the content type is set another way. A reused context and `kit.Worker` keep the buffer, and the
+adapter copies the finished bytes into the connection buffer, so `Content-Length`, `HEAD` and
+compression still see a whole body. `c.resp.snapshot()` and the in-process client see it as
+`Text`. A body under 256 bytes still fits `text`/`html`; a ready string is already one copy.
+
 ## Streaming and server-sent events
 
 `c.resp.stream` writes a body after the headers are sent, and `c.resp.sse_events` answers an
@@ -325,11 +346,11 @@ generator the middleware uses if you need ids of your own.
 
 ## Compression
 
-`vix.middleware.gzip` compresses a text response on every request when the client accepts
-gzip, sets `Content-Encoding: gzip`, and adds `Vary: Accept-Encoding` to a compressible
-response. A body under 256 bytes, a file or stream body, and a response that already carries
-`Content-Encoding` are left alone. The middleware honours q-values, so `gzip;q=0` refuses
-compression and `*` grants it:
+`vix.middleware.gzip` compresses an in-memory response (`Text` or `Bytes`) on every request
+when the client accepts gzip, sets `Content-Encoding: gzip`, and adds `Vary: Accept-Encoding`
+to a compressible response. A body under 256 bytes, a file or stream body, and a response that
+already carries `Content-Encoding` are left alone. The middleware honours q-values, so
+`gzip;q=0` refuses compression and `*` grants it:
 
 ```v
 import vix.middleware.gzip

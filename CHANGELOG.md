@@ -11,6 +11,12 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Added
 
+- **In-memory response bodies can use a reusable byte buffer.** `Response.json` now encodes with
+  `json2.encode_append` into the response buffer, and `Response.bytes` / `Response.html_bytes`
+  let a handler write a body through `BytesProducer` without an intermediate string. `Body`
+  gains the `Bytes` variant; `snapshot` materializes it as `Text`, and gzip, logger and the
+  static mount handle both variants. `kit.Worker` seeds/stores the buffer and clears it under
+  `-prealloc`; `Response` grows from 128 to 176 B and `Ctx` from 400 to 448 B.
 - **The transport writes `Date`.** `viper` and `fast` emit one IMF-fixdate `Date` header per
   response from a per-worker cache refreshed at most once per second, and a handler's own `Date`
   is ignored as a transport header; `HeaderName.date` spells it for the enum API. `kit.write_response_dated` carries the line for adapters;

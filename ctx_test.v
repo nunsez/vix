@@ -63,8 +63,8 @@ fn test_ctx_size() {
 	// private scope is the allocation policy a detached request switched to. A new
 	// field has to be paid for here, and the halves must tile the context without
 	// padding. The parsed form pointer moved the budget from 384 to 392, the detach
-	// scope from 392 to 400.
-	assert sizeof(Ctx) <= 400
+	// scope from 392 to 400, and the reusable response body buffer from 400 to 448.
+	assert sizeof(Ctx) <= 448
 	assert sizeof(Request) == 264
 	assert sizeof(Ctx) - sizeof(Request) - sizeof(Response) == 8
 }

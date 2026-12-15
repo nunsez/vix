@@ -20,10 +20,10 @@ const min_size = 256
 //
 // A body shorter than 256 bytes is not compressed, because gzip would make it
 // larger. Only a compressible content type (`text/*`, JSON, JavaScript, XML,
-// SVG) is compressed: an already compressed or binary `Text` body is left as it
-// is. A response that already has a `Content-Encoding`, a non-text body (`File`
-// or `Stream`), or a status without a body (1xx, 204, 205, 304) is left
-// untouched. The transport writes `Content-Length` from the body it receives,
+// SVG) is compressed: an already compressed or binary in-memory body (`Text` or
+// `Bytes`) is left as it is. A response that already has a `Content-Encoding`, a
+// non-memory body (`File` or `Stream`), or a status without a body (1xx, 204,
+// 205, 304) is left untouched. The transport writes `Content-Length` from the body it receives,
 // so the compressed length is framed without a second scan.
 //
 // Installed with `App.use`, the middleware covers every request; installed on a
@@ -53,21 +53,26 @@ fn compress_response(mut c vix.Ctx) ! {
 	if c.resp.header(.content_encoding) != '' {
 		return
 	}
-	value := match c.resp.body {
-		vix.Text { c.resp.body.value }
+	body_len := match c.resp.body {
+		vix.Text { c.resp.body.value.len }
+		vix.Bytes { c.resp.body_buf.len }
 		else { return }
 	}
-	if value.len < min_size || !compressible(response_content_type(c)) {
+	if body_len < min_size || !compressible(response_content_type(c)) {
 		return
 	}
 	add_vary(mut c)!
 	if !accepts_gzip(c.req.raw_header(vix.HeaderName.accept_encoding.str())) {
 		return
 	}
-	compressed := std_gzip.compress(value.bytes()) or { return }
-	c.resp.body = vix.Text{
-		value: compressed.bytestr()
+	raw := match c.resp.body {
+		vix.Text { c.resp.body.value.bytes() }
+		vix.Bytes { c.resp.body_buf }
+		else { return }
 	}
+	compressed := std_gzip.compress(raw) or { return }
+	c.resp.body_buf = compressed
+	c.resp.body = vix.Bytes{}
 	c.resp.set_header(.content_encoding, 'gzip')!
 }
 

@@ -122,6 +122,19 @@ fn test_write_response_carries_no_header_with_a_line_break() {
 	assert text.ends_with('\r\n\r\nok'), 'expected the body, got ${text}'
 }
 
+fn test_write_response_writes_a_bytes_body() {
+	mut out := []u8{}
+	mut c := vix.Ctx{}
+	c.resp.bytes(fn (mut out []u8) ! {
+		out << 'hello '.bytes()
+		out << 'bytes'.bytes()
+	})!
+	write_response(mut out, &c, 'GET'.bytes())
+	text := out.bytestr()
+	assert text.count('Content-Length') == 1, 'expected one Content-Length, got ${text}'
+	assert text.ends_with('Content-Length: 11\r\n\r\nhello bytes'), 'expected the bytes body, got ${text}'
+}
+
 fn test_write_response_writes_content_length_once() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}

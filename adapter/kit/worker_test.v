@@ -24,12 +24,12 @@ fn worker_app() !&vix.App {
 	return app
 }
 
-// serve_once drives one request the way an adapter does — seed, dispatch, store,
+// serve_path drives one request the way an adapter does — seed, dispatch, store,
 // serialize — and leaves the bytes in `out`.
-fn serve_once(app &vix.App, mut w Worker, mut out []u8) {
+fn serve_path(app &vix.App, path string, mut w Worker, mut out []u8) {
 	raw := &vix.RawRequest{
 		method:  'GET'.bytes()
-		path:    '/users/42/posts/7'.bytes()
+		path:    path.bytes()
 		headers: 'Accept: text/plain\r\nHost: example.com\r\n'.bytes()
 	}
 	mut c := vix.Ctx{}
@@ -38,6 +38,25 @@ fn serve_once(app &vix.App, mut w Worker, mut out []u8) {
 	w.store(&c)
 	out.clear()
 	write_response(mut out, &c, raw.method)
+}
+
+// serve_once drives the path-value route through the kit.
+fn serve_once(app &vix.App, mut w Worker, mut out []u8) {
+	serve_path(app, '/users/42/posts/7', mut w, mut out)
+}
+
+// worker_bytes_app answers with a `Bytes` body, so the body buffer is exercised
+// through the same seed-store path as the header block.
+fn worker_bytes_app() !&vix.App {
+	app := vix.new(&WorkerState{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/bytes', fn (mut c vix.Ctx) ! {
+			c.resp.bytes(fn (mut out []u8) ! {
+				out << 'hello'.bytes()
+			})!
+		})!
+	})!
+	return app
 }
 
 // test_a_worker_serves_one_request_through_the_kit is the shape a second adapter
@@ -75,4 +94,19 @@ fn test_the_worker_keeps_the_arrays_between_requests() {
 	assert w.header_kvs.data == headers, 'expected the header array to be reused'
 	assert w.state_kvs.data == state, 'expected the state array to be reused'
 	assert w.headers.data == block, 'expected the header block to be reused'
+}
+
+// test_the_worker_keeps_the_body_buffer_between_requests pins the other reusable
+// response buffer: a Bytes body grows the worker's buffer once and the next
+// request appends into the same memory.
+fn test_the_worker_keeps_the_body_buffer_between_requests() {
+	app := worker_bytes_app()!
+	mut w := new_worker()
+	mut out := []u8{}
+	serve_path(app, '/bytes', mut w, mut out)
+	assert w.body_buf.len == 5, 'expected a five-byte body buffer, got ${w.body_buf.len}'
+	assert out.bytestr().ends_with('\r\n\r\nhello'), out.bytestr()
+	ptr := w.body_buf.data
+	serve_path(app, '/bytes', mut w, mut out)
+	assert w.body_buf.data == ptr, 'expected the body buffer to be reused'
 }

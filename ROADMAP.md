@@ -9,7 +9,7 @@ one line here — the argument behind it is the decision it cites, not a paragra
 
 ## Progress
 
-**127 tasks** — 118 done, 5 open, 2 deferred, 2 removed.
+**128 tasks** — 119 done, 5 open, 2 deferred, 2 removed.
 
 Ticking a box is the only status tracking this project has: update it in the same commit that
 completes the work. `[x]` done, `[~]` deferred with no date, `[-]` removed or superseded (kept
@@ -457,6 +457,14 @@ deployment is the address of the client and a stream the proxy does not buffer.*
   gets wrong, and the client address (D172)
 - [x] **21.4 The client address in the log** — `LogEntry.client_ip`, `ip=` in the text line and
   a `client_ip` key in the JSON, empty when the adapter recorded no peer (D177, E177)
+
+### Phase 22 — Response body buffer
+
+- [x] **22.1 Build in-memory bodies in the response buffer** (D199, E195–E197)
+  `Response.json` writes with `json2.encode_append` into a reusable `body_buf`;
+  `Response.bytes`/`html_bytes` let a handler render into it, `Body.Bytes` marks the body, and
+  `kit.Worker` seeds/stores/detaches the buffer. `snapshot` materializes it as `Text`, while
+  gzip/logger/assets handle both variants; `benchmarks/response_body.v` is the public benchmark.
 
 ---
 

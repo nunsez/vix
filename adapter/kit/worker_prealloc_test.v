@@ -47,3 +47,23 @@ fn test_the_worker_keeps_no_arena_header_block() {
 	arena_leave(arena)
 	arena_free_after(arena)
 }
+
+// test_the_worker_keeps_no_arena_body_buffer is the `Bytes` half of the header
+// rule: the body buffer grown in the request arena must not be stored on the
+// worker or left on the context after detach.
+fn test_the_worker_keeps_no_arena_body_buffer() {
+	arena := arena_begin()
+	mut w := new_worker()
+	mut c := vix.Ctx{}
+	w.seed(mut c)
+	c.resp.bytes(fn (mut out []u8) ! {
+		out << 'hello'.bytes()
+	})!
+	assert unsafe { prealloc_scope_owns(arena, voidptr(c.resp.body_buf.data)) }, 'expected the body buffer in the arena'
+	w.store(&c)
+	assert w.body_buf.len == 0, 'expected the worker to keep no arena body buffer'
+	w.detach(mut c)
+	assert c.resp.body_buf.len == 0, 'expected detach to drop the arena body buffer'
+	arena_leave(arena)
+	arena_free_after(arena)
+}

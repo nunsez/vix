@@ -379,9 +379,8 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 		if encoder := static_select_encoder(cfg.encoders, c.req.header(.accept_encoding)) {
 			packed := encoder.encode(os.read_bytes(file.path)!)!
 			c.resp.append_header(.content_encoding, encoder.name)!
-			c.resp.body = vix.Text{
-				value: packed.bytestr()
-			}
+			c.resp.body_buf = packed
+			c.resp.body = vix.Bytes{}
 			return true
 		}
 	}

@@ -829,6 +829,7 @@ fn (a &App) serve_terminal(mut c Ctx) ! {
 fn (a &App) status_guarded(mut c Ctx) {
 	status := c.resp.status
 	body := c.resp.body
+	body_buf := if body is Bytes { c.resp.body_buf.clone() } else { []u8{} }
 	ct := c.resp.content_type
 	headers := c.resp.headers.clone()
 	committed := c.resp.committed
@@ -837,6 +838,9 @@ fn (a &App) status_guarded(mut c Ctx) {
 			eprintln('${err_prefix}on_status panicked: ${msg}')
 			c.resp.status = status
 			c.resp.body = body
+			if body is Bytes {
+				c.resp.body_buf = body_buf
+			}
 			c.resp.content_type = ct
 			c.resp.headers = headers
 			c.resp.committed = committed

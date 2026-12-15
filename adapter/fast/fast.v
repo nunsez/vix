@@ -301,7 +301,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			write_stream(mut out, served, w.raw.method, req, mut ctl, arena, date)
 			kit.arena_end(arena)
 		}
-		vix.Text {
+		vix.Text, vix.Bytes {
 			kit.arena_leave(arena)
 			kit.write_response_dated(mut out, served, w.raw.method, date)
 			kit.arena_free_after(arena)

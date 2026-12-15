@@ -475,7 +475,7 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			c.ctx.resp.headers << 'Connection: close\r\n'.bytes()
 		}
 		match c.ctx.resp.body {
-			vix.Text {
+			vix.Text, vix.Bytes {
 				kit.arena_leave(arena)
 				kit.write_response_dated(mut c.out, &c.ctx, c.st.raw.method, w.date.cached())
 			}

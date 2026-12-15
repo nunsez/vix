@@ -31,7 +31,7 @@ mut:
 
 // Takeover records what a handler did with the connection of its request. The
 // mark is a field of `Response` and not of `Ctx`, so it fits the padding the
-// response already had: the context stays at 384 bytes and the response at 128.
+// response already had: the takeover mark adds no bytes to the context or the response.
 // It is set at most once per request; a second claim is an error.
 pub enum Takeover {
 	none

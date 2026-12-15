@@ -41,16 +41,25 @@ pub fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
 // write_response_dated serializes an in-memory response and writes the complete
 // `Date: ...\r\n` line the transport passed in `date` before the framing.
 pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) {
-	body := match c.resp.body {
-		vix.Text { c.resp.body.value }
-		else { '' }
+	mut body_ptr := voidptr(unsafe { nil })
+	mut body_len := 0
+	match c.resp.body {
+		vix.Text {
+			body_ptr = voidptr(c.resp.body.value.str)
+			body_len = c.resp.body.value.len
+		}
+		vix.Bytes {
+			body_ptr = voidptr(c.resp.body_buf.data)
+			body_len = c.resp.body_buf.len
+		}
+		else {}
 	}
 	head := Head{
 		status:       c.resp.status
 		headers:      c.resp.headers
 		content_type: c.resp.content_type_or(c.resp.content_type)
 		date:         date
-		length:       i64(body.len)
+		length:       i64(body_len)
 	}
 	// A 204 and a 304 are terminated by the header section and must not carry a
 	// body. The check is on the final status, so a replacement response keeps its
@@ -61,10 +70,10 @@ pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) 
 	// line — which is bounded by 128 bytes. Reserving it up front removes the
 	// sizing pass without an unchecked write.
 	out.ensure_cap(out.len + head.headers.len + head.content_type.len + head.extra.len + head.date.len +
-		128 + if with_body { body.len } else { 0 })
+		128 + if with_body { body_len } else { 0 })
 	mut at := unsafe { put_head(out, out.len, head) }
 	if with_body {
-		at = unsafe { put_bytes(out, at, body) }
+		at = unsafe { put_raw(out, at, body_ptr, body_len) }
 	}
 	unsafe {
 		out.len = at
@@ -151,15 +160,23 @@ pub fn put_head(out []u8, at int, head Head) int {
 	return pos
 }
 
+// put_raw copies `len` bytes from `src` into `out` at `at` and returns the offset
+// after them. The caller has already reserved the space, so this is a plain copy
+// with no growth check and no temporary array.
+@[direct_array_access; inline; unsafe]
+pub fn put_raw(out []u8, at int, src voidptr, len int) int {
+	if len > 0 {
+		unsafe { vmemcpy(&u8(out.data) + at, src, len) }
+	}
+	return at + len
+}
+
 // put_bytes copies `s` into `out` at `at` and returns the offset after it. The
 // caller has already reserved the space, so this is a plain copy with no growth
 // check and no temporary array.
 @[direct_array_access; inline; unsafe]
 pub fn put_bytes(out []u8, at int, s string) int {
-	if s != '' {
-		unsafe { vmemcpy(&u8(out.data) + at, s.str, s.len) }
-	}
-	return at + s.len
+	return unsafe { put_raw(out, at, voidptr(s.str), s.len) }
 }
 
 // put_decimal writes `n` in decimal at `at` and returns the offset after it. The

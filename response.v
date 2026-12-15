@@ -17,13 +17,16 @@ pub mut:
 	content_type string
 	body         Body
 	status       int = 200
+	// body_buf is the reusable buffer of a `Bytes` body. A context reuses it across
+	// requests, so a body built per request allocates only when it outgrows the
+	// capacity; the adapter seeds and stores it with the header block.
+	body_buf []u8
 mut:
 	// content_type_set is true once a handler wrote a `Content-Type` header, so
 	// the adapter can tell an explicit header from the body's default.
 	content_type_set bool
 	// takeover records that the handler took the connection away from the
-	// adapter. The enum fills the padding next to `content_type_set`, so the
-	// response keeps its 128 bytes.
+	// adapter. The enum fills the padding next to `content_type_set`.
 	takeover Takeover
 	// committed is the length of `headers` that survives an error render: the
 	// renderer trims the block back to it, so a header written before the last
@@ -32,10 +35,11 @@ mut:
 }
 
 // reset drops the response of the previous request: the header block, the body,
-// the status and the explicit-content-type flag. The header buffer is kept, so a
-// reused `Ctx` stops allocating once it has grown.
+// the status and the explicit-content-type flag. Both buffers are kept, so a
+// reused `Ctx` stops allocating once they have grown.
 fn (mut c Response) reset() {
 	c.headers.clear()
+	c.body_buf.clear()
 	c.status = 200
 	c.content_type = ''
 	c.body = Text{}
@@ -58,13 +62,18 @@ pub mut:
 
 // Body is the response payload. The first variant is the zero value, so a
 // Reply without an explicit body carries an empty text body.
-pub type Body = Text | File | Stream
+pub type Body = Text | Bytes | File | Stream
 
 // Text is a response body held in memory.
 pub struct Text {
 pub:
 	value string
 }
+
+// Bytes is an in-memory response body held in the response's reusable byte
+// buffer. Build it with `Response.bytes`, `Response.html_bytes` or
+// `Response.json`; the buffer is kept across requests by a reused context.
+pub struct Bytes {}
 
 // File is a response body read from disk by the adapter. The content type is
 // guessed from the extension; set a `Content-Type` header to override it.
@@ -97,6 +106,10 @@ pub:
 // count `write` returns.
 pub type StreamProducer = fn (mut w io.Writer) !
 
+// BytesProducer writes an in-memory response body into the response's reusable
+// byte buffer. Returning ends the body; an error is returned to the handler.
+pub type BytesProducer = fn (mut out []u8) !
+
 // SSEProducer writes the events of an event-stream response. It receives the
 // framing writer, so every event and every comment is one whole line block and a
 // payload cannot break the format. `Response.sse_events` is the builder that
@@ -128,15 +141,44 @@ pub fn (mut c Response) status(code int) {
 }
 
 // json sets the body to `v` encoded with `json2` and the content type to JSON.
-// The encoder never fails: a value it cannot represent is written as `null`.
+// The encoder writes directly into the response's reusable byte buffer, so no
+// intermediate string is built. The encoder never fails: a value it cannot
+// represent is written as `null`.
 //
 //	c.resp.status(201)
 //	c.resp.json(user)
 pub fn (mut c Response) json[T](v T) {
-	c.body = Text{
-		value: json2.encode[T](v)
-	}
+	c.body_buf.clear()
+	json2.encode_append[T](v, mut c.body_buf)
+	c.body = Bytes{}
 	c.content_type = content_type_json
+}
+
+// bytes sets the body from a producer that writes into the response's reusable
+// byte buffer, so a body built per request costs no intermediate string. The
+// content type is `application/octet-stream` unless a `Content-Type` header is
+// set.
+//
+//	c.resp.bytes(fn (mut out []u8) ! {
+//		out << 'hello'.bytes()
+//	})!
+pub fn (mut c Response) bytes(produce BytesProducer) ! {
+	c.body_buf.clear()
+	c.body = Text{}
+	produce(mut c.body_buf)!
+	c.body = Bytes{}
+	c.content_type = ''
+}
+
+// html_bytes is `html` for a body produced into the response's reusable byte
+// buffer, so a large page is rendered without an intermediate string.
+//
+//	c.resp.html_bytes(fn (mut out []u8) ! {
+//		render_page(mut out, page)
+//	})!
+pub fn (mut c Response) html_bytes(produce BytesProducer) ! {
+	c.bytes(produce)!
+	c.content_type = content_type_html
 }
 
 // text sets a plain-text body and its content type. The content type is the
@@ -192,9 +234,14 @@ pub fn (mut c Response) stream(produce StreamProducer) {
 }
 
 // snapshot returns the finished response as a value. It is what `App.serve`
-// returns to a test; a handler never calls it.
+// returns to a test; a handler never calls it. A `Bytes` body is copied into a
+// `Text` string, because the snapshot outlives the reusable response buffer.
 pub fn (c &Response) snapshot() Reply {
-	return Reply{c.status, c.content_type, c.body}
+	body := match c.body {
+		Bytes { Body(Text{ value: c.body_buf.bytestr() }) }
+		else { c.body }
+	}
+	return Reply{c.status, c.content_type, body}
 }
 
 // CookieOpts configures one cookie. The defaults produce a session cookie for

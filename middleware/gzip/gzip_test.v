@@ -21,6 +21,11 @@ fn gzip_app() !&vix.App {
 		r.get('/small', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
+		r.get('/bytes', fn (mut c vix.Ctx) ! {
+			c.resp.html_bytes(fn (mut out []u8) ! {
+				out << 'a'.repeat(400).bytes()
+			})!
+		})!
 		r.get('/encoded', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
 			c.resp.set_header(.content_encoding, 'br')!
@@ -179,4 +184,16 @@ fn test_gzip_does_not_add_vary_after_a_star() {
 	values := r.header_values(.vary)
 	assert values.len == 1, 'expected one Vary value, got ${values}'
 	assert values[0] == '*'
+}
+
+fn test_gzip_compresses_a_bytes_body() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/bytes')
+	assert r.status() == 200
+	assert r.header(.content_encoding) == 'gzip'
+	assert r.header(.vary).contains('Accept-Encoding')
+	assert r.raw().body is vix.Text, 'snapshot materializes the bytes body'
+	plain := std_gzip.decompress(r.body()) or { panic(err.msg()) }
+	assert plain.bytestr() == 'a'.repeat(400)
 }

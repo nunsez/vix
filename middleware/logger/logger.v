@@ -15,9 +15,10 @@ import vix
 // on the request in nanoseconds, and `request_id` is `''` when the request and the
 // response both lack one.
 //
-// `bytes` is the length of a `Text` body and `0` for a file or a stream, which the
-// middleware does not measure, and for a failed request, whose body is the error page
-// the renderer writes after the chain returns. `error` is the message of the error the
+// `bytes` is the length of an in-memory body (`Text` or `Bytes`) and `0` for a
+// file or a stream, which the middleware does not measure, and for a failed
+// request, whose body is the error page the renderer writes after the chain
+// returns. `error` is the message of the error the
 // chain returned, or the panic message, and `''` on success.
 //
 // `client_ip` is the address `Request.client_ip` answers: the peer, or the client a
@@ -151,15 +152,15 @@ fn log_status(err IError) int {
 	return 500
 }
 
-// log_body_bytes is the length of a `Text` body. A file and a stream are not measured:
-// their size costs a stat or is not known before the first write, and the transport may
-// still shorten the body with a HEAD, a range or a 304.
+// log_body_bytes is the length of an in-memory body. A file and a stream are not
+// measured: their size costs a stat or is not known before the first write, and
+// the transport may still shorten the body with a HEAD, a range or a 304.
 fn log_body_bytes(c &vix.Ctx) int {
-	body := c.resp.body
-	if body is vix.Text {
-		return body.value.len
+	return match c.resp.body {
+		vix.Text { c.resp.body.value.len }
+		vix.Bytes { c.resp.body_buf.len }
+		else { 0 }
 	}
-	return 0
 }
 
 // log_finish fills the fields that are read after the chain returns, so the success
