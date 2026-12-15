@@ -177,10 +177,13 @@ static int viper_framing_header(const unsigned char *buf, int start, int end, in
         h->chunked = 1;
     } else if (nlen == 10 && viper_ci_eq(buf + start, "connection", 10)) {
         h->has_conn = 1;
-        if (h->keep_alive) {
-            h->close = viper_has_token(buf + colon + 1, end - colon - 1, "close", 5);
-        } else {
-            h->close = !viper_has_token(buf + colon + 1, end - colon - 1, "keep-alive", 10);
+        // `Connection` is a list-valued field: repeated lines are combined, so
+        // a token in any line counts and `close` wins over `keep-alive`.
+        if (viper_has_token(buf + colon + 1, end - colon - 1, "close", 5)) {
+            h->close = 1;
+        }
+        if (viper_has_token(buf + colon + 1, end - colon - 1, "keep-alive", 10)) {
+            h->keep_alive = 1;
         }
     }
     return 0;
@@ -269,7 +272,7 @@ static inline int viper_head_scan(const unsigned char *buf, int len, viper_head 
                     rc = VIPER_E_LENGTH_AND_CHUNKED;
                     goto out;
                 }
-                if (!h->has_conn) h->close = !h->keep_alive;
+                if (!h->keep_alive) h->close = 1;
                 h->body_at = at + 1;
                 h->done = 1;
                 rc = VIPER_COMPLETE;

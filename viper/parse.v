@@ -36,7 +36,7 @@ mut:
 	query_len  int // -1 when the target has no query
 	length     i64 // Content-Length, -1 when the head declares none
 	chunked    int
-	keep_alive int // the version keeps the connection unless a header closes it
+	keep_alive int // the version keeps the connection or a header asked to keep it
 	has_conn   int // a Connection header was read
 	close      int // the connection must not serve another request
 	body_at    int // offset of the first body byte

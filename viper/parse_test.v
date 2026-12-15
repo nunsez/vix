@@ -208,6 +208,23 @@ fn test_connection_close_is_read_from_the_head() {
 	assert head.close
 }
 
+fn test_repeated_connection_headers_are_combined() {
+	mut close_raw := vix.RawRequest{}
+	close_buf := 'GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nConnection: keep-alive\r\n\r\n'.bytes()
+	close_head := must_head(close_buf, mut close_raw, default_limits())
+	assert close_head.close, 'close in any Connection header must close the connection'
+
+	mut keep_raw := vix.RawRequest{}
+	keep_buf := 'GET / HTTP/1.0\r\nHost: a\r\nConnection: keep-alive\r\nConnection: foo\r\n\r\n'.bytes()
+	keep_head := must_head(keep_buf, mut keep_raw, default_limits())
+	assert !keep_head.close, 'keep-alive in any Connection header must survive another header'
+
+	mut both_raw := vix.RawRequest{}
+	both_buf := 'GET / HTTP/1.0\r\nHost: a\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n'.bytes()
+	both_head := must_head(both_buf, mut both_raw, default_limits())
+	assert both_head.close, 'close must win over keep-alive'
+}
+
 fn test_a_bare_lf_is_refused() {
 	assert refused_status('GET / HTTP/1.1\r\nHost: a\nX: 1\r\n\r\n', default_limits()) == 400
 }
