@@ -209,8 +209,8 @@ fn header_count_upto(raw []u8, limit int) int {
 }
 
 // headers_cannot_exceed reports whether a block of `size` bytes holds at most
-// `limit` header lines. The shortest line is "a:\r\n", four bytes, so the count
-// is bounded by `size / 4 + 1` and a block below that bound needs no scan.
+// `limit` header lines. Every byte can be a newline, so the count is bounded by
+// `size` and only a block no longer than the limit can skip the scan.
 fn headers_cannot_exceed(size int, limit int) bool {
-	return size / 4 + 1 <= limit
+	return size <= limit
 }

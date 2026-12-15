@@ -352,10 +352,21 @@ fn test_the_header_count_survives_adversarial_bytes() {
 }
 
 fn test_a_small_block_cannot_exceed_the_count_limit() {
-	// "a:\r\n" is the shortest header line, so a block of n bytes holds at most
-	// n / 4 + 1 lines and the dispatcher can skip the scan.
-	assert headers_cannot_exceed(24, 7)
-	assert headers_cannot_exceed(24, 100)
-	assert !headers_cannot_exceed(24, 6)
+	// Every byte of the block can be a newline, so a block of n bytes holds at
+	// most n lines; only a block no longer than the limit can skip the scan.
+	assert headers_cannot_exceed(0, 1)
+	assert headers_cannot_exceed(7, 7)
+	assert headers_cannot_exceed(24, 24)
+	assert !headers_cannot_exceed(24, 7)
 	assert !headers_cannot_exceed(65_536, 100)
+}
+
+fn test_blank_header_lines_count_toward_the_limit() {
+	state := &LimitState{}
+	app := limit_app(state, Limits{
+		max_header_count: 2
+	})!
+	r := app.serve(limit_request('/hit', '\n\n\n', ''))
+	assert r.status == 431, 'expected 431 for three blank header lines, got ${r.status}'
+	assert state.hits == 0, 'the chain must not run for a rejected header block'
 }
