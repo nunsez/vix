@@ -7,10 +7,25 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-15
 
 ### Added
 
+- **The framework's own HTTP/1.1 server `vix.viper`.** A hand-written request parser with a
+  vector head scan, one event loop per worker, keep-alive and pipelining, chunked and file
+  bodies (`sendfile` and ranges), streaming and takeover, limits, timeouts, graceful shutdown,
+  and a `-prealloc` request arena. A connection starts with a 4 KiB read buffer and grows its
+  output with the answers; `viper.new(opts)` implements `vix.Server` and is launched with
+  `app.run(viper.new(opts))`.
+- **`vix.jsondoc`, the dynamic JSON document module.** `parse` owns every string and number,
+  `Doc.root` and `Value` read and edit the document, and `Doc.encode` writes it back. It is an
+  optional submodule: the root does not import it.
+- **`vix.middleware.gzip`.** Compresses an eligible in-memory response when `Accept-Encoding`
+  allows gzip, honours q-values and the `x-gzip` alias, sets `Content-Encoding: gzip` and adds
+  `Vary: Accept-Encoding`; it leaves small, binary, file, stream and already-encoded bodies
+  alone.
+- **`vix.html_escape`.** Escapes `&`, `<`, `>`, `"` and `'` in one scan for HTML responses and
+  error pages.
 - **In-memory response bodies can use a reusable byte buffer.** `Response.json` now encodes with
   `json2.encode_append` into the response buffer, and `Response.bytes` / `Response.html_bytes`
   let a handler write a body through `BytesProducer` without an intermediate string. `Body`
@@ -37,6 +52,14 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Changed
 
+- **`viper` is a `vix.Server`, not a separate entry point.** `viper.new(opts)` is passed to
+  `app.run`, the same contract as `app.run(fast.new())`; `viper.serve` is removed.
+- **`Limits.request_timeout` is opt-in.** A zero means no deadline; the deadline feeds
+  `remaining()` and replaces a late response with a 504, while the panic frame moves into
+  `serve_into` (one defer per request instead of a middleware layer).
+- **`App.run` waits for a shutdown started elsewhere.** A `stop` from another goroutine is
+  waited for within `shutdown_timeout` before `run` returns, so in-flight requests and
+  detached connections drain instead of racing process exit.
 - **An event stream tells the proxy not to buffer it.** `Response.sse` and `rt.sse_head` write
   `X-Accel-Buffering: no`, which nginx honours and every other proxy ignores; a caller that
   supplies the header itself is refused instead of writing a duplicate.
@@ -57,6 +80,14 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 - **Typed accessors answer a client typo with a 400.** `query_int`, `param_int`,
   `param_i64` and `form_int` return an `HttpError` (`invalid_query`, `invalid_path`,
   `invalid_form`) instead of a plain error that rendered as a 500.
+
+### Fixed
+
+- **A detached request allocates on the ordinary heap.** `Ctx.detach` opens a heap scope and
+  `App.finish` closes it before the transport frees the request arena; the panic path closes
+  it before rendering the error. A websocket handshake and an SSE stream copy the values they
+  built before the detach, and a closure queued on the hub after the detach survives the
+  request.
 
 ## [0.1.0] - 2026-12-12
 

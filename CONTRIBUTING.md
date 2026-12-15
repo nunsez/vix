@@ -10,7 +10,8 @@ non-obvious choice has a decision id (`D*`) and every measured fact has a fact i
 
 ## Requirements
 
-- V 0.5.3 or newer (`v version`).
+- V 0.5.3, commit `e205066a` or newer (`v version`): `Ctx.detach` uses the prealloc heap
+  scope added after the earlier 0.5.3 snapshot.
 - No dependencies. The root module imports only the V standard library; `adapter/fast`
   imports `fasthttp` and nothing else. A new dependency needs a decision in
   `SPECIFICATION.md` first.
@@ -229,7 +230,7 @@ fn build(db &DB) !&vix.App {
 
 fn main() {
 	app := build(open_db())!
-	app.listen(':8080').run(fast.new())!
+	app.listen(':8080').run(viper.new())!
 }
 ```
 

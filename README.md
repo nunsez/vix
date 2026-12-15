@@ -18,8 +18,8 @@ vix is designed around a few ideas:
 
 ## Install
 
-V 0.5.3 or newer, and nothing else: the core imports only the V standard library, and the
-`fasthttp` adapter imports `fasthttp` and no other module.
+V 0.5.3 (`e205066a` or newer), and nothing else: the core and `vix.viper` import only the V
+standard library, and the optional `fasthttp` adapter imports `fasthttp` and no other module.
 
 ```sh
 v install nunsez.vix
@@ -49,7 +49,7 @@ spelled `vix.`; the rest of the program is the same.
 
 ```v
 import vix
-import vix.adapter.fast
+import vix.viper
 
 struct State {}
 
@@ -69,9 +69,12 @@ fn build() !&vix.App {
 fn main() {
 	app := build()!
 	app.listen('127.0.0.1:8080')
-	app.run(fast.new())!
+	app.run(viper.new())!
 }
 ```
+
+`vix.viper` is the framework's own HTTP/1.1 server; `vix.adapter.fast` remains available as the
+`fasthttp`-backed adapter and takes the same `app.run(...)` call.
 
 `main` only adds the transport, so the first test you write exercises the same routes:
 
@@ -118,8 +121,8 @@ r.get('/users', fn [users] (mut c vix.Ctx) ! {
 })!
 ```
 
-**3. There is no TLS in 0.1.** The `fasthttp` adapter speaks plain HTTP/1.1 only. Terminate TLS
-in a reverse proxy or a load balancer and point it at the adapter's address.
+**3. There is no TLS in 0.2.** Both `viper` and the `fasthttp` adapter speak plain HTTP/1.1
+only. Terminate TLS in a reverse proxy or a load balancer and point it at the server's address.
 
 ## Reading a body
 
@@ -218,10 +221,10 @@ app.configure(
 )
 ```
 
-**Limitation.** The `fasthttp` adapter buffers the whole request body before the handler runs,
-so `body_reader` reads from that buffer and saves no memory yet. There is no streaming adapter;
-`body_str` is the accessor to use today. The spill path exists for one: with `fasthttp` a form
-is always buffered, so its parts are views and no temp file is created.
+**Limitation.** Both transports buffer the whole request body before the handler runs, so
+`body_reader` reads from that buffer and saves no memory yet. There is no streaming transport;
+`body_str` is the accessor to use today. The spill path exists for one: with either transport a
+form is always buffered, so its parts are views and no temp file is created.
 
 ## Writing a response
 
@@ -469,7 +472,7 @@ fn config() !vix.Options {
 fn main() {
 	app := vix.new(&State{})
 	app.configure(config()!)
-	app.run(fast.new())!
+	app.run(viper.new())!
 }
 ```
 
@@ -483,7 +486,7 @@ through the `build` it already uses, so a broken deployment fails the same way i
 
 `vix` speaks plain HTTP/1.1 and terminates no TLS. Put it behind a proxy that does, and let the
 proxy own the certificate, HTTP/2 and compression. This is a decision, not a gap: TLS would put
-the handshake on the adapter's loop, and HTTP/2 is a stream where the adapter has a connection.
+the handshake on the transport's loop, and HTTP/2 is a stream where a transport has a connection.
 
 Caddy is the shortest path — three lines get a certificate, HTTP/2 and WebSocket passthrough:
 
@@ -632,13 +635,14 @@ the router.
 
 ## Status
 
-`0.1.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
-body, limits, shutdown and the in-process test client), the `fasthttp` adapter (serializer,
-file and stream responses, the request arena), eight middleware packages (logger, request ids, CORS, timeout, session, CSRF, auth, gzip), the
-`assets` plugin for static files, the worker pool and the
+`0.2.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
+body, limits, shutdown and the in-process test client), the framework's own `viper` HTTP/1.1
+server and the `fasthttp` adapter (serializer, file and stream responses, the request arena),
+eight middleware packages (logger, request ids, CORS, timeout, session, CSRF, auth, gzip), the
+`vix.jsondoc` document module, the `assets` plugin for static files, the worker pool and the
 long-lived-connection runtimes (`vix.rt`, `vix.hub` with the `ws` and `sse` plugins) are
 implemented, and every example builds. `CHANGELOG.md` records the release; the constraints
-that matter are in *Things that bite*, and the deferred work is in the `v0.2` backlog of
+that matter are in *Things that bite*, and the deferred work is in the backlog of
 `ROADMAP.md`.
 
 ## Documentation
