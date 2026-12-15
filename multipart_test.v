@@ -620,6 +620,42 @@ fn test_multipart_opts_resolved_fills_the_defaults() {
 	assert custom.temp_dir == '/tmp/vix-test'
 }
 
+fn test_a_temp_file_write_failure_closes_the_descriptor() {
+	dir := multipart_spill_dir('write-fail')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'readonly')
+	os.write_file(path, '')!
+	mut buf := 'x'.bytes()
+	mut spill := PartBody{
+		file:     os.open(path)!
+		path:     path
+		spilled:  true
+		temp_dir: dir
+		raw:      &RawRequest{}
+	}
+	mut spill_failed := false
+	spill.spill(buf, 0, 1) or { spill_failed = true }
+	assert spill_failed, 'expected writing a read-only file to fail'
+	assert !spill.file.is_opened, 'a failed spill must close the temp file'
+	mut finish := PartBody{
+		file:     os.open(path)!
+		path:     path
+		spilled:  true
+		temp_dir: dir
+		raw:      &RawRequest{}
+	}
+	mut finish_failed := false
+	finish.finish(Part{
+		name:      'file'
+		file_name: 'a.txt'
+	}, buf, 0, 1, false) or { finish_failed = true }
+	assert finish_failed, 'expected finishing a read-only file to fail'
+	assert !finish.file.is_opened, 'a failed finish must close the temp file'
+}
+
 fn test_a_malformed_streamed_form_leaves_no_temp_file() {
 	dir := multipart_spill_dir('leak')
 	os.mkdir_all(dir)!

@@ -399,60 +399,15 @@ fn (mut p MultipartParser) parse() ![]Part {
 		header_end := p.find_headers_end(cursor)!
 		part := multipart_part_headers(unsafe { p.buf[cursor..header_end] })!
 		body_start := header_end + 4
-		mut from := body_start
-		// The delimiter search resumes where a split delimiter could still start,
-		// so a long part is scanned once instead of once per read.
-		mut scan := from
-		mut body := PartBody{
-			is_file:  part.file_name != ''
-			temp_dir: p.opts.temp_dir
-			raw:      p.raw
-		}
-		mut next := -1
-		for {
-			if i := multipart_find(p.buf, scan, p.delimiter) {
-				// The two bytes before the delimiter are the CRLF of its line, not
-				// part of the body.
-				if i < from + 2 {
-					return multipart_error('a multipart part has no closing boundary')
-				}
-				next = i
-				break
-			}
-			if p.eof {
-				return multipart_error('a multipart part has no closing boundary')
-			}
-			scan = if p.buf.len > p.delimiter.len + 2 {
-				p.buf.len - p.delimiter.len - 2
-			} else {
-				0
-			}
-			// A file part over the threshold moves its body to a temp file and
-			// keeps only the bytes that could still start a delimiter, so a large
-			// upload never grows `buf`.
-			keep := p.delimiter.len + 2
-			if body.is_file && p.buf.len > from + int(p.opts.memory_threshold) {
-				end := p.buf.len - keep
-				if end > from {
-					body.spill(p.buf, from, end)!
-					p.keep_tail(end)
-					from = 0
-					scan = 0
-				}
-			}
-			p.fill()!
-		}
-		// A streamed part is a view into `buf`, so the next part needs the buffer.
-		// One of the two has to move: copy the part when it is the smaller one and
-		// keep the allocation, otherwise copy the tail into a new buffer.
-		copy_data := !p.buffered && !body.spilled && next - 2 - from <= p.buf.len - next
-		finished := body.finish(part, p.buf, from, next - 2, copy_data)!
+		next, finished := p.parse_part(part, body_start)!
 		p.parts << finished
+		spilled := finished.path != ''
+		copy_data := !p.buffered && !spilled && next - 2 - body_start <= p.buf.len - next
 		if p.buffered {
 			// The body is parsed in place and never read again, so the view of the
 			// same slice stays valid.
 			p.buf = unsafe { p.buf[next..] }
-		} else if copy_data || body.spilled {
+		} else if copy_data || spilled {
 			p.keep_tail(next)
 		} else {
 			tail := p.buf[next..].clone()
@@ -465,6 +420,67 @@ fn (mut p MultipartParser) parse() ![]Part {
 		pos = 0
 	}
 	return p.parts
+}
+
+// parse_part reads one part's body up to its delimiter and returns the delimiter
+// offset and the finished part. The defer closes a spilled temp file on every
+// error path, so a malformed body or a failed write cannot leak the descriptor;
+// `finish` closes it on success and the close is idempotent.
+fn (mut p MultipartParser) parse_part(part Part, body_start int) !(int, Part) {
+	mut from := body_start
+	// The delimiter search resumes where a split delimiter could still start,
+	// so a long part is scanned once instead of once per read.
+	mut scan := from
+	mut body := PartBody{
+		is_file:  part.file_name != ''
+		temp_dir: p.opts.temp_dir
+		raw:      p.raw
+	}
+	defer {
+		if body.spilled {
+			body.file.close()
+		}
+	}
+	mut next := -1
+	for {
+		if i := multipart_find(p.buf, scan, p.delimiter) {
+			// The two bytes before the delimiter are the CRLF of its line, not
+			// part of the body.
+			if i < from + 2 {
+				return multipart_error('a multipart part has no closing boundary')
+			}
+			next = i
+			break
+		}
+		if p.eof {
+			return multipart_error('a multipart part has no closing boundary')
+		}
+		scan = if p.buf.len > p.delimiter.len + 2 {
+			p.buf.len - p.delimiter.len - 2
+		} else {
+			0
+		}
+		// A file part over the threshold moves its body to a temp file and
+		// keeps only the bytes that could still start a delimiter, so a large
+		// upload never grows `buf`.
+		keep := p.delimiter.len + 2
+		if body.is_file && p.buf.len > from + int(p.opts.memory_threshold) {
+			end := p.buf.len - keep
+			if end > from {
+				body.spill(p.buf, from, end)!
+				p.keep_tail(end)
+				from = 0
+				scan = 0
+			}
+		}
+		p.fill()!
+	}
+	// A streamed part is a view into `buf`, so the next part needs the buffer.
+	// One of the two has to move: copy the part when it is the smaller one and
+	// keep the allocation, otherwise copy the tail into a new buffer.
+	copy_data := !p.buffered && !body.spilled && next - 2 - from <= p.buf.len - next
+	finished := body.finish(part, p.buf, from, next - 2, copy_data)!
+	return next, finished
 }
 
 // keep_tail drops the consumed prefix of `buf` and keeps the rest at the front,
@@ -599,7 +615,10 @@ fn (mut b PartBody) spill(buf []u8, from int, to int) ! {
 		b.raw.temp_paths << b.path
 	}
 	if to > from {
-		b.file.write(unsafe { buf[from..to] })!
+		b.file.write(unsafe { buf[from..to] }) or {
+			b.file.close()
+			return err
+		}
 		b.size += to - from
 	}
 }
@@ -610,7 +629,10 @@ fn (mut b PartBody) spill(buf []u8, from int, to int) ! {
 fn (mut b PartBody) finish(part Part, buf []u8, from int, to int, copy_data bool) !Part {
 	if b.spilled {
 		if to > from {
-			b.file.write(unsafe { buf[from..to] })!
+			b.file.write(unsafe { buf[from..to] }) or {
+				b.file.close()
+				return err
+			}
 			b.size += to - from
 		}
 		b.file.close()
