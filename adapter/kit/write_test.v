@@ -194,6 +194,29 @@ fn test_write_response_drops_the_transport_headers() {
 	assert text.ends_with('Content-Length: 2\r\n\r\nhi'), 'expected the real length, got ${text}'
 }
 
+// test_write_response_reuses_the_header_block_without_allocating pins the
+// serializer's zero-allocation contract: the header block is copied as bytes, not
+// converted to a string first.
+fn test_write_response_reuses_the_header_block_without_allocating() {
+	mut c := vix.Ctx{}
+	c.resp.append_header_custom('X-Trace', 'abc')!
+	c.resp.text('hello, world')
+	method := 'GET'.bytes()
+	mut out := []u8{cap: 256}
+	write_response(mut out, &c, method)
+	if gc_heap_usage().total_bytes == 0 {
+		eprintln('skipping: the heap is not accounted in this build')
+		return
+	}
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. 1000 {
+		out.clear()
+		write_response(mut out, &c, method)
+	}
+	after := gc_heap_usage().total_bytes
+	assert after == before, 'write_response allocated ${after - before} bytes'
+}
+
 // test_date_cache_formats_and_caches pins the IMF-fixdate bytes and the cache
 // contract: a second that is already cached returns the same line, and a new
 // second rewrites it without allocating.

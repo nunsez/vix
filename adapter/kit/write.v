@@ -135,7 +135,7 @@ pub fn put_head(out []u8, at int, head Head) int {
 			pos = put_bytes(out, pos, reason(head.status))
 			pos = put_bytes(out, pos, '\r\n')
 		}
-		pos = put_bytes(out, pos, head.headers.bytestr())
+		pos = put_raw(out, pos, voidptr(head.headers.data), head.headers.len)
 		if head.content_type != '' {
 			pos = put_bytes(out, pos, content_type_prefix)
 			pos = put_bytes(out, pos, head.content_type)

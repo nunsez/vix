@@ -230,6 +230,7 @@ decision, the number and the command that reproduces it.
 | E195 | The reusable body buffer costs 48 B: `Response` 176 B (was 128), `Ctx` 448 B (was 400), `Body` 32, `Reply` 64, `Bytes` 1. | `v -prod run benchmarks/ctx.v`; `v test response_test.v ctx_test.v conn_test.v` (macOS arm64) |
 | E196 | `Response.json` into the reused buffer: 117 ns/16.1 B for the small DTO against 151 ns/303.9 B via `json2.encode`; 6.93–7.04 µs/23.6 B for the 50-item page against 8.10 µs/24 512.6 B; the residual 16–24 B is the harness. | `v -prod run benchmarks/response_body.v`, macOS arm64, second pass |
 | E197 | `Response.html_bytes` renders the 96 KB page in 13.4–14.2 µs/516 B against 18.2–21.3 µs/385 408 B for builder→string→`Response.html`; a prebuilt string is 1.1–1.6 µs/16 B. | same as E196 |
+| E198 | The response serializer copies the raw header block as bytes instead of allocating a string: `write_response` 15 ns/op against 27 ns/op for one header and a 12 B body (1M iterations), and 0 B/op against 16 B/op over 1000 calls. | `env VIX_BENCH=1 v -prod -stats test adapter/kit/write_bench_test.v`; `v test adapter/kit/write_test.v -run-only test_write_response_reuses_the_header_block_without_allocating`, macOS arm64 |
 
 ---
 
