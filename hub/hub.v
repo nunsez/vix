@@ -329,18 +329,23 @@ pub fn (mut h Hub) unwatch(id u64) ! {
 	h.ids.delete(id)
 }
 
-// add_timer schedules a callback for a deadline in milliseconds on the injected
-// clock. Several timers may share a deadline; the heap orders them by id.
 // add_timer schedules a callback for a deadline in milliseconds on the loop's
 // clock. Several timers may share a deadline; the heap orders them by id. A timer
-// cannot be cancelled, so a callback looks up the registration it names and does
-// nothing when that registration is gone.
+// is identified by id: adding one with an id already pending replaces the old
+// timer. `remove_timer` cancels a pending timer.
 pub fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
 	h.timers.push(Timer{
 		deadline: deadline
 		id:       id
 		cb:       cb
 	})
+}
+
+// remove_timer cancels the pending timer with `id`, if any. A callback that is
+// already running cannot be stopped; a connection that ends removes its timer
+// before the deadline so the heap does not keep an entry for it.
+pub fn (mut h Hub) remove_timer(id u64) {
+	h.timers.remove(id)
 }
 
 // wait_ms is the backend timeout: the caller's bound, narrowed to the nearest

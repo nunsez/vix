@@ -434,6 +434,7 @@ fn (mut h Hub) finish(mut c Client) {
 		return
 	}
 	h.conns.delete(c.id)
+	h.remove_timer(c.id)
 	h.unwatch(c.id) or {}
 	h.unsubscribe_all(c.id, topics)
 	h.call_close(mut c)

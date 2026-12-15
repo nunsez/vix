@@ -75,6 +75,31 @@ fn read_n(mut conn &net.TcpConn, n int) !string {
 	return out.bytestr()
 }
 
+fn test_a_finished_connection_cancels_its_tick_timer() ! {
+	mut clock := &PubClock{
+		ms: 1000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ms
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	mut c := h.attach(pair.pub_conn(), Handler{
+		tick: 100 * time.millisecond
+	})!
+	h.finish(mut c)
+	clock.ms = 1100
+	handled := h.poll_once(1 * time.millisecond)!
+	assert handled == 0, 'a finished connection timer must be cancelled, got ${handled}'
+}
+
 fn test_publish_reaches_every_subscriber() ! {
 	mut h := new()!
 	defer {

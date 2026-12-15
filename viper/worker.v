@@ -379,9 +379,9 @@ fn (mut w Worker) on_write(mut h hub.Hub, id u64) {
 	}
 }
 
-// on_timeout closes a connection whose peer stopped sending. A timer cannot be
-// cancelled, so it re-arms itself when the connection was used after the deadline
-// it was armed for.
+// on_timeout closes a connection whose peer stopped sending. The timer is
+// cancelled when the connection finishes; if it fires after the peer was read
+// again, it re-arms itself for the connection's current deadline.
 fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 	mut c := w.conns[id] or { return }
 	timeout := if c.filled > 0 { w.srv.opts.header_timeout } else { w.srv.opts.idle_timeout }
@@ -604,6 +604,7 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 		return
 	}
 	w.conns.delete(c.id)
+	h.remove_timer(c.id)
 	stdatomic.sub_u64(&w.srv.conns, 1)
 	c.conn.close() or {}
 	c.conn = unsafe { nil }
@@ -626,6 +627,7 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 // handler still holds a connection that names this descriptor.
 fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	h.unwatch(c.id) or {}
+	h.remove_timer(c.id)
 	if c.id in w.conns {
 		w.conns.delete(c.id)
 		stdatomic.sub_u64(&w.srv.conns, 1)

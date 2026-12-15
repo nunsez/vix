@@ -215,6 +215,60 @@ fn test_timer_fires_on_injected_clock() ! {
 	assert sink.ids == [u64(7)], 'expected timer 7, got ${sink.ids}'
 }
 
+fn test_a_removed_timer_does_not_fire() ! {
+	mut clock := &Clock{
+		ms: 1000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ms
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut sink := &Sink{}
+	h.add_timer(7, 1050, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	h.remove_timer(7)
+	clock.set(1050)
+	handled := h.poll_once(1 * time.millisecond)!
+	assert handled == 0, 'expected no timer after cancellation, got ${handled}'
+	assert sink.ids.len == 0, 'expected the cancelled timer not to run, got ${sink.ids}'
+}
+
+fn test_removing_a_middle_timer_preserves_the_heap() ! {
+	mut clock := &Clock{
+		ms: 1000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ms
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut sink := &Sink{}
+	h.add_timer(1, 1020, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	h.add_timer(2, 1010, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	h.add_timer(3, 1030, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	h.remove_timer(2)
+	clock.set(1020)
+	assert h.poll_once(0)! == 1
+	assert sink.ids == [u64(1)]
+	clock.set(1030)
+	assert h.poll_once(0)! == 1
+	assert sink.ids == [u64(1), u64(3)]
+}
+
 fn test_poll_once_returns_after_the_timeout() ! {
 	mut h := new()!
 	defer {
