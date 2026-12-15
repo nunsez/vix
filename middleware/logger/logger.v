@@ -183,7 +183,11 @@ fn log_request_id(c &vix.Ctx, header string) string {
 	if id != '' {
 		return id
 	}
-	return c.req.raw_header(header).bytestr()
+	raw := c.req.raw_header(header)
+	if raw.len == 0 {
+		return ''
+	}
+	return raw.bytestr()
 }
 
 // log_text is the default sink: one line and its terminator, written to `out`. It is

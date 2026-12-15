@@ -328,6 +328,23 @@ fn test_the_request_id_survives_a_failed_request() {
 	assert rec.entries[0].error == 'try later', 'expected the message, got "${rec.entries[0].error}"'
 }
 
+fn test_an_absent_request_id_allocates_nothing() {
+	c := &vix.Ctx{}
+	log_request_id(c, 'X-Request-Id')
+	if gc_heap_usage().total_bytes == 0 {
+		eprintln('skipping: the heap is not accounted in this build')
+		return
+	}
+	before := gc_heap_usage().total_bytes
+	mut sink := 0
+	for _ in 0 .. 1000 {
+		sink += log_request_id(c, 'X-Request-Id').len
+	}
+	after := gc_heap_usage().total_bytes
+	assert sink == 0
+	assert after == before, 'an absent request id allocated ${after - before} bytes'
+}
+
 fn test_log_text_line_omits_the_fields_that_carry_nothing() {
 	line := log_text_line(&LogEntry{
 		method:   'GET'
