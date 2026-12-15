@@ -1342,6 +1342,83 @@ fn test_write_file_answers_500_for_an_unreadable_path() {
 	assert ctl.file_path == '', 'expected no sendfile, got "${ctl.file_path}"'
 }
 
+// RecordingConn is a fake vix.Conn for a writer that must leave closing to the
+// adapter. It records how many writes and closes the writer performed.
+@[heap]
+struct RecordingConn {
+mut:
+	writes int
+	closes int
+}
+
+fn (mut c RecordingConn) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	return 0
+}
+
+fn (mut c RecordingConn) write(data []u8) !int {
+	c.writes++
+	return data.len
+}
+
+fn (mut c RecordingConn) close() ! {
+	c.closes++
+}
+
+fn (mut c RecordingConn) set_read_timeout(_ time.Duration) {}
+
+fn (mut c RecordingConn) set_write_timeout(_ time.Duration) {}
+
+fn test_write_range_stream_leaves_the_descriptor_to_the_adapter() {
+	path := temp_file('large-range-unit.bin', 'x'.repeat(70 * 1024))!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	conn := &RecordingConn{}
+	raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=0-69999\r\n'.bytes()
+		conn:    conn
+	}
+	write_file_simple(mut out, file_resp(path), raw, mut ctl, path)
+	assert ctl.takeover_mode == .reusable, 'expected the reactor to close, got ${ctl.takeover_mode}'
+	assert ctl.should_close, 'expected the streamed range to close the connection'
+	assert conn.closes == 0, 'the writer must not close the descriptor before the adapter detaches it'
+	assert conn.writes > 0, 'expected the range to be written'
+}
+
+fn test_write_stream_leaves_the_descriptor_to_the_adapter() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer {
+		listener.close() or {}
+	}
+	port := listener.addr()!.str().all_after_last(':')
+	mut client := net.dial_tcp('127.0.0.1:${port}')!
+	defer {
+		client.close() or {}
+	}
+	mut server := listener.accept()!
+	defer {
+		server.close() or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	mut req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
+	req.client_conn_fd = server.handle
+	write_stream_simple(mut out, stream_resp(fn (mut w io.Writer) ! {
+		w.write('hi'.bytes())!
+	}), 'GET'.bytes(), req, mut ctl, unsafe { nil })
+	assert ctl.takeover_mode == .reusable, 'expected the reactor to close, got ${ctl.takeover_mode}'
+	assert ctl.should_close, 'expected the stream to close the connection'
+	net.set_blocking(server.handle, false) or {
+		assert false, 'the writer must not close the descriptor before the adapter detaches it: ${err.msg()}'
+	}
+}
+
 fn test_write_stream_answers_500_without_a_producer() {
 	mut out := []u8{}
 	mut ctl := fasthttp.ResponseControl{}

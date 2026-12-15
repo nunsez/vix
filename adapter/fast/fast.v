@@ -346,7 +346,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			kit.arena_leave(arena)
 			path := w.scratch.stable_path(arena, served.resp.body.path)
 			write_file(mut out, served, &w.raw, mut ctl, path, date)
-			if ctl.takeover_mode == .manual {
+			if ctl.takeover_mode != .none {
 				w.conn = unsafe { nil }
 				w.raw.conn = vix.Conn(unsafe { nil })
 			}
@@ -357,6 +357,10 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			// connection buffer and keeps it current while a takeover producer runs,
 			// so the producer's allocations are freed with the request.
 			write_stream(mut out, served, w.raw.method, req, mut ctl, arena, date)
+			if ctl.takeover_mode != .none {
+				w.conn = unsafe { nil }
+				w.raw.conn = vix.Conn(unsafe { nil })
+			}
 			kit.arena_end(arena)
 		}
 		vix.Text, vix.Bytes {

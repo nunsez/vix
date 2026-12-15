@@ -150,11 +150,13 @@ fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng
 }
 
 // write_range_stream answers a range too large to buffer by writing the head and
-// the file slice straight to the connection in fixed-size pieces. The connection
-// is handed to this function (takeover `.manual`) and closed after the body, so
-// the reactor cannot write a later response ahead of the direct bytes; the head
-// carries `Connection: close` for the same reason. The file is opened before the
-// head is written, so an open failure is still a 500 and not a broken 206.
+// the file slice straight to the connection in fixed-size pieces. The response is
+// marked `.reusable` with `should_close`, so the reactor removes the descriptor
+// from its loop and closes it after this handler returns; the writer itself never
+// closes the descriptor, because the reactor still has to detach it. The head
+// carries `Connection: close` so the client knows the connection ends here. The
+// file is opened before the head is written, so an open failure is still a 500 and
+// not a broken 206.
 fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, headers []u8, content_type string, rng RangeSpec, size i64, path string, date string) {
 	if raw.conn == vix.Conn(unsafe { nil }) {
 		mut fail := vix.Ctx{}
@@ -184,13 +186,13 @@ fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.Respon
 		length:       rng.length
 		close:        true
 	}
-	ctl.takeover_mode = .manual
+	ctl.takeover_mode = .reusable
+	ctl.should_close = true
 	mut conn := raw.conn
 	mut head_bytes := []u8{cap: 512}
 	kit.write_head(mut head_bytes, head)
 	conn.write(head_bytes) or {
 		eprintln('${err_prefix}cannot write a range head: ${err.msg()}')
-		conn.close() or {}
 		return
 	}
 	mut buf := []u8{len: range_chunk_size}
@@ -201,23 +203,19 @@ fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.Respon
 		mut chunk := unsafe { buf[..n] }
 		read := file.read_bytes_into(u64(offset), mut chunk) or {
 			eprintln('${err_prefix}cannot read "${path}" bytes ${offset}-${last}: ${err.msg()}')
-			conn.close() or {}
 			return
 		}
 		if read != n {
 			eprintln('${err_prefix}cannot read "${path}" bytes ${offset}-${last}: short read: ${read} of ${n} bytes')
-			conn.close() or {}
 			return
 		}
 		conn.write(chunk) or {
 			eprintln('${err_prefix}cannot write a range body: ${err.msg()}')
-			conn.close() or {}
 			return
 		}
 		offset += i64(read)
 		remaining -= i64(read)
 	}
-	conn.close() or {}
 }
 
 // RangeKind is what a `Range` header asks the adapter for. `none` is also the
@@ -317,9 +315,10 @@ fn read_file_range(path string, start i64, length int) ![]u8 {
 
 // write_stream answers a `Stream` body. The head and every chunk go straight to
 // the socket: a takeover connection must not leave bytes in the reactor's write
-// buffer, because the reactor recycles that buffer without flushing it. `manual`
-// hands the descriptor to the handler, which closes it when the producer returns;
-// chunked framing is what tells the client where the body ends.
+// buffer, because the reactor recycles that buffer without flushing it. The
+// response is marked `.reusable` with `should_close`, so the reactor detaches and
+// closes the descriptor after the producer returns; the writer never closes it
+// itself. Chunked framing is what tells the client where the body ends.
 //
 // A producer that returns early, fails or panics closes the connection without
 // the terminator, so the client sees an incomplete body instead of a short one
@@ -371,13 +370,13 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 		kit.write_response_dated(mut out, &fail, method, date)
 		return
 	}
-	ctl.takeover_mode = .manual
+	ctl.takeover_mode = .reusable
+	ctl.should_close = true
 	mut conn := conn_from(req.client_conn_fd)
 	mut head_bytes := []u8{cap: 512}
 	kit.write_head(mut head_bytes, head)
 	conn.write(head_bytes) or {
 		eprintln('${err_prefix}cannot write a stream head: ${err.msg()}')
-		conn.close() or {}
 		return
 	}
 	mut writer := ConnWriter{
@@ -386,7 +385,6 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 	if produce_guarded(mut writer, produce) {
 		conn.write(stream_terminator.bytes()) or {}
 	}
-	conn.close() or {}
 }
 
 // ConnWriter is the adapter's `io.Writer` for a stream body: it frames each chunk
