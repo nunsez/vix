@@ -11,13 +11,15 @@ const content_type_prefix = '${vix.HeaderName.content_type.str()}: '
 // the header block the serializer keeps and the framing. `chunked` replaces
 // `Content-Length` with `Transfer-Encoding: chunked`, which is what a stream
 // needs; a bodyless status carries neither, and `close` tells the client the
-// connection ends after the body.
+// connection ends after the body. `date` is the complete `Date: ...\r\n` line
+// the transport owns; an empty value omits the header.
 pub struct Head {
 pub mut:
 	status       int
 	headers      []u8
 	content_type string
 	extra        string
+	date         string
 	length       i64
 	chunked      bool
 	close        bool
@@ -30,8 +32,15 @@ pub mut:
 //
 // A `File` and a `Stream` have their own writers, because neither body is in
 // memory; a `Reply` whose body is one of them reaches this function only as a
-// replacement it built itself.
+// replacement it built itself. The response carries no `Date` line; an adapter
+// that owns the transport clock calls `write_response_dated`.
 pub fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
+	write_response_dated(mut out, c, method, '')
+}
+
+// write_response_dated serializes an in-memory response and writes the complete
+// `Date: ...\r\n` line the transport passed in `date` before the framing.
+pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) {
 	body := match c.resp.body {
 		vix.Text { c.resp.body.value }
 		else { '' }
@@ -40,6 +49,7 @@ pub fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
 		status:       c.resp.status
 		headers:      c.resp.headers
 		content_type: c.resp.content_type_or(c.resp.content_type)
+		date:         date
 		length:       i64(body.len)
 	}
 	// A 204 and a 304 are terminated by the header section and must not carry a
@@ -50,8 +60,8 @@ pub fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
 	// the fixed part of the head — the status line, the framing and the closing
 	// line — which is bounded by 128 bytes. Reserving it up front removes the
 	// sizing pass without an unchecked write.
-	out.ensure_cap(out.len + head.headers.len + head.content_type.len + head.extra.len + 128 +
-		if with_body { body.len } else { 0 })
+	out.ensure_cap(out.len + head.headers.len + head.content_type.len + head.extra.len + head.date.len +
+		128 + if with_body { body.len } else { 0 })
 	mut at := unsafe { put_head(out, out.len, head) }
 	if with_body {
 		at = unsafe { put_bytes(out, at, body) }
@@ -86,6 +96,7 @@ pub fn head_size(head Head) int {
 		size += content_type_prefix.len + head.content_type.len + 2
 	}
 	size += head.extra.len
+	size += head.date.len
 	if !bodyless(head.status) {
 		if head.chunked {
 			size += chunked_header.len
@@ -122,6 +133,7 @@ pub fn put_head(out []u8, at int, head Head) int {
 			pos = put_bytes(out, pos, '\r\n')
 		}
 		pos = put_bytes(out, pos, head.extra)
+		pos = put_bytes(out, pos, head.date)
 		if !bodyless(head.status) {
 			if head.chunked {
 				pos = put_bytes(out, pos, chunked_header)

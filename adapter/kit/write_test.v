@@ -84,6 +84,12 @@ fn head_cases() []Head {
 			extra:  'Content-Range: bytes 0-3/10\r\n'
 			length: 4
 		},
+		Head{
+			status:       200
+			date:         'Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n'
+			content_type: 'text/plain'
+			length:       2
+		},
 	]
 }
 
@@ -162,6 +168,35 @@ fn test_write_response_drops_the_transport_headers() {
 	assert !text.contains('Connection'), 'expected no Connection, got ${text}'
 	assert text.count('Content-Length') == 1, 'expected one Content-Length, got ${text}'
 	assert text.ends_with('Content-Length: 2\r\n\r\nhi'), 'expected the real length, got ${text}'
+}
+
+// test_date_cache_formats_and_caches pins the IMF-fixdate bytes and the cache
+// contract: a second that is already cached returns the same line, and a new
+// second rewrites it without allocating.
+fn test_date_cache_formats_and_caches() {
+	mut d := DateCache{}
+	assert d.cached() == '', 'expected an empty cache before the first update'
+	d.update(0)
+	assert d.cached() == 'Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n', 'unexpected epoch line: ${d.cached()}'
+	d.update(0)
+	assert d.cached() == 'Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n'
+	d.update_ms(1_700_000_000_000)
+	assert d.cached() == 'Date: Tue, 14 Nov 2023 22:13:20 GMT\r\n', 'unexpected line: ${d.cached()}'
+}
+
+// test_write_response_dated_writes_the_transport_date proves the transport owns
+// `Date`: the adapter's line reaches the wire, and a value the handler wrote is
+// dropped rather than duplicated.
+fn test_write_response_dated_writes_the_transport_date() {
+	mut out := []u8{}
+	mut c := vix.Ctx{}
+	c.resp.append_header(.date, 'Mon, 01 Jan 2001 00:00:00 GMT')!
+	c.resp.text('hi')
+	write_response_dated(mut out, &c, 'GET'.bytes(), 'Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n')
+	text := out.bytestr()
+	assert text.count('Date:') == 1, 'expected one Date, got ${text}'
+	assert text.contains('Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n'), 'expected the transport Date, got ${text}'
+	assert !text.contains('2001'), 'expected the handler Date to be dropped, got ${text}'
 }
 
 // test_write_response_writes_a_zero_length_for_an_empty_body pins the case a

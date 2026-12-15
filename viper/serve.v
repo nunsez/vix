@@ -13,10 +13,11 @@ mut:
 
 // write_error builds the answer a refused request gets: the status and message of
 // `err` and a close, because the framing of the connection is no longer known.
-fn write_error(mut out []u8, err vix.HttpError) {
+fn write_error(mut out []u8, err vix.HttpError, date string) {
 	out.clear()
 	kit.write_head(mut out, kit.Head{
 		status: err.status
+		date:   date
 		length: i64(err.message.len)
 		close:  true
 	})

@@ -32,6 +32,10 @@ fn socket_app() !&vix.App {
 		r.get('/hello', fn (mut c vix.Ctx) ! {
 			c.resp.text('hello')
 		})!
+		r.get('/handler-date', fn (mut c vix.Ctx) ! {
+			c.resp.append_header_custom('Date', 'Mon, 01 Jan 2001 00:00:00 GMT')!
+			c.resp.text('dated')
+		})!
 		r.head('/head', fn (mut c vix.Ctx) ! {
 			c.resp.text('hello')
 		})!
@@ -273,6 +277,25 @@ fn head_length(head string) int {
 fn ok_hello(r Response) ! {
 	assert r.status() == 'HTTP/1.1 200 OK', r.head
 	assert r.body == 'hello', r.head
+}
+
+// test_responses_carry_one_transport_date proves the viper adapter owns `Date`:
+// every response gets one line from the worker cache, and a handler that sets
+// its own Date does not produce a second one.
+fn test_responses_carry_one_transport_date() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\nGET /handler-date HTTP/1.1\r\nHost: a\r\n\r\n')!
+	first := c.response(false)!
+	second := c.response(false)!
+	c.close()
+	t.stop()!
+	assert first.head.count('Date:') == 1, first.head
+	assert first.head.contains(' GMT\r\n'), first.head
+	assert second.head.count('Date:') == 1, second.head
+	assert !second.head.contains('2001'), second.head
+	assert second.body == 'dated', second.head
 }
 
 fn test_keep_alive_serves_two_requests() {

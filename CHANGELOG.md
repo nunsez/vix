@@ -11,6 +11,10 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Added
 
+- **The transport writes `Date`.** `viper` and `fast` emit one IMF-fixdate `Date` header per
+  response from a per-worker cache refreshed at most once per second, and a handler's own `Date`
+  is ignored as a transport header; `HeaderName.date` spells it for the enum API. `kit.write_response_dated` carries the line for adapters;
+  `kit.write_response` remains the undated form.
 - **`Request.client_ip()` and `Options.trusted_proxy`.** The accessor answers the address of the
   client, and the option names the networks a request may arrive through as CIDRs
   (`['10.0.0.0/8', '::1/128']`). A peer outside the list is the client and its forwarding headers

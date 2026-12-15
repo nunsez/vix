@@ -43,6 +43,39 @@ fn test_write_response_bench() {
 	}
 }
 
+// test_write_response_dated_bench measures the cost of the transport `Date` line
+// on top of the same response. The first pass pays for the CPU frequency ramp, so
+// the table is measured twice and the second pass is the number that counts.
+fn test_write_response_dated_bench() {
+	if os.getenv('VIX_BENCH') == '' {
+		return
+	}
+	mut c := vix.Ctx{}
+	c.resp.append_header_custom('X-Trace', 'abc')!
+	c.resp.text('hello, world')
+	method := 'GET'.bytes()
+	date := 'Date: Tue, 14 Nov 2023 22:13:20 GMT\r\n'
+	mut out := []u8{cap: 256}
+	for pass in 1 .. 3 {
+		mut sink := 0
+		sw := time.new_stopwatch()
+		for _ in 0 .. write_bench_iters {
+			out.clear()
+			write_response(mut out, &c, method)
+			sink += out.len
+		}
+		plain := sw.elapsed().nanoseconds() / write_bench_iters
+		sw2 := time.new_stopwatch()
+		for _ in 0 .. write_bench_iters {
+			out.clear()
+			write_response_dated(mut out, &c, method, date)
+			sink += out.len
+		}
+		dated := sw2.elapsed().nanoseconds() / write_bench_iters
+		println('pass ${pass}: plain ${plain:3d} ns/op, dated ${dated:3d} ns/op (checksum ${sink})')
+	}
+}
+
 // write_response_interpolated is the rejected shape, kept next to the accepted one
 // so the comparison stays reproducible and a regression shows up as the two rows
 // converging. It builds the status line, every header and the length as

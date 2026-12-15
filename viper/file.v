@@ -67,6 +67,7 @@ fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn, arena voidptr) bool {
 		headers:      c.ctx.resp.headers
 		content_type: resolved
 		extra:        '${vix.HeaderName.accept_ranges.str()}: bytes\r\n'
+		date:         w.date.cached()
 		length:       size
 	}
 	// A range applies to a plain 200 only: a status the handler chose, and a 204 or

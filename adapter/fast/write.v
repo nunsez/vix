@@ -28,14 +28,14 @@ const stream_write_timeout = 30 * time.second
 // `-prealloc` it may have had to copy it off the request arena. A path that cannot
 // be read is a 500, because the handler promised a body the adapter cannot
 // produce; a static middleware decides what a missing file means before the
-// response is built.
-fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
+// response is built. `date` is the complete `Date: ...\r\n` line from the worker.
+fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string, date string) {
 	info := os.stat(path) or {
 		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
 		fail.resp.text('the file cannot be read')
-		kit.write_response(mut out, &fail, raw.method)
+		kit.write_response_dated(mut out, &fail, raw.method, date)
 		return
 	}
 	size := info.size
@@ -49,7 +49,7 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 		rng := parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
 		match rng.kind {
 			.partial {
-				write_range(mut out, raw.method, c.resp.headers, resolved_type, rng, size, path)
+				write_range(mut out, raw.method, c.resp.headers, resolved_type, rng, size, path, date)
 				return
 			}
 			.unsatisfiable {
@@ -57,6 +57,7 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 					status:  416
 					headers: c.resp.headers
 					extra:   '${vix.HeaderName.content_range.str()}: bytes */${size}\r\n'
+					date:    date
 				}
 				kit.write_head(mut out, head)
 				return
@@ -69,6 +70,7 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 		headers:      c.resp.headers
 		content_type: resolved_type
 		extra:        '${vix.HeaderName.accept_ranges.str()}: bytes\r\n'
+		date:         date
 		length:       size
 	}
 	kit.write_head(mut out, head)
@@ -105,13 +107,14 @@ fn if_range_holds(c &vix.Ctx, raw &vix.RawRequest) bool {
 // write_range answers a satisfiable byte range. A GET reads the slice before the
 // head is written, so a read failure is still a 500 instead of a 206 whose
 // `Content-Length` the body does not honour; a HEAD writes the head only.
-fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng RangeSpec, size i64, path string) {
+fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng RangeSpec, size i64, path string, date string) {
 	last := rng.start + rng.length - 1
 	head := kit.Head{
 		status:       206
 		headers:      headers
 		content_type: content_type
 		extra:        '${vix.HeaderName.content_range.str()}: bytes ${rng.start}-${last}/${size}\r\n'
+		date:         date
 		length:       rng.length
 	}
 	// HEAD carries the head only, so it must not read the slice it will not send.
@@ -124,7 +127,7 @@ fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
 		fail.resp.text('the file cannot be read')
-		kit.write_response(mut out, &fail, method)
+		kit.write_response_dated(mut out, &fail, method, date)
 		return
 	}
 	kit.write_head(mut out, head)
@@ -240,8 +243,9 @@ fn read_file_range(path string, start i64, length int) ![]u8 {
 // path keeps it current while the producer runs, so the chunks it allocates are
 // freed with the request; a path that appends a head to `out` leaves it first,
 // because `out` is the connection buffer and must not live in the scope that is
-// about to be freed. The caller frees the scope afterwards either way.
-fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
+// about to be freed. The caller frees the scope afterwards either way. `date` is
+// the complete `Date: ...\r\n` line from the worker.
+fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr, date string) {
 	produce := match c.resp.body {
 		vix.Stream { c.resp.body.produce }
 		else { vix.StreamProducer(unsafe { nil }) }
@@ -252,7 +256,7 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
 		fail.resp.text('the stream has no producer')
-		kit.write_response(mut out, &fail, method)
+		kit.write_response_dated(mut out, &fail, method, date)
 		return
 	}
 	// A HEAD and a bodyless status end at the empty line: the connection stays with
@@ -264,6 +268,7 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 		headers:      c.resp.headers
 		content_type: kit.resolve_content_type(c.resp.headers, c.resp.content_type_or(c.resp.content_type),
 			content_type_binary)
+		date:         date
 		chunked:      !kit.bodyless(c.resp.status)
 		close:        close
 	}

@@ -64,6 +64,9 @@ mut:
 	// with the adapter; a request that takes the connection drops it, so the next
 	// request on this worker allocates a fresh one.
 	conn &ConnWrap = unsafe { nil }
+	// date is the worker's `Date` header cache, refreshed from the system clock
+	// once per request and copied into every response this worker writes.
+	date kit.DateCache
 }
 
 // ConnWrap is the connection a handler takes away from the adapter. It wraps the
@@ -232,6 +235,7 @@ fn (mut f Fast) shutdown() ! {
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	endpoint := unsafe { &Endpoint(req.user_data) }
 	mut w := unsafe { &Worker(worker) }
+	date := w.date.refresh()
 	conn := w.conn_for(req.client_conn_fd)
 	// The mapping allocates nothing — it borrows the transport's bytes and decodes a
 	// chunked body in place — so it runs before the arena opens, which keeps the
@@ -240,7 +244,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		mut bad := vix.Ctx{}
 		bad.resp.status = 400
 		bad.resp.text('malformed chunked request body')
-		kit.write_response(mut out, &bad, w.raw.method)
+		kit.write_response_dated(mut out, &bad, w.raw.method, date)
 		return .done
 	}
 	arena := kit.arena_begin()
@@ -287,19 +291,19 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			// freed.
 			kit.arena_leave(arena)
 			path := w.scratch.stable_path(arena, served.resp.body.path)
-			write_file(mut out, served, &w.raw, mut ctl, path)
+			write_file(mut out, served, &w.raw, mut ctl, path, date)
 			kit.arena_free_after(arena)
 		}
 		vix.Stream {
 			// The writer leaves the arena itself when it appends a head to the
 			// connection buffer and keeps it current while a takeover producer runs,
 			// so the producer's allocations are freed with the request.
-			write_stream(mut out, served, w.raw.method, req, mut ctl, arena)
+			write_stream(mut out, served, w.raw.method, req, mut ctl, arena, date)
 			kit.arena_end(arena)
 		}
 		vix.Text {
 			kit.arena_leave(arena)
-			kit.write_response(mut out, served, w.raw.method)
+			kit.write_response_dated(mut out, served, w.raw.method, date)
 			kit.arena_free_after(arena)
 		}
 	}

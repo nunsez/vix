@@ -48,6 +48,10 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 		r.get('/echo', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.header_custom('X-Probe-19'))
 		})!
+		r.get('/handler-date', fn (mut c vix.Ctx) ! {
+			c.resp.append_header_custom('Date', 'Mon, 01 Jan 2001 00:00:00 GMT')!
+			c.resp.text('dated')
+		})!
 		r.get('/file', fn [state] (mut c vix.Ctx) ! {
 			c.resp.file(state.file_path)
 		})!
@@ -166,6 +170,29 @@ fn test_serving_does_not_grow_rss() {
 	// 4 MB over 5 000 requests catches a leak of 800 bytes per request while
 	// leaving room for the collector settling.
 	assert grown < 4 * 1024, 'RSS grew by ${grown} KB in the second 5 000 requests (first batch ${mid - start} KB)'
+}
+
+// test_responses_carry_one_transport_date proves the fasthttp adapter owns
+// `Date`: every response gets one line from the worker cache, and a handler that
+// sets its own Date does not produce a second one.
+fn test_responses_carry_one_transport_date() {
+	app, addr, done := start(vix.Limits{})!
+
+	mut conn := net.dial_tcp(addr)!
+	conn.write_string('GET /probe HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	probe_response := read_response(mut conn)!
+	conn.write_string('GET /handler-date HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	dated_response := read_response(mut conn)!
+	conn.close()!
+	assert probe_response.count('Date:') == 1, probe_response
+	assert probe_response.contains(' GMT\r\n'), probe_response
+	assert dated_response.count('Date:') == 1, dated_response
+	assert !dated_response.contains('2001'), dated_response
+	assert dated_response.ends_with('\r\n\r\ndated'), dated_response
+
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
 // test_a_request_with_headers_copies_none is the socket half of 5.1: twenty
@@ -956,13 +983,13 @@ fn ctx_of(response vix.Reply) vix.Ctx {
 // write_file_simple is `write_file` for a response without a header block.
 fn write_file_simple(mut out []u8, response vix.Reply, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string) {
 	mut c := ctx_of(response)
-	write_file(mut out, &c, raw, mut ctl, path)
+	write_file(mut out, &c, raw, mut ctl, path, '')
 }
 
 // write_stream_simple is `write_stream` for a response without a header block.
 fn write_stream_simple(mut out []u8, response vix.Reply, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
 	mut c := ctx_of(response)
-	write_stream(mut out, &c, method, req, mut ctl, arena)
+	write_stream(mut out, &c, method, req, mut ctl, arena, '')
 }
 
 fn test_dechunk_decodes_uppercase_sizes_in_place() {
@@ -1022,7 +1049,7 @@ fn test_write_file_lets_the_handler_override_the_type() {
 	c.resp.file(path)
 	write_file(mut out, &c, &vix.RawRequest{
 		method: 'GET'.bytes()
-	}, mut ctl, path)
+	}, mut ctl, path, '')
 	text := out.bytestr()
 	assert text.contains('Content-Type: text/x-custom\r\n'), 'expected the handler type, got ${text}'
 	assert text.count('Content-Type') == 1, 'expected one Content-Type, got ${text}'
@@ -1133,7 +1160,7 @@ fn test_if_range_with_the_modification_date_serves_the_range() {
 	write_file(mut out, &c, &vix.RawRequest{
 		method:  'GET'.bytes()
 		headers: 'Range: bytes=2-5\r\nIf-Range: ${modified}\r\n'.bytes()
-	}, mut ctl, path)
+	}, mut ctl, path, '')
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 206 Partial Content\r\n'), 'expected a 206, got ${text}'
 	assert text.contains('Content-Range: bytes 2-5/10\r\n'), 'expected the range, got ${text}'
@@ -1150,7 +1177,7 @@ fn test_if_range_with_a_stale_date_sends_the_whole_file() {
 	write_file(mut out, &c, &vix.RawRequest{
 		method:  'GET'.bytes()
 		headers: 'Range: bytes=2-5\r\nIf-Range: Thu, 01 Jan 1970 00:00:00 GMT\r\n'.bytes()
-	}, mut ctl, path)
+	}, mut ctl, path, '')
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'a stale validator restarts the download, got ${text}'
 	assert text.contains('Content-Length: 10\r\n'), 'expected the whole file, got ${text}'
@@ -1168,7 +1195,7 @@ fn test_if_range_with_a_weak_tag_sends_the_whole_file() {
 	write_file(mut out, &c, &vix.RawRequest{
 		method:  'GET'.bytes()
 		headers: 'Range: bytes=2-5\r\nIf-Range: W/"10-1"\r\n'.bytes()
-	}, mut ctl, path)
+	}, mut ctl, path, '')
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'a weak tag cannot vouch for a range, got ${text}'
 	assert ctl.file_path == path, 'expected sendfile for the whole file, got "${ctl.file_path}"'

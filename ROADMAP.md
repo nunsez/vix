@@ -474,7 +474,6 @@ deployment is the address of the client and a stream the proxy does not buffer.*
 | job queue — retries, scheduling and a durable store, as a library over `vix.pool` | D146, phase 19 |
 | channel and presence — an event envelope and a member registry, over `vix.plugin.ws` and `vix.hub` | D137, D143, phase 20 |
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
-| `Date` response header: IMF-fixdate cached per worker | deferred |
 | per-route body limit with a streaming adapter that matches before reading | D77, D82 |
 | green threads (M:N): `rt` and `hub` swap their task implementation | D65, R9, D135 |
 | ranged `File` body — a slice a handler chooses (see below) | D90, E133 |

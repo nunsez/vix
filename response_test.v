@@ -260,6 +260,7 @@ fn test_transport_headers_are_ignored() {
 	c.resp.append_header(.content_length, '99')!
 	c.resp.append_header(.transfer_encoding, 'chunked')!
 	c.resp.append_header(.connection, 'close')!
+	c.resp.append_header(.date, 'Mon, 01 Jan 2001 00:00:00 GMT')!
 	c.resp.append_header_custom('content-length', '99')!
 	assert c.resp.headers.len == 0
 }

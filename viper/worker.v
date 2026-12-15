@@ -41,6 +41,9 @@ mut:
 	// that a later connection reused the buffers of an earlier one.
 	made    int
 	stopped u64
+	// date is the worker's `Date` header cache, refreshed once per event from the
+	// loop clock and copied into every response this worker writes.
+	date kit.DateCache
 }
 
 // LoopConn is one connection on a worker's loop: the bytes read but not yet
@@ -313,6 +316,7 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 		// cannot: a head over the header ceiling is a 431, a body over the body
 		// ceiling is a 413.
 		if !w.grow(mut c) {
+			w.date.update_ms(h.now())
 			w.refuse(mut h, mut c)
 			return
 		}
@@ -330,8 +334,9 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 		return
 	}
 	c.filled += n
-	c.last = h.now()
-	w.serve(mut h, mut c)
+	now := h.now()
+	c.last = now
+	w.serve(mut h, mut c, now)
 }
 
 // grow doubles the read buffer while the request in it may still fit within the
@@ -370,7 +375,7 @@ fn (mut w Worker) on_write(mut h hub.Hub, id u64) {
 		return
 	}
 	if c.filled > 0 {
-		w.serve(mut h, mut c)
+		w.serve(mut h, mut c, h.now())
 	}
 }
 
@@ -395,7 +400,8 @@ fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 // handler allocates is freed in one step after the response is written. The scope
 // is left before anything reaches the connection buffer, which outlives the request
 // and must not grow inside a scope that is about to be freed.
-fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
+fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
+	w.date.update_ms(now)
 	// One clock reading per event, shared by every request in the buffer, and only
 	// when the application set a deadline: with no `request_timeout` the core never
 	// reads the clock, so neither does the transport.
@@ -471,7 +477,7 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
 		match c.ctx.resp.body {
 			vix.Text {
 				kit.arena_leave(arena)
-				kit.write_response(mut c.out, &c.ctx, c.st.raw.method)
+				kit.write_response_dated(mut c.out, &c.ctx, c.st.raw.method, w.date.cached())
 			}
 			vix.File {
 				if !w.file(mut h, mut c, arena) {
@@ -579,7 +585,7 @@ fn (mut w Worker) fail(mut h hub.Hub, mut c LoopConn, code int) {
 
 // error writes a transport answer and ends the connection after it.
 fn (mut w Worker) error(mut h hub.Hub, mut c LoopConn, err vix.HttpError) {
-	write_error(mut c.out, err)
+	write_error(mut c.out, err, w.date.cached())
 	c.closing = true
 	w.flush(mut h, mut c)
 	w.finish(mut h, mut c)
@@ -655,6 +661,7 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 		headers:      c.ctx.resp.headers
 		content_type: kit.resolve_content_type(c.ctx.resp.headers, c.ctx.resp.content_type_or(c.ctx.resp.content_type),
 			'application/octet-stream')
+		date:         w.date.cached()
 		chunked:      with_body
 		close:        with_body
 	}

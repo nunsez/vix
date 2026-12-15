@@ -7,6 +7,7 @@ import strconv
 import sync.stdatomic
 import time
 import vix
+import vix.adapter.kit
 
 const err_prefix = 'vix/viper: '
 
@@ -151,11 +152,12 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		conn.is_blocking = false
 		if s.live() >= s.opts.max_conns {
 			mut out := []u8{cap: s.opts.write_buffer}
+			mut date := kit.DateCache{}
 			write_error(mut out, vix.fail(
 				status:  503
 				code:    'too_many_connections'
 				message: 'the server is at its connection limit'
-			))
+			), date.refresh())
 			conn.write(out) or {}
 			conn.close() or {}
 			continue

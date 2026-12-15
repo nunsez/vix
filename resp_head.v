@@ -10,8 +10,8 @@ import strings
 
 // append_header adds a response header. Repeated names are kept in order, which
 // is what `Set-Cookie` needs; use `set_header` to replace instead. A header the
-// transport owns (`Content-Length`, `Transfer-Encoding`, `Connection`) is
-// ignored, since the adapter writes its own framing.
+// transport owns (`Content-Length`, `Transfer-Encoding`, `Connection`, `Date`)
+// is ignored, since the adapter writes its own framing and clock.
 //
 // Prefer this over `append_header_custom`: the enum form checks the transport
 // headers and `Content-Type` by comparing the value, while the string form folds
@@ -307,10 +307,14 @@ fn valid_response_header(name string, value string) bool {
 // transport_header reports whether the adapter owns the header, so a value a
 // handler set cannot contradict what the transport writes: `Content-Length` is
 // always the real length, `Transfer-Encoding` would ask for a framing the writer
-// does not produce (and next to a `Content-Length` it is a smuggling pair), and
-// the connection lifetime is `ResponseControl.should_close`, not a header.
+// does not produce (and next to a `Content-Length` it is a smuggling pair), the
+// connection lifetime is `ResponseControl.should_close`, not a header, and
+// `Date` is the transport clock, which the adapter writes once per response.
 fn transport_header_name(name HeaderName) bool {
-	return name == .content_length || name == .transfer_encoding || name == .connection
+	return match name {
+		.content_length, .transfer_encoding, .connection, .date { true }
+		else { false }
+	}
 }
 
 // transport_header is `transport_header_name` for a name the enum does not
@@ -320,6 +324,7 @@ fn transport_header_name(name HeaderName) bool {
 // header without comparing a byte.
 fn transport_header(key string) bool {
 	return match key.len {
+		4 { strings.equal_fold(key, HeaderName.date.str()) }
 		10 { strings.equal_fold(key, HeaderName.connection.str()) }
 		14 { strings.equal_fold(key, HeaderName.content_length.str()) }
 		17 { strings.equal_fold(key, HeaderName.transfer_encoding.str()) }

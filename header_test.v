@@ -104,6 +104,7 @@ const header_name_cases = [
 	HeaderNameCase{.content_range, 'Content-Range'},
 	HeaderNameCase{.content_type, 'Content-Type'},
 	HeaderNameCase{.cookie, 'Cookie'},
+	HeaderNameCase{.date, 'Date'},
 	HeaderNameCase{.etag, 'ETag'},
 	HeaderNameCase{.host, 'Host'},
 	HeaderNameCase{.if_modified_since, 'If-Modified-Since'},

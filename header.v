@@ -28,6 +28,7 @@ pub enum HeaderName {
 	content_range
 	content_type
 	cookie
+	date
 	etag
 	host
 	if_modified_since
@@ -74,6 +75,7 @@ pub fn (h HeaderName) str() string {
 		.content_range { 'Content-Range' }
 		.content_type { 'Content-Type' }
 		.cookie { 'Cookie' }
+		.date { 'Date' }
 		.etag { 'ETag' }
 		.host { 'Host' }
 		.if_modified_since { 'If-Modified-Since' }
