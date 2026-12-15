@@ -356,12 +356,68 @@ fn (mut c Response) sse_headers() ! {
 }
 
 // set_cookie appends a `Set-Cookie` header. Neither the name nor the value is
-// escaped: the name must be an HTTP token and the value must not contain `;`,
-// `,` or a space, otherwise the browser truncates what it cannot parse.
+// escaped: the name must be an HTTP token and the value must be a cookie-octet
+// string (no control bytes, space, `"`, `,`, `;` or `\`), otherwise the browser
+// truncates what it cannot parse; an invalid name or value is an error.
 // `same_site: .none` requires `secure: true`, otherwise the browser drops the
 // cookie; a negative `max_age` deletes it.
 pub fn (mut c Response) set_cookie(name string, value string, opts CookieOpts) ! {
+	if !valid_cookie_name(name) {
+		return error('vix: cookie name "${name}" is not an HTTP token')
+	}
+	if !valid_cookie_value(value) {
+		return error('vix: cookie value for "${name}" contains a byte a cookie cannot carry')
+	}
+	if opts.same_site == .none && !opts.secure {
+		return error('vix: a SameSite=None cookie must be Secure')
+	}
+	if !valid_cookie_attr(opts.path) {
+		return error('vix: cookie path contains a byte a cookie cannot carry')
+	}
+	if !valid_cookie_attr(opts.domain) {
+		return error('vix: cookie domain contains a byte a cookie cannot carry')
+	}
 	c.append_header(.set_cookie, cookie_header(name, value, opts))!
+}
+
+// valid_cookie_name reports whether `name` is an HTTP token, which is what a
+// cookie name has to be.
+fn valid_cookie_name(name string) bool {
+	if name == '' {
+		return false
+	}
+	for b in name.bytes() {
+		if (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`) {
+			continue
+		}
+		if "!#$%&'*+-.^_`|~".contains_u8(b) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// valid_cookie_value reports whether `value` is made of cookie-octet bytes: no
+// control byte, space, quote, comma, semicolon or backslash.
+fn valid_cookie_value(value string) bool {
+	for b in value.bytes() {
+		if b < 0x21 || b > 0x7e || b == `"` || b == `,` || b == `;` || b == `\\` {
+			return false
+		}
+	}
+	return true
+}
+
+// valid_cookie_attr reports whether a cookie attribute value is free of control
+// bytes and the `;` that would end the attribute early.
+fn valid_cookie_attr(value string) bool {
+	for b in value.bytes() {
+		if b < 0x20 || b == 0x7f || b == `;` {
+			return false
+		}
+	}
+	return true
 }
 
 // delete_cookie expires a cookie the browser holds under `name` for the whole

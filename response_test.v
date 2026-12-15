@@ -439,6 +439,40 @@ fn cookie_line(opts CookieOpts) string {
 	return header_value(c.resp.headers, 'Set-Cookie')
 }
 
+fn test_set_cookie_rejects_an_invalid_name() {
+	for name in ['', 'bad name', 'bad;name', 'bad\r\nX-Injected: 1', 'bad/name'] {
+		mut c := Ctx{}
+		mut rejected := false
+		c.resp.set_cookie(name, 'v') or { rejected = true }
+		assert rejected, 'cookie name "${name}" must be rejected'
+		assert c.resp.headers.len == 0, 'a rejected cookie must not write a header'
+	}
+}
+
+fn test_set_cookie_rejects_an_invalid_value() {
+	for value in ['a b', 'a;b', 'a,b', 'a"b', 'a\\b', 'a\nb', 'a\x00b'] {
+		mut c := Ctx{}
+		mut rejected := false
+		c.resp.set_cookie('sid', value) or { rejected = true }
+		assert rejected, 'cookie value "${value}" must be rejected'
+		assert c.resp.headers.len == 0, 'a rejected cookie must not write a header'
+	}
+}
+
+fn test_set_cookie_requires_secure_for_same_site_none() {
+	mut c := Ctx{}
+	mut rejected := false
+	c.resp.set_cookie('sid', 'v', same_site: .none) or { rejected = true }
+	assert rejected, 'SameSite=None without Secure must be rejected'
+	assert c.resp.headers.len == 0, 'a rejected cookie must not write a header'
+}
+
+fn test_set_cookie_accepts_valid_values() {
+	mut c := Ctx{}
+	c.resp.set_cookie('sid', 'a=b-c_d.e~')!
+	assert header_value(c.resp.headers, 'Set-Cookie') == 'sid=a=b-c_d.e~; Path=/; SameSite=Lax; HttpOnly'
+}
+
 fn test_same_site_header_value() {
 	assert SameSite.lax.header_value() == 'Lax'
 	assert SameSite.strict.header_value() == 'Strict'
