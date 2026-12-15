@@ -51,26 +51,29 @@ mut:
 // from another thread.
 fn (mut s StreamSink) write(data []u8) ! {
 	s.lock.lock()
+	defer {
+		s.lock.unlock()
+	}
 	if isnil(s.client) {
 		// The caller's buffer is the sender's scratch and is reused by the next
 		// event, so the queued copy must be the sink's own.
 		s.pending << data.clone()
-		s.lock.unlock()
 		return
 	}
-	client := s.client
-	s.lock.unlock()
-	client.write(data)!
+	s.client.write(data)!
 }
 
 // attach hands the sink the client the loop registered. The bytes written before
-// the loop ran go out first, so the stream's order is the caller's order.
+// the loop ran go out first, so the stream's order is the caller's order. The
+// lock is held across the flush so a concurrent write cannot overtake the queue.
 fn (mut s StreamSink) attach(client &hub.Client) ! {
 	s.lock.lock()
+	defer {
+		s.lock.unlock()
+	}
 	s.client = client
 	pending := s.pending
 	s.pending = []u8{}
-	s.lock.unlock()
 	if pending.len > 0 {
 		client.write(pending)!
 	}

@@ -267,6 +267,46 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 	assert beat == ':\n\n', 'expected a heartbeat comment, got "${beat}"'
 }
 
+fn test_a_write_during_attach_does_not_overtake_pending() ! {
+	mut h := hub.new()!
+	defer {
+		h.close()
+	}
+	mut pair := tcp_pair()!
+	defer {
+		pair.close()
+	}
+	mut sink := &StreamSink{}
+	big := 'a'.repeat(900 * 1024)
+	sink.write(big.bytes())!
+	client := h.attach(TestConn{
+		conn: pair.server
+	}, hub.Handler{})!
+	mut done := chan bool{}
+	spawn fn [mut sink] (done chan bool) {
+		for isnil(sink.client) {
+			time.sleep(time.microsecond)
+		}
+		sink.write('B'.bytes()) or {}
+		done <- true
+	}(done)
+	sink.attach(client)!
+	_ := <-done
+	mut got := []u8{}
+	for got.len < big.len + 1 {
+		h.poll_once(time.millisecond) or {}
+		if pair.reader.carry.len == 0 {
+			pair.reader.fill() or { break }
+		}
+		got << pair.reader.carry
+		pair.reader.carry = []u8{}
+	}
+	text := got.bytestr()
+	assert text.len == big.len + 1, 'expected ${big.len + 1} bytes, got ${text.len}'
+	assert text[..big.len] == big, 'expected the queued bytes first'
+	assert text[big.len] == `B`, 'expected the concurrent write after the queue, got "${text[big.len]}""'
+}
+
 fn test_a_publish_reaches_a_subscribed_stream() ! {
 	mut h := hub.new()!
 	defer {
