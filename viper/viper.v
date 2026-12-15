@@ -19,6 +19,8 @@ const default_write_buffer = 16 * 1024
 const default_max_conns = 1024
 const default_idle_timeout = 60 * time.second
 const default_header_timeout = 10 * time.second
+const accept_backoff_min = 1 * time.millisecond
+const accept_backoff_max = 100 * time.millisecond
 
 // Options is the transport's configuration. It carries only what the transport
 // decides: the buffers it owns, how many connections it serves at once, and how
@@ -154,16 +156,20 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		listener.close() or {}
 	}
 	mut next := 0
+	mut backoff := time.Duration(0)
 	for {
 		mut conn := listener.accept() or {
 			if stdatomic.load_u64(&s.stopping) != 0 {
 				return
 			}
-			// A listener that is still open answers with an error only when the
-			// accept itself failed, which is a connection the peer dropped before
-			// it was accepted: the loop goes on rather than take the server down.
+			// An accept can fail for a transient reason (a descriptor limit, a
+			// connection aborted before accept). Back off instead of spinning on the
+			// same error, and reset the delay after a successful accept.
+			backoff = next_accept_backoff(backoff)
+			time.sleep(backoff)
 			continue
 		}
+		backoff = 0
 		// A handler that takes the connection reads it through `net`, which waits
 		// for the socket with its timeout only when the connection is marked
 		// non-blocking; the descriptor itself is made non-blocking on the worker.
@@ -219,6 +225,19 @@ fn (mut s Server) shutdown() ! {
 			time.sleep(time.millisecond)
 		}
 	}
+}
+
+// next_accept_backoff doubles the delay after a failed accept, bounded so a
+// persistent error does not spin the accept loop or delay shutdown for long.
+fn next_accept_backoff(current time.Duration) time.Duration {
+	if current <= 0 {
+		return accept_backoff_min
+	}
+	next := current * 2
+	if next > accept_backoff_max {
+		return accept_backoff_max
+	}
+	return next
 }
 
 // listen binds the address the application asked for. An empty host means every

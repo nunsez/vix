@@ -696,6 +696,17 @@ fn test_a_soak_reuses_the_buffers_of_finished_connections() {
 	t.stop()!
 }
 
+fn test_accept_backoff_grows_and_is_bounded() {
+	mut delay := next_accept_backoff(0)
+	assert delay == time.millisecond, 'expected the minimum backoff, got ${delay}'
+	delay = next_accept_backoff(delay)
+	assert delay == 2 * time.millisecond, 'expected the backoff to double, got ${delay}'
+	for _ in 0 .. 10 {
+		delay = next_accept_backoff(delay)
+	}
+	assert delay == 100 * time.millisecond, 'expected the backoff to be bounded, got ${delay}'
+}
+
 fn test_shutdown_before_run_returns() {
 	mut transport := new(max_conns: 8)
 	transport.shutdown()!
