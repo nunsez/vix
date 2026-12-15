@@ -145,6 +145,48 @@ fn peer_closed(mut conn &net.TcpConn) bool {
 	return n == 0
 }
 
+// start_sse_churn is start_sse with one worker and a route that allocates in the
+// request arena, so a request that follows a detach reuses the arena the stream
+// was built in.
+fn start_sse_churn() !(&vix.App, string, chan string) {
+	for _ in 0 .. 5 {
+		mut state := &AppState{}
+		app := vix.new(state)
+		app.configure(workers: 1)
+		state.loop = app.hub()!
+		app.routes(fn [mut state] (mut r vix.Router) ! {
+			r.get('/events', fn [mut state] (mut c vix.Ctx) ! {
+				mut conn := c.detach()!
+				mut events := attach(state.loop, conn, topics: ['news'], heartbeat: time.second)!
+				events.send(vix.SSEEvent{
+					data: 'welcome'
+				})!
+				state.stream = events
+			})!
+			r.post('/send', fn [state] (mut c vix.Ctx) ! {
+				if !isnil(state.stream) {
+					state.stream.send(vix.SSEEvent{
+						data: 'sent'
+					})!
+				}
+				c.resp.text('ok')
+			})!
+			r.get('/churn', fn (mut c vix.Ctx) ! {
+				payload := 'x'.repeat(64 * 1024)
+				c.resp.text('${payload.len}')
+			})!
+		})!
+		addr := free_addr()!
+		app.listen(addr)
+		mut done := chan string{}
+		spawn run_server(app, done)
+		if wait_listening(addr, done)! {
+			return app, addr, done
+		}
+	}
+	return error('could not bind a free port after 5 attempts')
+}
+
 // test_a_head_and_the_first_event_in_one_segment proves the reader keeps the
 // bytes after the head: a handler writes a stream's head and its first event back
 // to back, and the kernel may deliver them in one segment.
@@ -444,7 +486,8 @@ fn test_send_is_safe_from_two_threads() ! {
 @[heap]
 struct AppState {
 mut:
-	loop &hub.Hub = unsafe { nil }
+	loop   &hub.Hub = unsafe { nil }
+	stream &Stream  = unsafe { nil }
 }
 
 fn free_addr() !string {
@@ -542,5 +585,47 @@ fn test_a_route_detaches_into_a_stream() {
 	client.close()!
 	event := reader.read_n(10)!
 	assert event == 'data: hi\n\n', 'expected the published event, got "${event}"'
+	conn.close()!
+}
+
+// test_a_stream_survives_the_request_that_opened_it churns the worker's request
+// arena after the detach, then sends through the handle: under `-prealloc` the
+// stream outlives the request that created it and has to be outside that arena.
+fn test_a_stream_survives_the_request_that_opened_it() {
+	app, addr, done := start_sse_churn()!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	mut reader := Reader{
+		conn: conn
+	}
+	head := reader.read_head()!
+	assert head.starts_with('HTTP/1.1 200 OK'), 'expected a 200 head, got "${head}"'
+	welcome := reader.read_n(15)!
+	assert welcome == 'data: welcome\n\n', 'expected the greeting, got "${welcome}"'
+	for _ in 0 .. 20 {
+		mut churn := net.dial_tcp(addr)!
+		churn.write_string('GET /churn HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')!
+		mut churn_reader := Reader{
+			conn: churn
+		}
+		churn_reader.read_head()!
+		churn.close()!
+	}
+	mut client := net.dial_tcp(addr)!
+	client.set_read_timeout(2 * time.second)
+	client.write_string('POST /send HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')!
+	mut client_reader := Reader{
+		conn: client
+	}
+	answer := client_reader.read_head()!
+	assert answer.starts_with('HTTP/1.1 200'), 'expected the send to answer 200, got "${answer}"'
+	client.close()!
+	event := reader.read_n(12)!
+	assert event == 'data: sent\n\n', 'expected the sent event, got "${event}"'
 	conn.close()!
 }

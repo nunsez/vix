@@ -70,7 +70,7 @@ fn test_conn_sizes() {
 	// The takeover mark fits the padding the response already had, and the
 	// connection is one interface value per worker, so neither the context nor the
 	// response grows. The request grew by the parsed-form pointer.
-	assert sizeof(Ctx) == 392
+	assert sizeof(Ctx) == 400
 	assert sizeof(Response) == 128
 	assert sizeof(RawRequest) == 368
 	assert sizeof(Takeover) == 4

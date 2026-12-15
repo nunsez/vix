@@ -441,13 +441,17 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 			c.resp.text(hs.message)
 			return
 		}
+		mut conn := c.detach()!
+		// The loop owns the connection from here on, and `detach` put this handler
+		// on the ordinary heap, so the snapshot and the `Ws` object outlive the
+		// request. `hs.protocol` was negotiated before the detach, so it is still the
+		// arena's and is copied.
 		request := WsRequest{
 			path:     c.req.path()
 			query:    c.req.query_string()
 			headers:  c.req.headers().clone()
-			protocol: hs.protocol
+			protocol: hs.protocol.clone()
 		}
-		mut conn := c.detach()!
 		conn.write(handshake_head(hs)) or {
 			conn.close() or {}
 			return

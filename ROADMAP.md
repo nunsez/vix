@@ -146,7 +146,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
 
   **Done when:** the two rows are in `v0.2 backlog` and no field was added for them.
 
-- [ ] **13.6 The HttpArena harness** (D187, D188, D189, D190)
+- [ ] **13.6 The HttpArena harness** (D187, D188, D189, D190, D191)
   `benchmarks/http_arena/` answers the public HTTP benchmark on `viper`, so the transport is
   compared to the other frameworks on the profiles their board runs and not only on the
   project's own rows. It is a directory and not a `benchmarks/<name>.v` program: it is a manual
@@ -164,8 +164,11 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   118.6 and 71.5 for the first shape, and the corpus is HttpArena's own, so
   `scripts/validate-json.py` passes 24/24. The memory work the harness drove is D187 and D188
   with E185 and E186, and the `async` profile drove D190 with E188: the closure it queues on
-  the loop outlives the request, so it is built outside the request arena. Open: no run on a
-  Linux host yet, so no profile has a number, and the latency profiles need `zrk` in a container
+  the loop outlives the request, so it is built outside the request arena. The same rule in the
+  framework's own upgrades is D191 with E189: the websocket handshake and an SSE stream build
+  what they keep on the ordinary heap, which a test that churns the worker after the upgrade
+  proves on Linux, where `-prealloc` is the only backend that runs it. Open: no run on a Linux
+  host yet, so no profile has a number, and the latency profiles need `zrk` in a container
   because a loopback request on the macOS host costs more system time than the request itself.
 
 **Gate**

@@ -64,6 +64,45 @@ fn start_ws_opts(handler WsHandler, opts hub.HubOpts) !(&vix.App, string, chan s
 	return error('could not bind a free port after 5 attempts')
 }
 
+// start_ws_churn is start_ws_opts with one worker and a plain route, so a request
+// that follows a handshake reuses the same worker's request arena.
+fn start_ws_churn(handler WsHandler) !(&vix.App, string, chan string) {
+	for _ in 0 .. 5 {
+		app := vix.new(&WsState{})
+		loop := app.hub(hub.HubOpts{})!
+		app.configure(workers: 1)
+		app.routes(fn [loop, handler] (mut r vix.Router) ! {
+			r.get('/ws', new(loop, handler))!
+			r.get('/churn', churn_handler)!
+		})!
+		addr := free_addr()!
+		app.listen(addr)
+		mut done := chan string{}
+		spawn run_server(app, done)
+		if wait_listening(addr, done)! {
+			return app, addr, done
+		}
+	}
+	return error('could not bind a free port after 5 attempts')
+}
+
+// churn_handler allocates a block in the request arena, so the request after it
+// starts from memory an earlier request used.
+fn churn_handler(mut c vix.Ctx) ! {
+	payload := 'x'.repeat(64 * 1024)
+	c.resp.text('${payload.len}')
+}
+
+// churn asks for a large answer, which rewrites the worker's request arena.
+fn churn(addr string) ! {
+	mut conn := net.dial_tcp(addr)!
+	defer {
+		conn.close() or {}
+	}
+	conn.write_string('GET /churn HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')!
+	read_head(mut conn)!
+}
+
 // client_frame builds a masked client frame, the shape a browser sends.
 fn client_frame(opcode u8, payload []u8, fin bool) []u8 {
 	mask := [u8(0x37), 0xfa, 0x21, 0x3d]
@@ -603,4 +642,38 @@ fn test_broadcast_frames_once_and_reaches_every_subscriber() {
 
 	first.close()!
 	second.close()!
+}
+
+// test_the_request_snapshot_survives_the_request_that_opened_it churns the
+// worker's request arena after the handshake, then uses the connection: under
+// `-prealloc` everything the upgrade kept for the connection outlives the request
+// that opened it and has to be outside that arena.
+fn test_the_request_snapshot_survives_the_request_that_opened_it() {
+	checked := chan bool{cap: 1}
+	handler := WsHandler{
+		on_message: fn [checked] (mut ws Ws, msg WsMessage) {
+			checked <- ws.request.path == '/ws' && ws.request.query == 'token=abc'
+				&& ws.request.header('X-Token') == 'xyz'
+			ws.write_text(msg.data.bytestr()) or {}
+		}
+	}
+	app, addr, done := start_ws_churn(handler)!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string(handshake_request('/ws?token=abc', 'dGhlIHNhbXBsZSBub25jZQ==', '13',
+		'X-Token: xyz\r\n'))!
+	read_head(mut conn)!
+	for _ in 0 .. 3 {
+		churn(addr)!
+	}
+	conn.write(client_frame(op_text, 'hello'.bytes(), true))!
+	op, payload := read_frame(mut conn)!
+	assert op == op_text
+	assert payload == 'hello'.bytes()
+	got := <-checked
+	assert got, 'the request snapshot did not survive the arena'
 }

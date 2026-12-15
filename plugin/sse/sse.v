@@ -169,8 +169,17 @@ pub fn attach(loop &hub.Hub, conn vix.Conn, opts Opts) !&Stream {
 		return err
 	}
 	sink := &StreamSink{}
+	// The caller detaches the connection, so the stream itself is already the
+	// ordinary heap's; its topic list may still be the caller's, built before that
+	// detach, and `opened` reads it on the loop thread. The headers were rendered
+	// into the head above and are not kept.
+	stream_opts := Opts{
+		...opts
+		topics:  opts.topics.map(|t| t.clone())
+		headers: []vix.HeaderKV{}
+	}
 	mut stream := &Stream{
-		opts:  opts
+		opts:  stream_opts
 		sink:  sink
 		retry: retry
 	}

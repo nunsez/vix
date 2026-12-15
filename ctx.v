@@ -90,7 +90,8 @@ mut:
 	method      Method
 	// The flags follow the method so they fill its padding: `Request` is pinned at
 	// 264 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves
-	// are sized so `Ctx` stays at 392 bytes (E143, E169).
+	// are sized so `Ctx` stays at 392 bytes, plus the 8-byte detach scope (E143,
+	// E169, E191).
 	path_ready    bool
 	body_ready    bool
 	headers_ready bool
@@ -118,6 +119,13 @@ pub struct Ctx {
 pub mut:
 	req  Request
 	resp Response
+
+mut:
+	// heap is the allocation policy the request switched to when a handler detached
+	// the connection: from then on the handler's allocations belong to the
+	// connection and outlive the request. `serve_into` ends it before the transport
+	// frees the arena, so it is never a caller's concern.
+	heap HeapScope
 }
 
 // reset prepares a reused Ctx for the next request. It resets both halves: the

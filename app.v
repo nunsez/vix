@@ -748,9 +748,16 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	}
 	defer {
 		if msg := recover() {
+			$if prealloc {
+				c.heap.end()
+			}
 			a.panic_response(mut c, msg)
 		}
 	}
+	// A detached request allocates on the ordinary heap from `detach` on, and the
+	// transport frees the arena after this returns, so the scope is closed on the
+	// panic path here, before the answer is rendered into that arena. `finish`
+	// closes it on every other path; neither pays for a defer of its own.
 	c.req.method = request_method(raw.method)
 	a.chain(mut c) or { a.fail_response(mut c, err) }
 }
@@ -761,6 +768,13 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 // the mark. A handler that took the connection away produced no response, so the
 // hook is skipped: there is nothing on the wire for it to rewrite.
 fn (a &App) finish(mut c Ctx) {
+	// A detached request switched to the ordinary heap and the transport frees the
+	// arena when this returns: the scope is closed here, on the thread that opened
+	// it, because this is the single path out of a request. A build without
+	// `-prealloc` has no arena and no scope.
+	$if prealloc {
+		c.heap.end()
+	}
 	if a.status_fns.len > 0 && c.resp.takeover == .none {
 		a.status_guarded(mut c)
 	}

@@ -87,9 +87,11 @@ pub fn (mut c Ctx) takeover() !Conn {
 // detach takes the connection away from the adapter and marks it as outliving
 // the handler: the adapter writes nothing and closes nothing, so whoever the
 // handler hands the connection to owns it. The adapter frees the request arena
-// when the handler returns, so anything the connection needs after that must be
-// copied first. A request with no connection and a second claim are errors, as
-// with `takeover`.
+// when the handler returns, so from this call on the handler allocates on the
+// ordinary heap and what it builds survives the request: the connection object, a
+// decoder, a closure queued on the loop. A value built before the detach is still
+// the arena's. A request with no connection and a second claim are errors, as with
+// `takeover`.
 pub fn (mut c Ctx) detach() !Conn {
 	return c.claim(.detach)
 }
@@ -107,5 +109,8 @@ fn (mut c Ctx) claim(mode Takeover) !Conn {
 		return vix_error('${mode.str()}() needs a connection and this request has none')
 	}
 	c.resp.takeover = mode
+	if mode == .detach {
+		c.heap = heap_scope()
+	}
 	return conn
 }

@@ -57,18 +57,12 @@ fn delay_route(state &State) vix.Handler {
 		if conn is hub.Conn {
 			hub_conn := conn as hub.Conn
 			mut st := unsafe { &State(state) }
-			// The closure is queued on the loop, so it outlives this request: under
-			// `-prealloc` its environment would be allocated in the request arena and
-			// reused by the next request on this thread, so the loop would run it with
-			// another request's captures. `prealloc_heap_begin` puts the environment on
-			// the ordinary heap instead.
-			token := unsafe { prealloc_heap_begin() }
+			// The closure is queued on the loop, so it outlives this request: the
+			// detach above put this handler on the ordinary heap, so the loop runs it
+			// with this request's captures and not the next one's.
 			state.loop.post(fn [mut st, hub_conn, ms] (mut h hub.Hub) {
 				st.attach_delay(mut h, hub_conn, ms)
 			})
-			unsafe {
-				prealloc_heap_end(token)
-			}
 		} else {
 			// A transport whose connection is not a hub connection cannot be
 			// handed over, so the request is answered now rather than dropped.

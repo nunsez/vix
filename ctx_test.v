@@ -58,13 +58,15 @@ fn testsuite_begin() {
 }
 
 fn test_ctx_size() {
-	// The context is two named halves: the request carries the borrowed data and
-	// the response carries the body and the header block. A new field has to be
-	// paid for here, and the halves must tile the context without padding. The
-	// parsed form pointer is the one field that moved the budget from 384 to 392.
-	assert sizeof(Ctx) <= 392
+	// The context is two named halves plus the detach scope: the request carries the
+	// borrowed data, the response carries the body and the header block, and the
+	// private scope is the allocation policy a detached request switched to. A new
+	// field has to be paid for here, and the halves must tile the context without
+	// padding. The parsed form pointer moved the budget from 384 to 392, the detach
+	// scope from 392 to 400.
+	assert sizeof(Ctx) <= 400
 	assert sizeof(Request) == 264
-	assert sizeof(Request) + sizeof(Response) == sizeof(Ctx)
+	assert sizeof(Ctx) - sizeof(Request) - sizeof(Response) == 8
 }
 
 fn test_raw_request_size() {

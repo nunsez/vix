@@ -195,9 +195,10 @@ struct Post {
 //
 // The closure outlives the call, and its environment is allocated where the
 // closure is written, not inside `post`. A transport that runs a handler in an
-// arena frees that arena when the handler returns, so a handler under `-prealloc`
-// creates `cb` between `prealloc_heap_begin` and `prealloc_heap_end`, or the loop
-// runs it with whatever the next request on that thread captured.
+// arena frees that arena when the handler returns, so `cb` is built after the
+// connection was detached, which is what puts the handler on the ordinary heap;
+// a closure built before the detach is the arena's and the loop runs it with
+// whatever the next request on that thread captured.
 pub fn (mut h Hub) post(cb fn (mut h Hub)) {
 	if cb == unsafe { nil } {
 		return

@@ -127,6 +127,8 @@ fn frame_handler(state &State) vix.Handler {
 		}
 		if conn is hub.Conn {
 			hub_conn := conn as hub.Conn
+			// The loop owns the connection until it closes, and `detach` above put
+			// this handler on the ordinary heap, so the decoder outlives the request.
 			decoder := &FrameDecoder{}
 			// The attach runs on the loop thread: the caller is a request worker and
 			// the hub's state belongs to the loop, so it is posted (D144).
