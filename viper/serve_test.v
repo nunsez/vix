@@ -55,6 +55,13 @@ fn socket_app() !&vix.App {
 				}
 			}
 		})!
+		r.head('/head-stream', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.Stream{
+				produce: fn (mut w io.Writer) ! {
+					w.write('never'.bytes())!
+				}
+			}
+		})!
 		r.get('/take', fn (mut c vix.Ctx) ! {
 			mut conn := c.takeover()!
 			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nraw!'.bytes())!
@@ -611,6 +618,19 @@ fn test_a_stream_body_is_chunked() {
 	raw := c.read_to_end()
 	assert raw.contains('Transfer-Encoding: chunked'), raw
 	assert raw.contains('\r\n\r\n3\r\none\r\n3\r\ntwo\r\n5\r\nthree\r\n0\r\n\r\n'), raw
+	c.close()
+	t.stop()!
+}
+
+fn test_a_head_stream_does_not_leave_the_request_in_the_buffer() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('HEAD /head-stream HTTP/1.1\r\nHost: a\r\n\r\nGET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
+	head := c.response(true)!
+	assert head.status() == 'HTTP/1.1 200 OK', head.head
+	assert !head.head.contains('Transfer-Encoding'), head.head
+	ok_hello(c.response(false)!)!
 	c.close()
 	t.stop()!
 }

@@ -487,8 +487,13 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			}
 			vix.Stream {
 				w.stream(mut h, mut c, arena)
-				release_arena(mut c, arena)
-				return
+				// A stream with a body owns the connection and returns from serve. A
+				// HEAD or bodyless status wrote its head and keeps the connection, so
+				// the request state must still be advanced like any other response.
+				if !kit.bodyless(c.ctx.resp.status) && !kit.is_head(c.st.raw.method) {
+					release_arena(mut c, arena)
+					return
+				}
 			}
 		}
 		release_arena(mut c, arena)
