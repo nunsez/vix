@@ -283,6 +283,22 @@ fn test_delete_header_keeps_the_rest() {
 	assert header_value(c.resp.headers, 'X-B') == '2'
 }
 
+fn test_set_and_delete_header_reuse_the_header_buffer() {
+	mut c := Ctx{}
+	c.resp.append_header_custom('X-A', '1')!
+	c.resp.append_header_custom('X-B', '2')!
+	c.resp.append_header_custom('X-Pad', 'p'.repeat(64))!
+	c.resp.delete_header_custom('X-Pad')
+	cap_before := c.resp.headers.cap
+	data_before := c.resp.headers.data
+	c.resp.set_header_custom('X-A', 'value')!
+	assert c.resp.headers.cap == cap_before, 'set_header replaced the reusable buffer'
+	assert c.resp.headers.data == data_before, 'set_header allocated a new header buffer'
+	c.resp.delete_header_custom('X-B')
+	assert c.resp.headers.cap == cap_before, 'delete_header replaced the reusable buffer'
+	assert c.resp.headers.data == data_before, 'delete_header allocated a new header buffer'
+}
+
 fn test_content_type_header_wins_over_the_builder_default() {
 	mut c := Ctx{}
 	assert c.resp.content_type_or('text/plain') == 'text/plain'

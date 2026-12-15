@@ -78,18 +78,27 @@ pub fn (mut c Response) delete_header(name HeaderName) {
 
 // delete_header_custom is `delete_header` for a name `HeaderName` does not spell.
 pub fn (mut c Response) delete_header_custom(name string) {
-	mut out := []u8{cap: c.headers.len}
+	mut write := 0
 	mut at := 0
 	mut committed := 0
 	for at < c.headers.len {
 		end := header_line_end(c.headers, at)
 		if !header_name_matches(c.headers, at, end, name) {
-			out << c.headers[at..end + 2]
-			committed = carry_mark(out.len, at, c.committed, committed)
+			line_len := end + 2 - at
+			if write != at {
+				unsafe {
+					vmemmove(&u8(c.headers.data) + write, &u8(c.headers.data) + at, line_len)
+				}
+			}
+			write += line_len
+			committed = carry_mark(write, at, c.committed, committed)
 		}
 		at = end + 2
 	}
-	c.rewrite_headers(out, committed)
+	unsafe {
+		c.headers.len = write
+	}
+	c.committed = committed
 	if strings.equal_fold(name, HeaderName.content_type.str()) {
 		c.content_type_set = false
 	}
@@ -208,38 +217,65 @@ fn (mut c Response) write_header(name string, value string, replace bool) {
 	write_header_line(mut c.headers, name, value)
 }
 
-// replace_header rewrites the block with one value of `name`, keeping the order
-// of the other lines and dropping the duplicates.
+// replace_header rewrites the block in place with one value of `name`, keeping
+// the order of the other lines and dropping the duplicates. The existing buffer
+// is reused; it only grows when the new block does not fit.
 fn (mut c Response) replace_header(name string, value string) {
-	mut out := []u8{cap: c.headers.len + value.len + 4}
+	mut write := 0
 	mut at := 0
-	mut replaced := false
 	mut committed := 0
+	mut found := false
+	mut insert_at := 0
+	mut replace_committed := false
 	for at < c.headers.len {
 		end := header_line_end(c.headers, at)
 		if header_name_matches(c.headers, at, end, name) {
-			if !replaced {
-				write_header_line(mut out, name, value)
-				replaced = true
-				committed = carry_mark(out.len, at, c.committed, committed)
+			if !found {
+				found = true
+				insert_at = write
+				replace_committed = at < c.committed
 			}
 		} else {
-			out << c.headers[at..end + 2]
-			committed = carry_mark(out.len, at, c.committed, committed)
+			line_len := end + 2 - at
+			if write != at {
+				unsafe {
+					vmemmove(&u8(c.headers.data) + write, &u8(c.headers.data) + at, line_len)
+				}
+			}
+			write += line_len
+			committed = carry_mark(write, at, c.committed, committed)
 		}
 		at = end + 2
 	}
-	if !replaced {
-		write_header_line(mut out, name, value)
+	if !found {
+		write_header_line(mut c.headers, name, value)
+		return
 	}
-	c.rewrite_headers(out, committed)
-}
-
-// rewrite_headers installs a rebuilt block together with its commit mark. The two
-// fields move as a pair: assigning `headers` alone would leave `committed`
-// pointing into the block that was just replaced.
-fn (mut c Response) rewrite_headers(out []u8, committed int) {
-	c.headers = out
+	unsafe {
+		c.headers.len = write
+	}
+	repl_len := name.len + 2 + value.len + 2
+	needed := write + repl_len
+	if c.headers.cap < needed {
+		c.headers.grow_cap(needed)
+	}
+	tail := write - insert_at
+	if tail > 0 {
+		unsafe {
+			vmemmove(&u8(c.headers.data) + insert_at + repl_len, &u8(c.headers.data) + insert_at,
+				tail)
+		}
+	}
+	unsafe {
+		c.headers.len = insert_at
+	}
+	write_header_line(mut c.headers, name, value)
+	unsafe {
+		c.headers.len = needed
+	}
+	if replace_committed {
+		committed += repl_len
+	}
 	c.committed = committed
 }
 
