@@ -110,8 +110,9 @@ struct HeaderLine {
 }
 
 // next_header_line parses the first well-formed `Name: value` line at or after
-// `start`. A trailing `\r` is dropped, leading spaces and tabs of the value are
-// skipped, and a line without a colon or with an empty name is skipped.
+// `start`. A trailing `\r` is dropped, leading and trailing spaces and tabs of
+// the value are skipped, and a line without a colon or with an empty name is
+// skipped.
 fn next_header_line(raw []u8, start int) ?HeaderLine {
 	mut i := start
 	for i < raw.len {
@@ -133,11 +134,15 @@ fn next_header_line(raw []u8, start int) ?HeaderLine {
 				for vstart < line_end && (raw[vstart] == ` ` || raw[vstart] == `\t`) {
 					vstart++
 				}
+				mut vend := line_end
+				for vend > vstart && (raw[vend - 1] == ` ` || raw[vend - 1] == `\t`) {
+					vend--
+				}
 				return HeaderLine{
 					key_start:   i
 					key_end:     colon
 					value_start: vstart
-					value_end:   line_end
+					value_end:   vend
 					next:        end + 1
 				}
 			}

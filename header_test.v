@@ -15,7 +15,7 @@ fn test_split_headers_lf_and_spaces() {
 	split_headers('X-A:one\nX-B: \t two \n'.bytes(), mut out)
 	assert out.len == 2
 	assert out[0].value == 'one'
-	assert out[1].value == 'two '
+	assert out[1].value == 'two'
 }
 
 fn test_split_headers_skips_junk() {
@@ -67,7 +67,14 @@ fn test_find_raw_header() {
 
 fn test_find_raw_header_skips_junk() {
 	raw := 'no-colon-here\r\n: value\r\nX-Ok: \t1 \r\n'.bytes()
-	assert find_raw_header(raw, 'x-ok')? == '1 '.bytes(), 'a trailing space belongs to the value'
+	assert find_raw_header(raw, 'x-ok')? == '1'.bytes(), 'trailing whitespace is not part of the value'
+}
+
+fn test_find_raw_header_trims_trailing_ows() {
+	raw := 'X-Space: value   \r\nX-Tab:\tvalue\t \r\nX-Empty: \t\r\n'.bytes()
+	assert find_raw_header(raw, 'x-space')? == 'value'.bytes()
+	assert find_raw_header(raw, 'x-tab')? == 'value'.bytes()
+	assert find_raw_header(raw, 'x-empty')? == []u8{}
 }
 
 fn test_fold_eq() {
