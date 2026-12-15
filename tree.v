@@ -229,7 +229,7 @@ fn (t &Trie) walk(idx int, method Method, path []u8, pos int, mut allowed []stri
 	// path is its value and it has no children to descend into. It accepts an
 	// empty value only at the end of the path: a wildcard never spans a double
 	// slash, because an empty segment is a route of its own.
-	if t.nodes[idx].wildcard >= 0 && (seg.len > 0 || last) {
+	if t.nodes[idx].wildcard >= 0 && (seg.len > 0 || last) && !contains_double_slash(path, pos) {
 		wildcard := t.nodes[idx].wildcard
 		h := t.nodes[wildcard].handlers[int(method)]
 		if h >= 0 {
@@ -238,6 +238,20 @@ fn (t &Trie) walk(idx int, method Method, path []u8, pos int, mut allowed []stri
 		t.record_allowed(wildcard, mut allowed)
 	}
 	return -1
+}
+
+// contains_double_slash reports whether `path` has an empty segment in
+// `[pos, path.len)`: a wildcard never spans one, because an empty segment is a
+// route of its own.
+fn contains_double_slash(path []u8, pos int) bool {
+	mut at := pos
+	for at + 1 < path.len {
+		if path[at] == `/` && path[at + 1] == `/` {
+			return true
+		}
+		at++
+	}
+	return false
 }
 
 // settle finishes a branch at `child`: when the segment ends the path it reads

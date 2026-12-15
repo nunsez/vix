@@ -302,6 +302,17 @@ fn test_matching() {
 	}
 }
 
+fn test_a_wildcard_does_not_span_a_double_slash() {
+	mut t := new_trie()
+	t.insert(.get, '/{*rest}', 0)!
+	t.insert(.get, '/files/{*path}', 1)!
+	assert t.match(.get, '/a/b'.bytes()).kind == .hit
+	assert t.match(.get, '/files/a/b'.bytes()).kind == .hit
+	assert t.match(.get, '/files/'.bytes()).kind == .hit
+	assert t.match(.get, '/a//b'.bytes()).kind == .not_found, 'a root wildcard must not span a double slash'
+	assert t.match(.get, '/files/a//b'.bytes()).kind == .not_found, 'a nested wildcard must not span a double slash'
+}
+
 fn test_matching_on_the_raw_path() {
 	t := match_trie()!
 	// A percent-encoded slash is not a separator: matching runs before decoding.
