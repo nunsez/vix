@@ -89,6 +89,15 @@ fn test_a_post_with_the_form_field_passes() {
 	assert r.status() == 200, 'expected 200, got ${r.status()}'
 }
 
+fn test_a_form_content_type_is_matched_case_insensitively() {
+	app := csrf_app()!
+	mut client := test.new(app)
+	value := csrf_token(mut client)
+	r := client.header(.content_type, 'Application/X-WWW-Form-Urlencoded; Charset=UTF-8').body('_csrf_token=${value}&name=value'.bytes()).post('/change')
+	assert r.status() == 200, 'expected 200, got ${r.status()}: ${r.text()}'
+	assert r.text() == 'changed'
+}
+
 fn test_a_safe_method_needs_no_token() {
 	app := csrf_app()!
 	mut client := test.new(app)
