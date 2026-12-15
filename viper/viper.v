@@ -142,14 +142,21 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	// each loop owns its descriptors and its buffers, so two connections that are
 	// ready at the same moment are answered at the same moment.
 	count := if opts.workers == 0 { runtime.nr_cpus() } else { opts.workers }
+	mut start_failure := ?IError(none)
 	for _ in 0 .. count {
 		w := new_worker(s) or {
-			s.mu.unlock()
-			listener.close() or {}
-			return err
+			start_failure = err
+			break
 		}
 		s.workers << w
 		spawn w.run()
+	}
+	if err := start_failure {
+		s.listener = unsafe { nil }
+		s.mu.unlock()
+		listener.close() or {}
+		s.stop_workers()
+		return err
 	}
 	s.mu.unlock()
 	defer {
@@ -198,6 +205,21 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			w.attach(mut h, conn) or {}
 		})
 	}
+}
+
+// stop_workers stops the loops a failed start already launched and waits for
+// their threads to release the hub descriptors. It is called with `s.mu`
+// released and leaves `s.workers` empty, so a later shutdown has nothing to post.
+fn (mut s Server) stop_workers() {
+	for w in s.workers {
+		w.loop.stop()
+	}
+	for w in s.workers {
+		for stdatomic.load_u64(&w.stopped) == 0 {
+			time.sleep(time.millisecond)
+		}
+	}
+	s.workers.clear()
 }
 
 // shutdown stops accepting and lets every loop close its connections and return.

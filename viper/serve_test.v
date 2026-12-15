@@ -297,6 +297,25 @@ fn ok_hello(r Response) ! {
 // test_responses_carry_one_transport_date proves the viper adapter owns `Date`:
 // every response gets one line from the worker cache, and a handler that sets
 // its own Date does not produce a second one.
+fn test_stop_workers_closes_the_started_loops() {
+	mut srv := &Server{
+		opts:             Options{}.resolved()
+		limits:           vix.Limits{}.resolved()
+		shutdown_timeout: time.second
+	}
+	first := new_worker(srv)!
+	srv.workers << first
+	spawn first.run()
+	second := new_worker(srv)!
+	srv.workers << second
+	spawn second.run()
+	time.sleep(10 * time.millisecond)
+	srv.stop_workers()
+	assert srv.workers.len == 0, 'stopped workers must not stay in the server list'
+	assert stdatomic.load_u64(&first.stopped) == 1, 'the first worker loop did not stop'
+	assert stdatomic.load_u64(&second.stopped) == 1, 'the second worker loop did not stop'
+}
+
 fn test_new_builds_the_transport_for_app_run() {
 	mut transport := new(max_conns: 8, read_buffer: 8192)
 	transport.shutdown()!

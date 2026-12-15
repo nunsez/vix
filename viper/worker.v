@@ -246,7 +246,7 @@ fn worker_on_timeout(mut h hub.Hub, id u64) {
 
 // run drives the loop until the worker is told to stop.
 fn (mut w Worker) run() {
-	w.loop.run() or {}
+	w.loop.run() or { eprintln('${err_prefix}worker loop: ${err.msg()}') }
 	stdatomic.store_u64(&w.stopped, 1)
 }
 
