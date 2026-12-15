@@ -408,122 +408,137 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 	// reads the clock, so neither does the transport.
 	c.st.raw.now = if w.srv.limits.request_timeout > 0 { time.sys_mono_now() } else { 0 }
 	for {
-		code := c.scan.feed(c.read[..c.filled], mut c.st.raw, w.srv.limits)
-		if code < 0 {
-			w.fail(mut h, mut c, code)
-			return
-		}
-		if code != head_complete {
-			break
-		}
-		// The head is parsed, so what the buffer holds from here is a body: the
-		// buffer may grow to the body ceiling and a request that cannot fit is a 413
-		// and not a 431.
-		c.head_done = true
-		mut body_end := c.scan.body_at
-		mut consumed := c.scan.body_at
-		if c.scan.chunked {
-			if !c.chunk_ready {
-				c.chunk = new_chunked_after_head(c.scan.body_at, c.scan.count,
-					c.st.raw.headers.len)
-				c.chunk_ready = true
-			}
-			c.chunk = chunk_feed(c.chunk, c.read[..c.filled], w.srv.limits) or {
-				w.error(mut h, mut c, chunk_failure(err))
+		mut throttled := false
+		for {
+			code := c.scan.feed(c.read[..c.filled], mut c.st.raw, w.srv.limits)
+			if code < 0 {
+				w.fail(mut h, mut c, code)
 				return
 			}
-			if c.chunk.stage != .done {
+			if code != head_complete {
 				break
 			}
-			body_end = c.chunk.write
-			// The trailers belong to no handler, but they are bytes of this
-			// request: the next one starts after them.
-			consumed = c.chunk.read
-		} else if c.scan.length > 0 {
-			// The limit is checked against the declared length, so a body over it is
-			// refused before a byte of it is read.
-			if c.scan.length > w.srv.limits.max_body_size {
-				w.refuse(mut h, mut c)
+			// The head is parsed, so what the buffer holds from here is a body: the
+			// buffer may grow to the body ceiling and a request that cannot fit is a 413
+			// and not a 431.
+			c.head_done = true
+			mut body_end := c.scan.body_at
+			mut consumed := c.scan.body_at
+			if c.scan.chunked {
+				if !c.chunk_ready {
+					c.chunk = new_chunked_after_head(c.scan.body_at, c.scan.count,
+						c.st.raw.headers.len)
+					c.chunk_ready = true
+				}
+				c.chunk = chunk_feed(c.chunk, c.read[..c.filled], w.srv.limits) or {
+					w.error(mut h, mut c, chunk_failure(err))
+					return
+				}
+				if c.chunk.stage != .done {
+					break
+				}
+				body_end = c.chunk.write
+				// The trailers belong to no handler, but they are bytes of this
+				// request: the next one starts after them.
+				consumed = c.chunk.read
+			} else if c.scan.length > 0 {
+				// The limit is checked against the declared length, so a body over it is
+				// refused before a byte of it is read.
+				if c.scan.length > w.srv.limits.max_body_size {
+					w.refuse(mut h, mut c)
+					return
+				}
+				if i64(c.filled - c.scan.body_at) < c.scan.length {
+					break
+				}
+				body_end = c.scan.body_at + int(c.scan.length)
+				consumed = body_end
+			}
+			// The body is a view of the read buffer, so the slice is not cloned into
+			// the source: the request owns no bytes of its own.
+			c.st.raw.source = vix.Buffered{
+				data: unsafe { c.read[c.scan.body_at..body_end] }
+			}
+			arena := kit.arena_begin()
+			c.scratch.seed(mut c.ctx)
+			w.srv.app.serve_into(mut c.ctx, &c.st.raw)
+			c.scratch.store(&c.ctx)
+			mode := c.ctx.resp.takeover_mode()
+			if mode != .none {
+				// The handler owns the descriptor: the transport writes no response, and
+				// only a takeover closes it. The connection object is not recycled,
+				// because whoever holds it still points at this descriptor.
+				w.take(mut h, mut c, mode == .takeover)
+				release_arena(mut c, arena)
 				return
 			}
-			if i64(c.filled - c.scan.body_at) < c.scan.length {
-				break
+			// The client is told the connection ends here, so a proxy in front of it
+			// does not keep a socket the transport is about to close.
+			close_after := c.scan.close
+			if close_after && !kit.has_header(c.ctx.resp.headers, 'connection') {
+				c.ctx.resp.headers << 'Connection: close\r\n'.bytes()
 			}
-			body_end = c.scan.body_at + int(c.scan.length)
-			consumed = body_end
-		}
-		// The body is a view of the read buffer, so the slice is not cloned into
-		// the source: the request owns no bytes of its own.
-		c.st.raw.source = vix.Buffered{
-			data: unsafe { c.read[c.scan.body_at..body_end] }
-		}
-		arena := kit.arena_begin()
-		c.scratch.seed(mut c.ctx)
-		w.srv.app.serve_into(mut c.ctx, &c.st.raw)
-		c.scratch.store(&c.ctx)
-		mode := c.ctx.resp.takeover_mode()
-		if mode != .none {
-			// The handler owns the descriptor: the transport writes no response, and
-			// only a takeover closes it. The connection object is not recycled,
-			// because whoever holds it still points at this descriptor.
-			w.take(mut h, mut c, mode == .takeover)
+			match c.ctx.resp.body {
+				vix.Text, vix.Bytes {
+					kit.arena_leave(arena)
+					kit.write_response_dated(mut c.out, &c.ctx, c.st.raw.method, w.date.cached())
+				}
+				vix.File {
+					if !w.file(mut h, mut c, arena) {
+						release_arena(mut c, arena)
+						return
+					}
+				}
+				vix.Stream {
+					w.stream(mut h, mut c, arena)
+					// A stream with a body owns the connection and returns from serve. A
+					// HEAD or bodyless status wrote its head and keeps the connection, so
+					// the request state must still be advanced like any other response.
+					if !kit.bodyless(c.ctx.resp.status) && !kit.is_head(c.st.raw.method) {
+						release_arena(mut c, arena)
+						return
+					}
+				}
+			}
 			release_arena(mut c, arena)
+			// The next request starts where this one ended, so the bytes it left move
+			// to the front and the parser starts over on them.
+			remaining := c.filled - consumed
+			if remaining > 0 {
+				unsafe { vmemmove(&c.read[0], &c.read[consumed], remaining) }
+			}
+			c.filled = remaining
+			c.scan = new_head_scan()
+			c.chunk = Chunked{}
+			c.chunk_ready = false
+			c.head_done = false
+			if close_after {
+				c.closing = true
+				break
+			}
+			// A peer that pipelines without reading would grow the output without
+			// bound, so the loop stops serving until the socket takes what it has.
+			if c.out.len - c.sent > w.srv.opts.write_buffer * 4 {
+				throttled = true
+				break
+			}
+		}
+		// A response that ends the connection is the last thing the peer reads, so the
+		// descriptor closes as soon as the socket has taken it.
+		if !w.flush(mut h, mut c) {
 			return
 		}
-		// The client is told the connection ends here, so a proxy in front of it
-		// does not keep a socket the transport is about to close.
-		close_after := c.scan.close
-		if close_after && !kit.has_header(c.ctx.resp.headers, 'connection') {
-			c.ctx.resp.headers << 'Connection: close\r\n'.bytes()
+		if c.closing {
+			w.finish(mut h, mut c)
+			return
 		}
-		match c.ctx.resp.body {
-			vix.Text, vix.Bytes {
-				kit.arena_leave(arena)
-				kit.write_response_dated(mut c.out, &c.ctx, c.st.raw.method, w.date.cached())
-			}
-			vix.File {
-				if !w.file(mut h, mut c, arena) {
-					release_arena(mut c, arena)
-					return
-				}
-			}
-			vix.Stream {
-				w.stream(mut h, mut c, arena)
-				// A stream with a body owns the connection and returns from serve. A
-				// HEAD or bodyless status wrote its head and keeps the connection, so
-				// the request state must still be advanced like any other response.
-				if !kit.bodyless(c.ctx.resp.status) && !kit.is_head(c.st.raw.method) {
-					release_arena(mut c, arena)
-					return
-				}
-			}
+		// The output threshold stops the inner loop so a peer that pipelines without
+		// reading cannot grow the buffer without bound. If the socket took the whole
+		// buffer at once, no writable event will arrive to resume the remaining
+		// requests, so continue serving them here.
+		if !throttled || c.filled == 0 {
+			return
 		}
-		release_arena(mut c, arena)
-		// The next request starts where this one ended, so the bytes it left move
-		// to the front and the parser starts over on them.
-		remaining := c.filled - consumed
-		if remaining > 0 {
-			unsafe { vmemmove(&c.read[0], &c.read[consumed], remaining) }
-		}
-		c.filled = remaining
-		c.scan = new_head_scan()
-		c.chunk = Chunked{}
-		c.chunk_ready = false
-		c.head_done = false
-		if close_after {
-			c.closing = true
-			break
-		}
-		// A peer that pipelines without reading would grow the output without
-		// bound, so the loop stops serving until the socket takes what it has.
-		if c.out.len - c.sent > w.srv.opts.write_buffer * 4 {
-			break
-		}
-	}
-	// A response that ends the connection is the last thing the peer reads, so the
-	// descriptor closes as soon as the socket has taken it.
-	if w.flush(mut h, mut c) && c.closing {
-		w.finish(mut h, mut c)
 	}
 }
 

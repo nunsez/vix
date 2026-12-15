@@ -477,6 +477,25 @@ fn test_max_conns_is_enforced_for_simultaneous_accepts() {
 	t.stop()!
 }
 
+fn test_pipelined_requests_continue_after_the_write_buffer_is_drained() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 1, write_buffer: 1)!
+	mut c := open(t.server.bound_addr())!
+	c.conn.set_read_timeout(500 * time.millisecond)
+	mut batch := ''
+	for _ in 0 .. 8 {
+		batch += 'GET /hello HTTP/1.1\r\nHost: a\r\n\r\n'
+	}
+	c.write(batch)!
+	for i in 0 .. 8 {
+		served := c.response(false)!
+		assert served.status() == 'HTTP/1.1 200 OK', 'request ${i}: ${served.head}'
+		assert served.body == 'hello', 'request ${i}: expected hello, got ${served.body}'
+	}
+	c.close()
+	t.stop()!
+}
+
 fn test_an_error_response_survives_backpressure() {
 	app := socket_app()!
 	limits := vix.Limits{
