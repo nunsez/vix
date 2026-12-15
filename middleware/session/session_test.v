@@ -35,6 +35,11 @@ fn session_app(store Store, opts Opts) !&vix.App {
 			s.rotate()
 			c.resp.text('logged in')
 		})!
+		r.get('/set_user', fn (mut c vix.Ctx) ! {
+			mut s := current(c)!
+			s.set('user_id', '42')
+			c.resp.text('set')
+		})!
 		r.get('/me', fn (mut c vix.Ctx) ! {
 			s := current(c)!
 			c.resp.text(s.get_or('user_id', 'anonymous'))
@@ -105,6 +110,24 @@ fn test_a_forged_cookie_starts_a_new_session() {
 	client.cookie_jar(true)
 	client.set_cookie('vix_session', 'v1.eyJpYXQiOjF9.not-a-signature')
 	assert client.get('/me').text() == 'anonymous'
+}
+
+fn test_a_forged_memory_cookie_starts_a_new_session_with_a_fresh_id() {
+	mut clock := &Clock{}
+	store := MemoryStore.new(
+		ttl: time.hour
+		now: clock_fn(clock)
+	)
+	app := session_app(store, Opts{})!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	client.set_cookie('vix_session', 'attacker-chosen-id')
+	assert client.get('/new').text() == 'new'
+	set := client.get('/set_user')
+	cookies := set.cookies()
+	assert cookies.len == 1, 'expected one cookie, got ${cookies.len}'
+	assert cookies[0].value != 'attacker-chosen-id', 'the server must not reuse the forged id'
+	assert client.get('/me').text() == '42'
 }
 
 fn test_an_expired_cookie_starts_a_new_session() {

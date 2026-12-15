@@ -74,19 +74,26 @@ pub fn new(store Store, opts Opts) vix.Middleware {
 	return fn [store, opts, cookie] (next vix.Handler) vix.Handler {
 		return fn [store, opts, cookie, next] (mut c vix.Ctx) ! {
 			raw := c.req.cookie(opts.name)
+			mut previous := raw
 			mut data := []Entry{}
 			if raw != '' {
-				data = store.load(raw) or { []Entry{} }
+				data = store.load(raw) or {
+					// A cookie the store rejects starts a new session, not a session
+					// under the client-chosen value: saving with `previous` would
+					// let a forged or expired id become the new identity.
+					previous = ''
+					[]Entry{}
+				}
 			}
 			sess := &Session{
-				raw:  raw
+				raw:  previous
 				data: data
 			}
 			c.req.set(state_key, sess)
 			next(mut c)!
 			sets_cookie := sess.dirty || sess.rotated
 			if sets_cookie {
-				value := store.save(raw, sess.data, sess.rotated)!
+				value := store.save(previous, sess.data, sess.rotated)!
 				c.resp.set_cookie(opts.name, value, cookie)!
 			}
 			if raw != '' || sets_cookie {
