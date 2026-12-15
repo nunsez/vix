@@ -299,9 +299,14 @@ fn test_options_on_an_unknown_path_is_a_404() {
 fn test_an_unsupported_method_is_rejected_without_a_handler() {
 	db := &TestDB{}
 	app := app_fixture(db)!
-	resp := app.serve(raw_request('TRACE', '/users'))
+	mut c := Ctx{}
+	app.serve_into(mut c, raw_request('TRACE', '/users'))
+	resp := c.resp.snapshot()
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
+	assert header_value(c.resp.headers, 'Allow') == 'GET, OPTIONS', 'expected Allow on a 405, got ${header_value(c.resp.headers, 'Allow')}'
 	assert db.hits == 0, 'the handler must not run for an unsupported method'
+	missing := app.serve(raw_request('TRACE', '/nope'))
+	assert missing.status == 404, 'an unknown method on an unknown path must be 404, got ${missing.status}'
 }
 
 fn test_a_path_parameter_reaches_the_handler() {

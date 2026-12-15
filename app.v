@@ -993,10 +993,24 @@ fn allow_value(allowed []string) string {
 fn (a &App) dispatch_into(mut c Ctx) ! {
 	method := c.req.method
 	if method == .unknown {
+		mut allowed := []string{}
+		for known in methods {
+			if a.router.trie.match(known, c.req.raw.path).kind == .hit {
+				allowed << known.str()
+			}
+		}
+		if allowed.len == 0 {
+			return fail(
+				status:  404
+				code:    'not_found'
+				message: 'no route for ${c.req.raw.path.bytestr()}'
+			)
+		}
 		return fail(
 			status:  405
 			code:    'method_not_allowed'
 			message: 'unsupported method `${c.req.raw.method.bytestr()}`'
+			allow:   allow_value(allowed)
 		)
 	}
 	c.req.params.clear()
