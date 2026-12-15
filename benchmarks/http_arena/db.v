@@ -153,8 +153,7 @@ fn render_fortunes(fortunes []Fortune) string {
 	for f in fortunes {
 		sb.write_string('<tr><td>')
 		sb.write_decimal(f.id)
-		sb.write_string('</td><td>')
-		sb.write_string(vix.html_escape(f.message))
+		sb.write_string2('</td><td>', vix.html_escape(f.message))
 		sb.write_string('</td></tr>')
 	}
 	sb.write_string('</table></body></html>')
