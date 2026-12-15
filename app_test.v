@@ -681,6 +681,56 @@ fn test_a_405_carries_allow_without_committing_the_block() {
 	assert c.resp.header_custom('X-Mw') == '', 'an uncommitted middleware header must not survive a 405'
 }
 
+struct AppErrorBufferCheck {
+mut:
+	clean bool
+}
+
+fn (mut c AppErrorBufferCheck) record(clean bool) {
+	c.clean = clean
+}
+
+fn test_error_handler_starts_with_a_clean_body_buffer() {
+	check := &AppErrorBufferCheck{}
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.error_handler(fn [check] (mut c Ctx, _ IError) {
+		check.record(c.resp.body_buf.len == 0)
+		c.resp.text('custom')
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/bytes-then-fail', fn (mut c Ctx) ! {
+			c.resp.bytes(fn (mut out []u8) ! {
+				out << 'stale'.bytes()
+			})!
+			return fail(status: 500, code: 'internal', message: 'boom')
+		})!
+	})!
+	resp := app.serve(raw_request('GET', '/bytes-then-fail'))
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+	assert check.clean, 'the error handler must not see the failed handler body buffer'
+}
+
+fn test_on_status_restores_the_content_type_flag_after_a_panic() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/ok', fn (mut c Ctx) ! {
+			c.resp.text('ok')
+		})!
+	})!
+	app.on_status(fn (mut c Ctx) {
+		c.resp.append_header(.content_type, 'application/custom') or {}
+		panic('hook boom')
+	})
+	mut c := Ctx{}
+	app.serve_into(mut c, raw_request('GET', '/ok'))
+	assert !c.resp.content_type_is_set(), 'the panicking hook left the content type flag set'
+	assert c.resp.content_type == content_type_text, c.resp.content_type
+}
+
 // AppStatusLog records the order in which the `on_status` hooks ran.
 struct AppStatusLog {
 mut:

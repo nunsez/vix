@@ -179,6 +179,7 @@ pub fn (mut c Ctx) render_error(err IError) {
 	out := render(err, accept: accept, env: env, req: page)
 	c.resp.status = out.status
 	c.resp.body = out.body
+	c.resp.body_buf.clear()
 	c.resp.content_type = out.content_type
 }
 

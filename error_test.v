@@ -162,6 +162,16 @@ fn test_render_unknown_error_becomes_500() {
 	assert !response_text(prod).contains('boom')
 }
 
+fn test_render_error_clears_the_reusable_body_buffer() {
+	mut c := Ctx{}
+	c.resp.bytes(fn (mut out []u8) ! {
+		out << 'stale bytes'.bytes()
+	})!
+	assert c.resp.body_buf.len == 11
+	c.render_error(fail(status: 500, code: 'internal', message: 'boom'))
+	assert c.resp.body_buf.len == 0, 'an error render must clear the stale body buffer'
+}
+
 fn test_render_error_writes_the_context() {
 	mut c := Ctx{}
 	c.resp.append_header_custom('X-Stale', 'from the chain') or {}

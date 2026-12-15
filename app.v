@@ -854,6 +854,7 @@ fn (a &App) status_guarded(mut c Ctx) {
 	body := c.resp.body
 	body_buf := if body is Bytes { c.resp.body_buf.clone() } else { []u8{} }
 	ct := c.resp.content_type
+	ct_set := c.resp.content_type_set
 	headers := c.resp.headers.clone()
 	committed := c.resp.committed
 	defer {
@@ -865,6 +866,7 @@ fn (a &App) status_guarded(mut c Ctx) {
 				c.resp.body_buf = body_buf
 			}
 			c.resp.content_type = ct
+			c.resp.content_type_set = ct_set
 			c.resp.headers = headers
 			c.resp.committed = committed
 		}
@@ -890,6 +892,7 @@ fn (a &App) fail_response(mut c Ctx, err IError) {
 	c.resp.headers.trim(c.resp.committed)
 	c.resp.content_type_set = false
 	c.resp.body = Text{}
+	c.resp.body_buf.clear()
 	c.resp.content_type = ''
 	c.resp.status = if err is HttpError { err.status } else { 500 }
 	a.error_guarded(mut c, err)
@@ -922,6 +925,7 @@ fn (a &App) panic_response(mut c Ctx, msg string) {
 			c.resp.headers.trim(c.resp.committed)
 			c.resp.status = 500
 			c.resp.body = Text{}
+			c.resp.body_buf.clear()
 			c.resp.content_type = content_type_text
 			c.resp.content_type_set = false
 		}
