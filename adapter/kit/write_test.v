@@ -157,6 +157,16 @@ fn test_write_response_writes_the_binary_type_for_bytes() {
 	assert custom_text.count('Content-Type') == 1, 'expected one Content-Type, got ${custom_text}'
 }
 
+fn test_write_response_treats_a_lowercase_head_as_head() {
+	mut out := []u8{}
+	mut c := vix.Ctx{}
+	c.resp.text('hello')
+	write_response(mut out, &c, 'head'.bytes())
+	text := out.bytestr()
+	assert text.contains('Content-Length: 5\r\n'), 'expected the length, got ${text}'
+	assert text.ends_with('\r\n\r\n'), 'expected no body for lowercase head, got ${text}'
+}
+
 fn test_write_response_writes_content_length_once() {
 	mut out := []u8{}
 	mut c := vix.Ctx{}

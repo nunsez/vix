@@ -242,11 +242,12 @@ pub fn bodyless(status int) bool {
 }
 
 // is_head reports whether the request method is HEAD without allocating a string
-// for every response.
+// for every response. Like the router's method mapping it ignores ASCII case, so a
+// lowercase `head` still gets HEAD semantics.
 @[inline]
 pub fn is_head(method []u8) bool {
-	return method.len == 4 && method[0] == `H` && method[1] == `E` && method[2] == `A`
-		&& method[3] == `D`
+	return method.len == 4 && (method[0] | 32) == `h` && (method[1] | 32) == `e`
+		&& (method[2] | 32) == `a` && (method[3] | 32) == `d`
 }
 
 // resolve_content_type picks the `Content-Type` the serializer writes: the value
