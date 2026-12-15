@@ -18,6 +18,30 @@ fn test_the_text_form_is_a_36_character_uuid() {
 	}
 }
 
+@[noinline]
+fn clobber_stack() {
+	mut buf := [8192]u8{}
+	for i in 0 .. buf.len {
+		buf[i] = 0xAA
+	}
+	assert buf[buf.len - 1] == 0xAA
+}
+
+@[noinline]
+fn formatted_on_stack(raw [16]u8) string {
+	return format(raw)
+}
+
+fn test_the_formatted_text_survives_the_format_call() {
+	mut raw := [16]u8{}
+	for i in 0 .. raw.len {
+		raw[i] = u8(i)
+	}
+	id := formatted_on_stack(raw)
+	clobber_stack()
+	assert id == '00010203-0405-0607-0809-0a0b0c0d0e0f', 'expected the formatted id, got "${id}"'
+}
+
 fn test_the_version_and_variant_bits_are_set() {
 	g := new()!
 	id := g.next()
@@ -61,6 +85,11 @@ fn test_a_backwards_clock_does_not_move_the_timestamp_back() {
 	stdatomic.store_u64(&g.last_ms, ahead)
 	id := g.next()
 	assert timestamp_ms(id) >= i64(ahead), 'expected the held timestamp ${ahead}, got ${timestamp_ms(id)}'
+}
+
+fn test_the_seed_leaves_room_for_the_whole_counter() {
+	g := new()!
+	assert g.base < base_span, 'expected a seed below ${base_span}, got ${g.base}'
 }
 
 fn test_two_generators_differ_in_their_random_bits() {

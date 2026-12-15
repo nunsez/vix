@@ -41,8 +41,14 @@ pub fn new() !&Generator {
 	for i in 0 .. 10 {
 		base = (base << 8) | u128(raw[i])
 	}
+	base &= uuid_mask
+	// Keep the seed below the range where adding a full 64-bit counter would
+	// overflow the 74-bit random field.
+	if base >= base_span {
+		base -= base_span
+	}
 	return &Generator{
-		base: base & ((u128(1) << 74) - 1)
+		base: base
 	}
 }
 
@@ -63,7 +69,7 @@ pub fn (g &Generator) next() string {
 		prev = stdatomic.load_u64(&g.last_ms)
 	}
 	ms := if now > prev { now } else { prev }
-	v := g.base + u128(n)
+	v := (g.base + u128(n)) & uuid_mask
 	rand_a := u16((v >> 62) & 0xFFF)
 	rand_b := u64(v) & ((u64(1) << 62) - 1)
 	mut b := [16]u8{}
@@ -87,6 +93,13 @@ pub fn (g &Generator) next() string {
 }
 
 const hex_chars = '0123456789abcdef'
+
+// uuid_mask is the 74-bit random field: 12 bits of rand_a and 62 bits of rand_b.
+const uuid_mask = (u128(1) << 74) - 1
+
+// base_span is the number of 74-bit seeds that leave room for the whole 64-bit
+// counter without wrapping the field.
+const base_span = (u128(1) << 74) - (u128(1) << 64)
 
 // format writes the 16 bytes as 8-4-4-4-12 hex. The groups are spelled out
 // instead of looped over, so the dashes cost no branch per byte.
@@ -112,7 +125,7 @@ fn format(b [16]u8) string {
 	put_pair(mut out, 30, b[13])
 	put_pair(mut out, 32, b[14])
 	put_pair(mut out, 34, b[15])
-	return unsafe { tos(&out[0], 36) }
+	return out[..].bytestr()
 }
 
 // put_pair writes one byte as two hex characters at `at`.
