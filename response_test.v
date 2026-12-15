@@ -254,6 +254,16 @@ fn test_header_with_a_line_break_is_rejected() {
 	assert c.resp.headers.len == 0
 }
 
+fn test_header_with_a_line_break_in_the_value_is_rejected_by_enum() {
+	mut c := Ctx{}
+	if _ := c.resp.append_header(.etag, 'a\r\nInjected: 1') {
+		assert false, 'a header with a line break must be rejected'
+	} else {
+		assert err.msg().contains('line break'), err.msg()
+	}
+	assert c.resp.headers.len == 0
+}
+
 fn test_transport_headers_are_ignored() {
 	mut c := Ctx{}
 	// Both spellings reach the same check: the enum path and an arbitrary name.
@@ -261,6 +271,9 @@ fn test_transport_headers_are_ignored() {
 	c.resp.append_header(.transfer_encoding, 'chunked')!
 	c.resp.append_header(.connection, 'close')!
 	c.resp.append_header(.date, 'Mon, 01 Jan 2001 00:00:00 GMT')!
+	// A transport header is ignored before the value is validated, because it
+	// never reaches the wire.
+	c.resp.append_header(.content_length, '99\r\nInjected: 1')!
 	c.resp.append_header_custom('content-length', '99')!
 	assert c.resp.headers.len == 0
 }

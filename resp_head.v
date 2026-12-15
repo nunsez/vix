@@ -11,7 +11,8 @@ import strings
 // append_header adds a response header. Repeated names are kept in order, which
 // is what `Set-Cookie` needs; use `set_header` to replace instead. A header the
 // transport owns (`Content-Length`, `Transfer-Encoding`, `Connection`, `Date`)
-// is ignored, since the adapter writes its own framing and clock.
+// is ignored before its value is validated, since the adapter writes its own
+// framing and clock.
 //
 // Prefer this over `append_header_custom`: the enum form checks the transport
 // headers and `Content-Type` by comparing the value, while the string form folds
@@ -160,15 +161,16 @@ pub fn (c &Response) content_type_is_set() bool {
 }
 
 // write_named_header validates and writes one header whose name the enum spells.
-// The transport filter and the `Content-Type` flag are value comparisons here,
+// The name is a compile-time constant, so only the value can carry a line break;
+// the transport filter and the `Content-Type` flag are value comparisons here,
 // where the string form needs a case-insensitive fold for each of them.
 fn (mut c Response) write_named_header(name HeaderName, value string, replace bool) ! {
-	raw := name.str()
-	if !valid_response_header(raw, value) {
-		return error('response header "${raw}" contains a line break')
-	}
 	if transport_header_name(name) {
 		return
+	}
+	raw := name.str()
+	if !valid_header_value(value) {
+		return error('response header "${raw}" contains a line break')
 	}
 	if name == .content_type {
 		c.content_type_set = true
@@ -300,8 +302,13 @@ fn header_name_matches(buf []u8, at int, end int, name string) bool {
 // `\r\n` in either one is response splitting, and this is the only place that
 // sees a header before it reaches the socket.
 fn valid_response_header(name string, value string) bool {
-	return !name.contains('\r') && !name.contains('\n') && !value.contains('\r')
-		&& !value.contains('\n')
+	return !name.contains('\r') && !name.contains('\n') && valid_header_value(value)
+}
+
+// valid_header_value rejects a value that contains a line break. A header name
+// from `HeaderName` is a compile-time constant, so only the value needs the scan.
+fn valid_header_value(value string) bool {
+	return !value.contains('\r') && !value.contains('\n')
 }
 
 // transport_header reports whether the adapter owns the header, so a value a
