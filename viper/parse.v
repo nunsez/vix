@@ -236,6 +236,8 @@ mut:
 	scanned int // offset up to which `line` was searched for a newline
 	left    int // payload bytes of the current chunk still to move
 	stage   ChunkStage
+	count   int // header lines counted against the limit: head plus trailers
+	size    int // header bytes counted against the limit: head plus trailers
 }
 
 // new_chunked returns a decoder for a body that starts at `at` in the buffer.
@@ -247,6 +249,16 @@ fn new_chunked(at int) Chunked {
 		line:    at
 		scanned: at
 	}
+}
+
+// new_chunked_after_head returns a decoder whose trailer budget continues from the
+// header block the request already sent, so a trailer cannot add lines or bytes
+// beyond the same limit.
+fn new_chunked_after_head(at int, count int, size int) Chunked {
+	mut c := new_chunked(at)
+	c.count = count
+	c.size = size
+	return c
 }
 
 // find_byte returns the offset of `b` in `buf[from..to]`, or -1. It is the search of
@@ -285,7 +297,8 @@ fn parse_request(buf []u8, mut raw vix.RawRequest, limits vix.Limits) !int {
 	mut body_end := cursor.body_at
 	mut consumed := cursor.body_at
 	if cursor.chunked != 0 {
-		chunked := chunk_feed(new_chunked(cursor.body_at), buf, limits)!
+		chunked := chunk_feed(new_chunked_after_head(cursor.body_at, cursor.count,
+			cursor.body_at - 2 - cursor.headers_at), buf, limits)!
 		if chunked.stage != .done {
 			return bad_request('the chunked body is truncated')
 		}
@@ -382,6 +395,13 @@ fn chunk_feed(decoder Chunked, buf []u8, limits vix.Limits) !Chunked {
 					return bad_request('a chunk trailer does not end with a CRLF')
 				}
 				empty := nl - 1 == c.line
+				if !empty {
+					c.count++
+					c.size += nl + 1 - c.line
+					if err := limits.check_headers(c.count, c.size) {
+						return err
+					}
+				}
 				c.read = nl + 1
 				c.line = c.read
 				c.scanned = c.read

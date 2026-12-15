@@ -424,7 +424,8 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 		mut consumed := c.scan.body_at
 		if c.scan.chunked {
 			if !c.chunk_ready {
-				c.chunk = new_chunked(c.scan.body_at)
+				c.chunk = new_chunked_after_head(c.scan.body_at, c.scan.count,
+					c.st.raw.headers.len)
 				c.chunk_ready = true
 			}
 			c.chunk = chunk_feed(c.chunk, c.read[..c.filled], w.srv.limits) or {

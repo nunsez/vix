@@ -301,6 +301,18 @@ fn test_an_incomplete_head_is_refused() {
 	assert refused_status('', default_limits()) == 400
 }
 
+fn test_trailers_count_against_the_header_limits() {
+	count_limits := limits_with(1 << 20, 3, 64 << 10)
+	one := 'POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: 1\r\n\r\n'
+	two := 'POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n'
+	assert refused_status(one, count_limits) == 0, 'the first trailer fits the count budget'
+	assert refused_status(two, count_limits) == 431, 'a trailer over the count budget must be refused'
+	size_limits := limits_with(1 << 20, 100, 48)
+	assert refused_status(one, size_limits) == 0, 'the first trailer fits the size budget'
+	big := 'POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: ${'a'.repeat(100)}\r\n\r\n'
+	assert refused_status(big, size_limits) == 431, 'a trailer over the size budget must be refused'
+}
+
 fn test_a_body_over_the_limit_is_refused() {
 	limits := limits_with(4, 100, 64 << 10)
 	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\n0123456789',
