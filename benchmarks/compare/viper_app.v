@@ -51,5 +51,5 @@ fn main() {
 		)!
 	})!
 	app.listen(addr)
-	viper.serve(mut app) or { panic(err.msg()) }
+	app.run(viper.new()) or { panic(err.msg()) }
 }

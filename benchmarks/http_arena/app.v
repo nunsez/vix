@@ -230,7 +230,7 @@ fn main() {
 	max_conns := env_int('MAX_CONNS', 0)
 	read_buffer := env_int('READ_BUFFER', 0)
 	app.configure(addr: addr, workers: workers)
-	viper.serve(mut app, max_conns: max_conns, read_buffer: read_buffer) or {
+	app.run(viper.new(max_conns: max_conns, read_buffer: read_buffer)) or {
 		eprintln(err.msg())
 		exit(1)
 	}
