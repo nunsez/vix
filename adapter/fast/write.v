@@ -269,12 +269,20 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 		content_type: kit.resolve_content_type(c.resp.headers, c.resp.content_type_or(c.resp.content_type),
 			content_type_binary)
 		date:         date
-		chunked:      !kit.bodyless(c.resp.status)
+		chunked:      close
 		close:        close
 	}
 	if !close {
 		kit.arena_leave(arena)
 		kit.write_head(mut out, head)
+		return
+	}
+	if req.client_conn_fd <= 0 {
+		kit.arena_leave(arena)
+		mut fail := vix.Ctx{}
+		fail.resp.status = 500
+		fail.resp.text('the stream has no connection')
+		kit.write_response_dated(mut out, &fail, method, date)
 		return
 	}
 	ctl.takeover_mode = .manual

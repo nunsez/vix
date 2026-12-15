@@ -1333,10 +1333,22 @@ fn test_write_stream_keeps_the_head_for_head() {
 		w.write('never'.bytes())!
 	}), 'HEAD'.bytes(), req, mut ctl, unsafe { nil })
 	text := out.bytestr()
-	assert text.contains('Transfer-Encoding: chunked\r\n'), 'expected the GET framing, got ${text}'
-	assert !text.contains('Content-Length'), 'expected no length, got ${text}'
+	assert !text.contains('Transfer-Encoding'), 'expected no framing for HEAD, got ${text}'
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
 	assert !text.contains('Connection: close'), 'expected a reusable connection, got ${text}'
+	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
+}
+
+fn test_write_stream_refuses_a_response_without_a_connection() {
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	mut req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
+	req.client_conn_fd = -1
+	write_stream_simple(mut out, stream_resp(fn (mut w io.Writer) ! {
+		w.write('never'.bytes())!
+	}), 'GET'.bytes(), req, mut ctl, unsafe { nil })
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${text}'
 	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
 }
 
