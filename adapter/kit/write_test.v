@@ -163,6 +163,17 @@ fn test_write_response_omits_the_length_for_no_content() {
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
 }
 
+fn test_write_response_omits_the_length_for_informational_and_205() {
+	for status in [100, 101, 199, 205] {
+		mut out := []u8{}
+		write_simple(mut out, with_status(text_resp('hello'), status), 'GET'.bytes())
+		text := out.bytestr()
+		assert !text.contains('Content-Length'), '${status}: expected no Content-Length, got ${text}'
+		assert !text.contains('Transfer-Encoding'), '${status}: expected no Transfer-Encoding, got ${text}'
+		assert text.ends_with('\r\n\r\n'), '${status}: expected no body, got ${text}'
+	}
+}
+
 // test_write_response_drops_the_transport_headers proves the serializer owns framing
 // and connection lifetime: a handler value for `Content-Length`,
 // `Transfer-Encoding` or `Connection` never reaches the wire, so a response cannot

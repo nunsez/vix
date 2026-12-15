@@ -86,7 +86,8 @@ fn write_response_interpolated(mut out []u8, c &vix.Ctx, method []u8) {
 		else { '' }
 	}
 	status := c.resp.status
-	bodyless := status == 204 || status == 304
+	bodyless := (status >= 100 && status < 200) || status == 204 || status == 205
+		|| status == 304
 	out << 'HTTP/1.1 ${status} ${reason(status)}\r\n'.bytes()
 	out << c.resp.headers
 	content_type := c.resp.content_type_or(c.resp.content_type)

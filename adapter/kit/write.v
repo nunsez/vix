@@ -61,9 +61,9 @@ pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) 
 		date:         date
 		length:       i64(body_len)
 	}
-	// A 204 and a 304 are terminated by the header section and must not carry a
-	// body. The check is on the final status, so a replacement response keeps its
-	// own framing.
+	// A 1xx, 204, 205 and 304 are terminated by the header section and must not
+	// carry a body. The check is on the final status, so a replacement response
+	// keeps its own framing.
 	with_body := !bodyless(c.resp.status) && !is_head(method)
 	// One pass: the header block is already a byte slice, so the only unknown is
 	// the fixed part of the head — the status line, the framing and the closing
@@ -226,11 +226,12 @@ pub fn decimal_len(n i64) int {
 	return sign + count
 }
 
-// bodyless reports whether the status is terminated by the header section: a 204
-// and a 304 carry neither a body nor a framing header.
+// bodyless reports whether the status is terminated by the header section: a 1xx,
+// 204, 205 and 304 carry neither a body nor a framing header.
 @[inline]
 pub fn bodyless(status int) bool {
-	return status == 204 || status == 304
+	return (status >= 100 && status < 200) || status == 204 || status == 205
+		|| status == 304
 }
 
 // is_head reports whether the request method is HEAD without allocating a string
