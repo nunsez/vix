@@ -169,8 +169,9 @@ static int viper_framing_header(const unsigned char *buf, int start, int end, in
         long long n = 0;
         for (i = vs; i < ve; i++) {
             if (buf[i] < '0' || buf[i] > '9') return VIPER_E_LENGTH_NOT_NUMBER;
-            n = n * 10 + (buf[i] - '0');
-            if (n > (1LL << 62)) return VIPER_E_BODY_SIZE;
+            long long digit = buf[i] - '0';
+            if (n > ((1LL << 62) - digit) / 10) return VIPER_E_BODY_SIZE;
+            n = n * 10 + digit;
         }
         if (h->length >= 0 && h->length != n) return VIPER_E_LENGTH_DISAGREE;
         h->length = n;

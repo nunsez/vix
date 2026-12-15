@@ -258,6 +258,18 @@ fn test_a_malformed_content_length_is_refused() {
 		default_limits()) == 413
 }
 
+fn test_an_overflowing_content_length_is_refused() {
+	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 46116860184273879040\r\n\r\n',
+		default_limits()) == 413
+}
+
+fn test_an_overflowing_chunk_size_is_refused() {
+	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000000\r\n',
+		default_limits()) == 413
+	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n',
+		default_limits()) == 413
+}
+
 fn test_a_transfer_encoding_that_is_not_chunked_is_refused() {
 	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n',
 		default_limits()) == 501

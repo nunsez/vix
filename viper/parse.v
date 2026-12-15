@@ -409,14 +409,14 @@ fn parse_chunk_size(line []u8) !i64 {
 		if digit == 255 {
 			break
 		}
-		size = size * 16 + i64(digit)
-		if size > max_length {
+		if size > max_length / 16 || (size == max_length / 16 && i64(digit) > max_length % 16) {
 			return vix.fail(
 				status:  413
 				code:    'payload_too_large'
 				message: 'a chunk declares more than ${max_length} bytes'
 			)
 		}
+		size = size * 16 + i64(digit)
 		digits++
 		at++
 	}

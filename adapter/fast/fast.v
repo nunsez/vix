@@ -421,17 +421,19 @@ fn dechunk(mut body []u8) !int {
 // extension and a CRLF; a size larger than the body itself is a malformed
 // request, not a length to allocate for.
 fn chunk_size(body []u8, at int) !(int, int) {
-	mut size := 0
+	mut size := u64(0)
+	limit := u64(body.len)
 	mut pos := at
 	for pos < body.len {
 		digit := url.hex_val(body[pos])
 		if digit == 255 {
 			break
 		}
-		size = size * 16 + int(digit)
-		if size > body.len {
+		d := u64(digit)
+		if limit < d || size > (limit - d) / 16 {
 			return error('chunk size exceeds the body')
 		}
+		size = size * 16 + d
 		pos++
 	}
 	if pos == at {
@@ -443,7 +445,7 @@ fn chunk_size(body []u8, at int) !(int, int) {
 	if pos + 1 >= body.len || body[pos + 1] != `\n` {
 		return error('chunk size without a CRLF')
 	}
-	return size, pos + 2
+	return int(size), pos + 2
 }
 
 // line_end returns the offset of the `\n` that ends the line starting at `from`,

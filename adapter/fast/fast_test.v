@@ -1006,6 +1006,13 @@ fn test_dechunk_rejects_a_truncated_chunk() {
 	assert failed, 'expected a truncated chunk to be an error'
 }
 
+fn test_dechunk_rejects_an_overflowing_chunk_size() {
+	mut body := '10000000000000000\r\nx\r\n'.bytes()
+	mut failed := false
+	dechunk(mut body) or { failed = true }
+	assert failed, 'expected an overflowing chunk size to be an error'
+}
+
 fn test_write_file_sends_the_path_and_its_length() {
 	path := temp_file('body.txt', 'hello')!
 	defer {
