@@ -616,6 +616,16 @@ fn test_a_higher_quality_wins_regardless_of_the_order() {
 	assert refused.header(.content_encoding) == '', 'q=0 refuses every coding'
 }
 
+fn test_quality_parameter_ignores_case_and_whitespace() {
+	dir := fixture()
+	app := static_app('', root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!
+	mut client := test.new(app)
+	for header in ['aa;Q=0, bb;q=0.5', 'aa; q = 0, bb;q=0.5', 'aa ; Q = 0.0 , bb;q=0.5'] {
+		r := client.header(.accept_encoding, header).get('/big.css')
+		assert r.header(.content_encoding) == 'bb', '${header}: expected bb, got "${r.header(.content_encoding)}"'
+	}
+}
+
 fn test_an_explicit_entry_beats_a_wildcard() {
 	dir := fixture()
 	app := static_app('', root: dir, encoders: [tagged_encoder('aa'), tagged_encoder('bb')])!

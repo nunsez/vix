@@ -802,8 +802,18 @@ fn encoding_quality(header string, start int, end int) f32 {
 		param_end := pos
 		pos++ // the semicolon, or one past the end
 		p_start, p_end := accept_trim(header, param_start, param_end)
-		if p_end - p_start >= 2 && header[p_start] == `q` && header[p_start + 1] == `=` {
-			return f32(strconv.atof64(header.substr_unsafe(p_start + 2, p_end)) or { 1.0 })
+		if p_end - p_start >= 1 && (header[p_start] == `q` || header[p_start] == `Q`) {
+			mut j := p_start + 1
+			for j < p_end && (header[j] == ` ` || header[j] == `\t`) {
+				j++
+			}
+			if j < p_end && header[j] == `=` {
+				j++
+				for j < p_end && (header[j] == ` ` || header[j] == `\t`) {
+					j++
+				}
+				return f32(strconv.atof64(header.substr_unsafe(j, p_end)) or { 1.0 })
+			}
 		}
 	}
 	return 1
