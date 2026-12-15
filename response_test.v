@@ -183,6 +183,16 @@ fn test_ctx_sse_sets_the_event_headers() {
 	assert run_producer(c.resp.snapshot()) == 'data: x\n\n'
 }
 
+fn test_sse_replaces_an_existing_content_type() {
+	mut c := Ctx{}
+	c.resp.append_header(.content_type, 'application/json')!
+	c.resp.sse(fn (mut w io.Writer) ! {})!
+	values := c.resp.header_values(.content_type)
+	assert values.len == 1, 'expected one Content-Type, got ${values}'
+	assert values[0] == 'text/event-stream', 'expected text/event-stream, got "${values[0]}"'
+}
+
+// Recorder is the `io.Writer` of this file: it records what a producer writes,
 // Recorder is the `io.Writer` of this file: it records what a producer writes,
 // so a builder is checked without an adapter.
 struct Recorder {

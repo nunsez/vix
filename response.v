@@ -349,7 +349,7 @@ pub fn (mut c Response) sse_events(produce SSEProducer) ! {
 // other proxy ignores an unknown header, so it is always written instead of
 // being an option a deployment forgets.
 fn (mut c Response) sse_headers() ! {
-	c.append_header(.content_type, content_type_events)!
+	c.set_header(.content_type, content_type_events)!
 	c.append_header(.cache_control, 'no-cache')!
 	c.append_header_custom('X-Accel-Buffering', 'no')!
 	c.content_type = ''
