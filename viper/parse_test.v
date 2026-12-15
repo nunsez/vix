@@ -275,6 +275,10 @@ fn test_a_transfer_encoding_that_is_not_chunked_is_refused() {
 		default_limits()) == 501
 	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, gzip\r\n\r\n',
 		default_limits()) == 501
+	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n',
+		default_limits()) == 501
+	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n',
+		default_limits()) == 501
 }
 
 fn test_a_truncated_chunked_body_is_refused() {

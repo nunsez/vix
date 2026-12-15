@@ -94,20 +94,14 @@ static inline int viper_has_token(const unsigned char *p, int n, const char *tok
     return 0;
 }
 
-// viper_last_coding_chunked reports whether the last transfer coding the value
-// names is `chunked`: a body is chunked only when the final coding is.
-static inline int viper_last_coding_chunked(const unsigned char *p, int n) {
+// viper_only_chunked_coding reports whether the value names exactly `chunked`.
+// This transport does not decode any other transfer coding, so a value such as
+// `gzip, chunked` must be refused instead of handing the gzip bytes to the
+// handler as the body.
+static inline int viper_only_chunked_coding(const unsigned char *p, int n) {
     int start = 0, stop = n;
     while (start < stop && (p[start] == ' ' || p[start] == '\t')) start++;
     while (stop > start && (p[stop - 1] == ' ' || p[stop - 1] == '\t')) stop--;
-    int i, comma = -1;
-    for (i = start; i < stop; i++) {
-        if (p[i] == ',') comma = i;
-    }
-    if (comma >= 0) {
-        start = comma + 1;
-        while (start < stop && (p[start] == ' ' || p[start] == '\t')) start++;
-    }
     return stop - start == 7 && viper_ci_eq(p + start, "chunked", 7);
 }
 
@@ -177,7 +171,7 @@ static int viper_framing_header(const unsigned char *buf, int start, int end, in
         h->length = n;
         if (n > max_body) return VIPER_E_BODY_SIZE;
     } else if (nlen == 17 && viper_ci_eq(buf + start, "transfer-encoding", 17)) {
-        if (!viper_last_coding_chunked(buf + colon + 1, end - colon - 1)) {
+        if (h->chunked || !viper_only_chunked_coding(buf + colon + 1, end - colon - 1)) {
             return VIPER_E_TRANSFER_CODING;
         }
         h->chunked = 1;
