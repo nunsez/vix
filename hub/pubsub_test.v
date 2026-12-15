@@ -338,6 +338,36 @@ fn test_post_runs_a_closure_on_the_loop() ! {
 	assert got, 'the posted closure did not run'
 }
 
+struct PubShutdownCount {
+mut:
+	count int
+}
+
+fn (mut s PubShutdownCount) hit() {
+	s.count++
+}
+
+fn test_on_shutdown_runs_once_for_a_connection_that_outlives_the_timeout() ! {
+	mut h := new(close_timeout: 50 * time.millisecond)!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	shutdowns := &PubShutdownCount{}
+	h.attach(pair.pub_conn(), Handler{
+		on_shutdown: fn [shutdowns] (mut c Client) {
+			shutdowns.hit()
+			c.write([]u8{len: 900 * 1024}) or {}
+		}
+	})!
+	h.drain_close()!
+	h.close()
+	assert shutdowns.count == 1, 'expected one on_shutdown call, got ${shutdowns.count}'
+}
+
 fn test_on_shutdown_writes_before_the_close_handshake() ! {
 	mut h := new(close_timeout: 100 * time.millisecond)!
 	defer {

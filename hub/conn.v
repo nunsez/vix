@@ -67,18 +67,19 @@ pub mut:
 	// writes it.
 	data voidptr
 mut:
-	hub           &Hub = unsafe { nil }
-	conn          Conn
-	handler       Handler
-	topics        []string
-	state         ConnState = .open
-	read_buf      []u8
-	lock          sync.Mutex
-	queue         [][]u8
-	pending       int
-	queued        bool
-	shutdown_sent bool
-	timer_armed   bool
+	hub               &Hub = unsafe { nil }
+	conn              Conn
+	handler           Handler
+	topics            []string
+	state             ConnState = .open
+	read_buf          []u8
+	lock              sync.Mutex
+	queue             [][]u8
+	pending           int
+	queued            bool
+	shutdown_sent     bool
+	shutdown_notified bool
+	timer_armed       bool
 }
 
 // write appends a copy of `data` to the connection's output queue and wakes the

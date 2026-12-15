@@ -243,6 +243,13 @@ fn (mut h Hub) call_tick(mut c Client) bool {
 // call_shutdown runs `on_shutdown` under a recover frame. A panic there is logged
 // and the connection still closes.
 fn (mut h Hub) call_shutdown(mut c Client) {
+	c.lock.lock()
+	if c.shutdown_notified {
+		c.lock.unlock()
+		return
+	}
+	c.shutdown_notified = true
+	c.lock.unlock()
 	defer {
 		if msg := recover() {
 			eprintln('hub: on_shutdown panicked: ${msg}')
