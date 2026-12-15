@@ -589,12 +589,15 @@ fn (mut w Worker) fail(mut h hub.Hub, mut c LoopConn, code int) {
 	w.error(mut h, mut c, head_failure(code, w.srv.limits))
 }
 
-// error writes a transport answer and ends the connection after it.
+// error writes a transport answer and ends the connection after it. When the
+// socket cannot take the answer at once, the closing flag leaves it in the
+// output buffer and `on_write` flushes it before finishing the connection.
 fn (mut w Worker) error(mut h hub.Hub, mut c LoopConn, err vix.HttpError) {
 	write_error(mut c.out, err, w.date.cached())
 	c.closing = true
-	w.flush(mut h, mut c)
-	w.finish(mut h, mut c)
+	if w.flush(mut h, mut c) {
+		w.finish(mut h, mut c)
+	}
 }
 
 // finish releases a connection: it leaves the loop, the socket closes and the

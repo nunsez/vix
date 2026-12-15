@@ -42,6 +42,9 @@ fn socket_app() !&vix.App {
 		r.post('/echo', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.body_str()!)
 		})!
+		r.get('/big', fn (mut c vix.Ctx) ! {
+			c.resp.text('x'.repeat(1024 * 1024))
+		})!
 		r.get('/slow', fn (mut c vix.Ctx) ! {
 			time.sleep(150 * time.millisecond)
 			c.resp.text('slow')
@@ -264,6 +267,11 @@ fn responses(text string, with_body bool) ![]Response {
 			body: text[start..start + length]
 		}
 		at = start + length
+		if !with_body {
+			// A HEAD response carries no body to skip, so the bytes after its head
+			// belong to the next response and must not be parsed as this one.
+			break
+		}
 	}
 	return out
 }
@@ -466,6 +474,26 @@ fn test_max_conns_is_enforced_for_simultaneous_accepts() {
 	slow.close()
 	assert served == 1, 'expected exactly one extra connection served, got ${served}'
 	assert refused == n - 1, 'expected ${n - 1} refusals, got ${refused}'
+	t.stop()!
+}
+
+fn test_an_error_response_survives_backpressure() {
+	app := socket_app()!
+	limits := vix.Limits{
+		max_header_size: 1024
+	}.resolved()
+	t := start_server(app, limits, 1, write_buffer: 1024)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /big HTTP/1.1\r\nHost: a\r\n\r\n')!
+	// Let the large response fill the socket send buffer while the peer is not
+	// reading, then make the parser refuse the next request. The refusal is
+	// queued behind the pending bytes and must survive until the peer drains them.
+	time.sleep(20 * time.millisecond)
+	big_header := 'a'.repeat(2048)
+	c.write('GET /hello HTTP/1.1\r\nHost: a\r\nX-Big: ${big_header}\r\n\r\n') or {}
+	text := c.read_to_end()
+	assert text.contains('431 Request Header Fields Too Large'), 'the 431 response was lost under backpressure'
+	c.close()
 	t.stop()!
 }
 

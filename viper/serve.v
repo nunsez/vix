@@ -11,10 +11,11 @@ mut:
 	raw vix.RawRequest
 }
 
-// write_error builds the answer a refused request gets: the status and message of
-// `err` and a close, because the framing of the connection is no longer known.
+// write_error appends the answer a refused request gets: the status and message
+// of `err` and a close, because the framing of the connection is no longer known.
+// It appends rather than clears so an answer already queued on a pipelined
+// connection is not lost when the next request is refused.
 fn write_error(mut out []u8, err vix.HttpError, date string) {
-	out.clear()
 	kit.write_head(mut out, kit.Head{
 		status: err.status
 		date:   date
