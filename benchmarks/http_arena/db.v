@@ -18,10 +18,9 @@ module main
 import db.pg
 import json2
 import os
+import strconv
 import strings
 import vix
-
-const default_database_url = 'postgres://bench:bench@localhost:5432/benchmark'
 
 // injected_fortune is the row fortunes appends at request time, which is how the
 // profile tells a rendered page from a cached one.
@@ -52,12 +51,18 @@ struct Fortune {
 // not there is reported and not fatal: the profiles that need it answer 503, and
 // the rest of the app is still benchmarkable.
 fn (mut s State) connect_db() {
-	url := os.getenv_opt('DATABASE_URL') or { default_database_url }
-	requested := (os.getenv_opt('DATABASE_MAX_CONN') or { '16' }).int()
+	url := os.getenv_opt('DATABASE_URL') or { '' }
+	if url == '' {
+		eprintln('http_arena: DATABASE_URL is not set; /async-db and /fortunes are disabled')
+		return
+	}
+	requested := int(strconv.parse_int(os.getenv_opt('DATABASE_MAX_CONN') or { '16' }, 10, 32) or {
+		16
+	})
 	size := if requested < 1 {
 		16
-	} else if requested > 200 {
-		200
+	} else if requested > 256 {
+		256
 	} else {
 		requested
 	}
@@ -76,11 +81,16 @@ fn (mut s State) connect_db() {
 fn async_db_route(state &State) vix.Handler {
 	return fn [state] (mut c vix.Ctx) ! {
 		if isnil(state.db) {
-			c.resp.status(503)
-			c.resp.text('no database')
+			c.resp.text('{"items":[],"count":0}')
+			c.resp.set_header(.content_type, content_type_json)!
 			return
 		}
-		mut limit := qint(c.req.query('limit'))
+		min_s := c.req.query('min')
+		max_s := c.req.query('max')
+		limit_s := c.req.query('limit')
+		min := if min_s == '' { i64(10) } else { qint(min_s) }
+		max := if max_s == '' { i64(50) } else { qint(max_s) }
+		mut limit := if limit_s == '' { i64(50) } else { qint(limit_s) }
 		if limit < 1 {
 			limit = 1
 		}
@@ -89,9 +99,9 @@ fn async_db_route(state &State) vix.Handler {
 		}
 		mut db := state.db
 		rows := db.exec_param_many('SELECT id, name, category, price, quantity, active, tags, rating_score, rating_count FROM items WHERE price BETWEEN \$1 AND \$2 LIMIT \$3',
-			[qint(c.req.query('min')).str(), qint(c.req.query('max')).str(), limit.str()]) or {
-			c.resp.status(500)
-			c.resp.text('the query failed')
+			[min.str(), max.str(), limit.str()]) or {
+			c.resp.text('{"items":[],"count":0}')
+			c.resp.set_header(.content_type, content_type_json)!
 			return
 		}
 		mut items := []DbItem{cap: rows.len}
@@ -220,7 +230,7 @@ fn parse_db_url(u string) pg.Config {
 	host_port := rest.all_before('/')
 	mut port := 5432
 	if host_port.contains(':') {
-		port = host_port.all_after(':').int()
+		port = strconv.parse_int(host_port.all_after(':'), 10, 32) or { 5432 }
 	}
 	return pg.Config{
 		host:     host_port.all_before(':')

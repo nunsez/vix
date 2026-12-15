@@ -16,7 +16,13 @@ const round_trip_cases = [
 	RoundTripCase{'["\\ud83d\\ude80"]', '["🚀"]'},
 ]
 
-@[assert_continues]
+fn test_document_owns_its_values() {
+	mut src := '{"a":1.5,"s":"plain","e":"x\\u0041"}'.bytes()
+	doc := parse(src)!
+	src[0] = `[`
+	assert doc.encode() == '{"a":1.5,"s":"plain","e":"xA"}'
+}
+
 fn test_parse_and_encode_round_trip() {
 	for c in round_trip_cases {
 		doc := parse(c.input.bytes()) or {

@@ -199,21 +199,32 @@ if awk -v t="$DELAY" 'BEGIN { exit !(t >= 0.1 && t < 1.0) }'; then
 else
 	no "GET /delay/100: expected 0.1s <= t < 1s, got ${DELAY}s"
 fi
+DELAY_BODY=$(curl -s "${BASE}/delay/37")
+check 'GET /delay/37 body' 37 "$DELAY_BODY"
+DELAY_CT=$(curl -s -D- -o /dev/null "${BASE}/delay/37" | tr -d '\r' \
+	| awk -F': ' 'tolower($1)=="content-type"{print $2}')
+case "$DELAY_CT" in
+text/plain*) ok "GET /delay/37 Content-Type ($DELAY_CT)" ;;
+*) no "GET /delay/37 Content-Type: expected text/plain, got [$DELAY_CT]" ;;
+esac
 # 50 waits of 100 ms at once must finish in about 100 ms, not 50 x 100 ms: the
 # whole measurement runs in one process, because `time.monotonic()` is not
 # comparable across two of them.
 ELAPSED=$(python3 - "$BASE" <<'PY2'
 import sys, threading, time, urllib.request
 base = sys.argv[1]
+bad = []
 def one():
-    urllib.request.urlopen(f'{base}/delay/100', timeout=10).read()
+    body = urllib.request.urlopen(f'{base}/delay/100', timeout=10).read()
+    if body != b'100':
+        bad.append(body)
 start = time.monotonic()
 threads = [threading.Thread(target=one) for _ in range(50)]
 for t in threads:
     t.start()
 for t in threads:
     t.join()
-print(round(time.monotonic() - start, 3))
+print(round(time.monotonic() - start, 3) if not bad else 'bad body')
 PY2
 )
 if awk -v t="$ELAPSED" 'BEGIN { exit !(t >= 0.1 && t < 1.0) }'; then

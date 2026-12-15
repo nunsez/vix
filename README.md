@@ -180,8 +180,8 @@ field and a file saved to the temp directory.
 For a JSON document whose shape is not known at compile time, `vix.jsondoc` parses it into a
 dynamic `Doc`: `Value.kind`, `len`, `at`, `key`, `value` read it, `Value.swap` changes an
 array in place, and `Doc.encode` writes it back. Numbers keep the exact text they arrived
-in, so `1` stays an integer and `1.0` stays a fraction. The source bytes must outlive the
-document.
+in, so `1` stays an integer and `1.0` stays a fraction. The document owns its values, so the
+input bytes may be reused after `parse`.
 
 ```v
 import vix.jsondoc

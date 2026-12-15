@@ -24,7 +24,6 @@ import db.pg
 import json2
 import os
 import strconv
-import strings
 import vix
 import vix.hub
 import vix.plugin.ws
@@ -53,10 +52,28 @@ struct DatasetItem {
 	rating   Rating
 }
 
-// State is the application state. `dataset` and `prefixes` are written once
-// before the server starts and read by every worker without a lock; `sessions`
-// is touched only by the hub loop, and `db` is a pool that is thread-safe by
-// itself.
+// DatasetOut is one item of the `json-comp` answer, with `total` added for the
+// request's multiplier.
+struct DatasetOut {
+	id       i64
+	name     string
+	category string
+	price    i64
+	quantity i64
+	active   bool
+	tags     []string
+	rating   Rating
+	total    i64
+}
+
+struct DatasetResp {
+	items []DatasetOut
+	count int
+}
+
+// State is the application state. `dataset` is written once before the server
+// starts and read by every worker without a lock; `sessions` is touched only by
+// the hub loop, and `db` is a pool that is thread-safe by itself.
 @[heap]
 struct State {
 mut:
@@ -64,11 +81,15 @@ mut:
 	db       &pg.DB   = unsafe { nil }
 	sessions map[u64]&DelaySession
 	dataset  []DatasetItem
-	prefixes []string
 }
 
 fn qint(s string) i64 {
 	return strconv.parse_int(s, 10, 64) or { 0 }
+}
+
+fn env_int(name string, fallback int) int {
+	raw := os.getenv_opt(name) or { return fallback }
+	return int(strconv.parse_int(raw, 10, 32) or { fallback })
 }
 
 // baseline answers `a + b`, which is the whole of the profile's work.
@@ -97,25 +118,28 @@ fn baseline_post(mut c vix.Ctx) ! {
 }
 
 // json_items is the `json-comp` answer: the first `count` items of the dataset
-// with `total` computed from the request's multiplier.
-//
-// The body is assembled from per-item prefixes written once at startup, so a
-// request serialises one integer per item instead of reflecting over the struct.
+// with `total` computed from the request's multiplier. The body is serialized
+// from the current items on every request, never cached.
 fn (s &State) json_items(count int, m i64) string {
-	mut sb := strings.new_builder(count * 200 + 32)
-	sb.write_string('{"items":[')
+	mut items := []DatasetOut{cap: count}
 	for i in 0 .. count {
-		if i > 0 {
-			sb.write_u8(`,`)
+		it := s.dataset[i]
+		items << DatasetOut{
+			id:       it.id
+			name:     it.name
+			category: it.category
+			price:    it.price
+			quantity: it.quantity
+			active:   it.active
+			tags:     it.tags
+			rating:   it.rating
+			total:    it.price * it.quantity * m
 		}
-		sb.write_string(s.prefixes[i])
-		sb.write_decimal(s.dataset[i].price * s.dataset[i].quantity * m)
-		sb.write_u8(`}`)
 	}
-	sb.write_string('],"count":')
-	sb.write_decimal(i64(count))
-	sb.write_u8(`}`)
-	return sb.str()
+	return json2.encode(DatasetResp{
+		items: items
+		count: count
+	})
 }
 
 fn json_route(state &State) vix.Handler {
@@ -174,16 +198,8 @@ fn build() !&vix.App {
 	dataset := load_dataset(dataset_path) or {
 		return error('http_arena: cannot read the dataset at ${dataset_path}: ${err}')
 	}
-	mut prefixes := []string{cap: dataset.len}
-	for item in dataset {
-		// `json2.encode` ends the object with `}`; the total is written into that
-		// place by `json_items`.
-		encoded := json2.encode(item)
-		prefixes << encoded[..encoded.len - 1] + ',"total":'
-	}
 	mut state := &State{
 		dataset:  dataset
-		prefixes: prefixes
 		sessions: map[u64]&DelaySession{}
 	}
 	mut app := vix.new(state)
@@ -225,9 +241,9 @@ fn main() {
 	_ := json2.decode[[]string]('[]') or { [] }
 	_ := json2.encode(DbResp{})
 	addr := os.getenv_opt('ADDR') or { default_addr }
-	workers := (os.getenv_opt('WORKERS') or { '0' }).int()
-	max_conns := (os.getenv_opt('MAX_CONNS') or { '0' }).int()
-	read_buffer := (os.getenv_opt('READ_BUFFER') or { '0' }).int()
+	workers := env_int('WORKERS', 0)
+	max_conns := env_int('MAX_CONNS', 0)
+	read_buffer := env_int('READ_BUFFER', 0)
 	app.configure(addr: addr, workers: workers)
 	viper.serve(mut app, max_conns: max_conns, read_buffer: read_buffer) or {
 		eprintln(err.msg())

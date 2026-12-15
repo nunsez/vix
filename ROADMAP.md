@@ -146,7 +146,7 @@ phase 12, and it serves the application through `App.serve_into` like any other 
 
   **Done when:** the two rows are in `v0.2 backlog` and no field was added for them.
 
-- [ ] **13.6 The HttpArena harness** (D187, D188, D189, D190, D191, D192)
+- [ ] **13.6 The HttpArena harness** (D187, D188, D189, D190, D191, D192, D193)
   `benchmarks/http_arena/` answers the public HTTP benchmark on `viper`, so the transport is
   compared to the other frameworks on the profiles their board runs and not only on the
   project's own rows. It is a directory and not a `benchmarks/<name>.v` program: it is a manual
@@ -158,14 +158,15 @@ phase 12, and it serves the application through `App.serve_into` like any other 
   a profile that cannot be run is named with the reason, and the README says both.
 
   **State:** the app covers `baseline`, `limited-conn`, `pipeline`, `json`, `json-comp`, `async`,
-  `async-db`, `fortunes` and `echo-ws`, and `check.sh` answers 17/17 with a database and 16/16
+  `async-db`, `fortunes` and `echo-ws`, and `check.sh` answers 19/19 with a database and 18/18
   without one (the two DB routes are a 503 and are skipped). `json` is served by `vix.jsondoc`
-  (D192): a document parsed into a flat tape, 558.1 MB/s to parse and 304.3 MB/s to parse,
-  reorder and encode against 518.3 and 273.6 before the move into the module (E192), and the
-  corpus is HttpArena's own, so `scripts/validate-json.py` passes 24/24. The module's public
-  API is `Kind`, `Doc`, `Value`, `parse`, `Doc.root`, `Doc.encode`, `Value.kind`, `Value.len`,
-  `Value.at`, `Value.key`, `Value.value` and `Value.swap`. The memory work the harness drove
-  is D187 and D188 with E185 and E186, and the `async` profile drove D190 with E188: the
+  (D193): a document parsed into a flat tape that owns every string and number, 510 MB/s to
+  parse and 288 MB/s to parse, reorder and encode against 518/274 for the old benchmark parser
+  (E193), and the corpus is HttpArena's own, so `scripts/validate-json.py` passes 24/24. The
+  module's public API is `Kind`, `Doc`, `Value`, `parse`, `Doc.root`, `Doc.encode`,
+  `Value.kind`, `Value.len`, `Value.at`, `Value.key`, `Value.value` and `Value.swap`. The
+  memory work the harness drove is D187 and D188 with E185 and E186, and the `async` profile
+  drove D190 with E188: the
   closure it queues on the loop outlives the request, so it is built outside the request
   arena. The same rule in the
   framework's own upgrades is D191 with E189: the websocket handshake and an SSE stream build

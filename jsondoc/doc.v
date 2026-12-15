@@ -1,15 +1,16 @@
 module jsondoc
 
 // A dynamic JSON document: a body of unknown structure is parsed into a flat
-// tape, read or changed through `Value`, and written back. Numbers keep the
-// exact span they arrived in, so `1.0` is written back as `1.0` and `1` as `1`;
-// strings with escapes are decoded while parsing and re-escaped only where JSON
-// requires it, while a string without escapes stays a view of the source.
+// tape, read or changed through `Value`, and written back. Every string is
+// decoded and every number's text is copied into the document while parsing, so
+// the document owns its values and `encode` reads nothing from the input bytes.
+// Numbers keep the exact text they arrived in, so `1.0` is written back as `1.0`
+// and `1` as `1`; strings are re-escaped only where JSON requires it.
 //
 // The tape is three flat arrays: a node per value, the child indices of every
-// container, and the decoded bytes of the strings that needed them. Reordering
-// an array swaps indices and never values, so a document is transformed without
-// copying anything, and writing it is one walk of the tape.
+// container, and the owned bytes of strings and numbers. Reordering an array
+// swaps indices and never values, so a document is transformed without copying
+// any value, and writing it is one walk of the tape.
 //
 //	doc := jsondoc.parse('{"a":[1,2.0]}'.bytes())!
 //	root := doc.root()
@@ -32,24 +33,22 @@ pub enum Kind as u8 {
 }
 
 // Node is one JSON value. `off` and `n` are the span of a number or a string in
-// the source, or the run of its children in `kids`; for a decoded string they are
-// its span in `strs`.
+// `strs`, or the run of its children in `kids`.
 struct Node {
 mut:
 	kind Kind
-	// flag is a boolean's value. For a string it says the bytes are in `strs`
-	// rather than in the source.
+	// flag is a boolean's value, or for a string true when its bytes need no
+	// escaping.
 	flag bool
 	off  u32
 	n    u32
 }
 
-// Doc is a parsed JSON document and the source it came from. The source must
-// outlive the document, because numbers and strings without escapes are views
-// into it; `encode` writes the document back as JSON.
+// Doc is a parsed JSON document. It owns the bytes of every string and number,
+// so the input buffer may be reused after `parse`; `encode` writes the document
+// back as JSON.
 pub struct Doc {
 mut:
-	src []u8
 	// root is the index of the document's value. A container's node is added after
 	// its children, so the root is the last node of the tape and not node zero.
 	root  u32
@@ -73,8 +72,7 @@ mut:
 }
 
 // parse reads one strict RFC 8259 JSON document and refuses anything after it.
-// The returned document borrows `src`; the caller keeps the source alive while
-// the document is used.
+// The returned document owns every value and does not borrow `src`.
 pub fn parse(src []u8) !Doc {
 	mut p := Parser{
 		src:   src
@@ -92,7 +90,6 @@ pub fn parse(src []u8) !Doc {
 		return error('trailing bytes at ${p.pos}')
 	}
 	return Doc{
-		src:   src
 		root:  root
 		nodes: p.nodes
 		kids:  p.kids
@@ -275,8 +272,26 @@ fn (mut p Parser) close(kind Kind, mark int, n u32) u32 {
 	})
 }
 
-// string_node parses a string value. One without escapes is a view of the source;
-// one with them is decoded into `strs` and the tape points there.
+// own copies `src[from..to]` into `strs` and returns its span there.
+@[direct_array_access]
+fn (mut p Parser) own(from int, to int) (u32, u32) {
+	off := p.strs.len
+	n := to - from
+	if n > 0 {
+		need := off + n
+		if p.strs.cap < need {
+			unsafe { p.strs.grow_cap(need - p.strs.cap) }
+		}
+		unsafe {
+			vmemcpy(&u8(p.strs.data) + off, &u8(p.src.data) + from, n)
+			p.strs.len = need
+		}
+	}
+	return u32(off), u32(n)
+}
+
+// string_node parses a string value. A string without escapes is copied into
+// `strs` as it is; one with escapes is decoded into `strs`.
 fn (mut p Parser) string_node() !u32 {
 	p.pos++ // the opening quote
 	start := p.pos
@@ -296,10 +311,12 @@ fn (mut p Parser) string_node() !u32 {
 		c := p.src[i]
 		if c == `"` {
 			p.pos = i + 1
+			off, n := p.own(start, i)
 			return p.add(Node{
 				kind: .string
-				off:  u32(start)
-				n:    u32(i - start)
+				flag: true
+				off:  off
+				n:    n
 			})
 		}
 		if c == `\\` {
@@ -357,7 +374,6 @@ fn (mut p Parser) string_escaped(start int, from int) !u32 {
 			}
 			return p.add(Node{
 				kind: .string
-				flag: true
 				off:  u32(off)
 				n:    u32(o - off)
 			})
@@ -491,8 +507,9 @@ fn is_digit(c u8) bool {
 	return c >= `0` && c <= `9`
 }
 
-// number checks the grammar of a number and keeps its span. Nothing is converted:
-// the literal goes back exactly as it arrived, which is what the checker compares.
+// number checks the grammar of a number and copies its text into `strs`. Nothing
+// is converted: the literal goes back exactly as it arrived, which is what the
+// checker compares.
 @[direct_array_access]
 fn (mut p Parser) number() !u32 {
 	start := p.pos
@@ -533,15 +550,16 @@ fn (mut p Parser) number() !u32 {
 		}
 	}
 	p.pos = i
+	off, count := p.own(start, i)
 	return p.add(Node{
 		kind: .number
-		off:  u32(start)
-		n:    u32(i - start)
+		off:  off
+		n:    count
 	})
 }
 
-// Value is one value of a parsed document. It is valid until the document parses
-// again, and its string views are valid while the source bytes are.
+// Value is one value of a parsed document. It is valid until the document is
+// encoded or parsed again; string views into it are valid while the document is.
 pub struct Value {
 	doc &Doc = unsafe { nil }
 	idx u32
@@ -594,8 +612,7 @@ pub fn (v Value) key(i int) string {
 		panic('jsondoc: key(${i}) on a ${n.kind} of ${n.n}')
 	}
 	k := v.doc.nodes[v.doc.kids[n.off + 2 * u32(i)]]
-	base := if k.flag { &u8(v.doc.strs.data) } else { &u8(v.doc.src.data) }
-	return unsafe { tos(base + k.off, int(k.n)) }
+	return unsafe { tos(&u8(v.doc.strs.data) + k.off, int(k.n)) }
 }
 
 // value is the value of member `i` of an object; `i` must be below `len`.
@@ -668,9 +685,9 @@ fn (mut o Out) put_str(s string) {
 // and escaping decoded strings only where JSON requires it.
 pub fn (d &Doc) encode() string {
 	mut o := Out{
-		// A character an escape spells can grow to six bytes, so the source length
-		// is a lower bound; the buffer grows if a document is mostly escapes.
-		buf: []u8{cap: d.src.len + 32}
+		// A character an escape spells can grow to six bytes, so the owned bytes
+		// are a lower bound; the buffer grows if a document is mostly escapes.
+		buf: []u8{cap: d.strs.len * 2 + d.nodes.len * 4 + 32}
 	}
 	d.write_node(mut o, d.root)
 	return o.buf.bytestr()
@@ -687,17 +704,15 @@ fn (d &Doc) write_node(mut o Out, idx u32) {
 			o.put_str(if node.flag { 'true' } else { 'false' })
 		}
 		.number {
-			o.put_ptr(unsafe { &u8(d.src.data) + node.off }, int(node.n))
+			o.put_ptr(unsafe { &u8(d.strs.data) + node.off }, int(node.n))
 		}
 		.string {
 			if node.flag {
-				d.write_string(mut o, unsafe { &u8(d.strs.data) + node.off }, int(node.n))
+				o.put(`"`)
+				o.put_ptr(unsafe { &u8(d.strs.data) + node.off }, int(node.n))
+				o.put(`"`)
 			} else {
-				// A string the parser left alone holds no quote, no backslash and
-				// no control byte, so it needs no escaping.
-				o.put(`"`)
-				o.put_ptr(unsafe { &u8(d.src.data) + node.off }, int(node.n))
-				o.put(`"`)
+				d.write_string(mut o, unsafe { &u8(d.strs.data) + node.off }, int(node.n))
 			}
 		}
 		.array {
@@ -718,11 +733,11 @@ fn (d &Doc) write_node(mut o Out, idx u32) {
 				}
 				key := d.nodes[d.kids[node.off + 2 * j]]
 				if key.flag {
-					d.write_string(mut o, unsafe { &u8(d.strs.data) + key.off }, int(key.n))
+					o.put(`"`)
+					o.put_ptr(unsafe { &u8(d.strs.data) + key.off }, int(key.n))
+					o.put(`"`)
 				} else {
-					o.put(`"`)
-					o.put_ptr(unsafe { &u8(d.src.data) + key.off }, int(key.n))
-					o.put(`"`)
+					d.write_string(mut o, unsafe { &u8(d.strs.data) + key.off }, int(key.n))
 				}
 				o.put(`:`)
 				d.write_node(mut o, d.kids[node.off + 2 * j + 1])

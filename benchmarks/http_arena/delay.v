@@ -26,7 +26,12 @@ import vix.hub
 // connection to the loop for a minute.
 const max_delay_ms = 60_000
 
-const delay_answer = 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok'
+// delay_answer builds the HTTP response with the requested delay as its body,
+// so every request is answered from its own path rather than a fixed body.
+fn delay_answer(ms int) string {
+	body := ms.str()
+	return 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.len}\r\n\r\n${body}'
+}
 
 // DelaySession is one connection on the loop: the bytes of a request that has not
 // arrived whole, the delays of the requests that are waiting, and whether a timer
@@ -66,7 +71,7 @@ fn delay_route(state &State) vix.Handler {
 		} else {
 			// A transport whose connection is not a hub connection cannot be
 			// handed over, so the request is answered now rather than dropped.
-			conn.write(delay_answer.bytes()) or {}
+			conn.write(delay_answer(ms).bytes()) or {}
 			conn.close() or {}
 		}
 	}
@@ -121,8 +126,9 @@ fn (mut s State) fire_delay(mut h hub.Hub, id u64) {
 	if sess.queue.len == 0 {
 		return
 	}
+	ms := sess.queue[0]
 	sess.queue.delete(0)
-	sess.client.write(delay_answer.bytes()) or {
+	sess.client.write(delay_answer(ms).bytes()) or {
 		sess.client.close()
 		return
 	}
