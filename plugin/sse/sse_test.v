@@ -464,7 +464,9 @@ fn wait_listening(addr string, done chan string) !bool {
 	for _ in 0 .. 200 {
 		mut message := ''
 		if done.try_pop(mut message) == .success {
-			return false
+			// The server reports why it stopped; a refusal to start is not a busy
+			// port, and saying so would hide it.
+			return error('the server stopped: ${message}')
 		}
 		mut conn := net.dial_tcp(addr) or {
 			time.sleep(10 * time.millisecond)
