@@ -11,6 +11,53 @@ import vix.hub
 @[heap]
 struct WsState {}
 
+struct WsAttachFailConn {
+mut:
+	closed bool
+}
+
+fn (mut c WsAttachFailConn) read(mut buf []u8) !int {
+	_ = buf
+	return 0
+}
+
+fn (mut c WsAttachFailConn) write(data []u8) !int {
+	return data.len
+}
+
+fn (mut c WsAttachFailConn) close() ! {
+	c.closed = true
+}
+
+fn (mut c WsAttachFailConn) set_read_timeout(_ time.Duration) {}
+
+fn (mut c WsAttachFailConn) set_write_timeout(_ time.Duration) {}
+
+fn (c &WsAttachFailConn) fd() int {
+	return -1
+}
+
+fn test_a_failed_hub_attach_closes_the_detached_connection() ! {
+	mut loop := hub.new()!
+	defer {
+		loop.close()
+	}
+	app := vix.new(&WsState{})
+	app.routes(fn [loop] (mut r vix.Router) ! {
+		r.get('/ws', new(loop, WsHandler{}))!
+	})!
+	mut conn := &WsAttachFailConn{}
+	raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		path:    '/ws'.bytes()
+		headers: 'Host: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'.bytes()
+		conn:    conn
+	}
+	app.serve(raw)
+	loop.poll_once(10 * time.millisecond)!
+	assert conn.closed, 'a failed hub attach must close the detached connection'
+}
+
 fn free_addr() !string {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	addr := listener.addr()!

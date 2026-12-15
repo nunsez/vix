@@ -492,7 +492,11 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 						ws.shutdown()
 					}
 					tick:        tick
-				}) or {}
+				}) or {
+					eprintln('ws: attach failed: ${err.msg()}')
+					mut failed := hub_conn
+					failed.close() or { eprintln('ws: close failed: ${err.msg()}') }
+				}
 			})
 		} else {
 			conn.close() or {}
