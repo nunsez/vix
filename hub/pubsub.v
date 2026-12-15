@@ -73,13 +73,17 @@ pub fn (mut c Client) subscribe(topic string) ! {
 		return error('hub: subscribe on a ${state.str()} connection')
 	}
 	if topic !in c.topics {
-		c.topics << topic
+		// The caller's string may point into a request arena or another
+		// temporary buffer, while the client and the hub keep the topic until
+		// the connection ends.
+		owned := topic.clone()
+		c.topics << owned
 		c.hub.sub_lock.lock()
-		mut ids := c.hub.topics[topic] or { []u64{} }
+		mut ids := c.hub.topics[owned] or { []u64{} }
 		if c.id !in ids {
 			ids << c.id
 		}
-		c.hub.topics[topic] = ids
+		c.hub.topics[owned] = ids
 		c.hub.sub_lock.unlock()
 	}
 	c.lock.unlock()
@@ -110,7 +114,7 @@ pub fn (mut h Hub) publish(topic string, data []u8) {
 		return
 	}
 	h.publishes << Publish{
-		topic: topic
+		topic: topic.clone()
 		data:  data.clone()
 	}
 	os.fd_write(h.wake_write, 'x')

@@ -149,6 +149,35 @@ fn test_unsubscribe_stops_delivery() ! {
 	assert ids[0] == a.id, 'expected the remaining subscriber to be the one that stayed'
 }
 
+fn test_topic_strings_are_copied_by_subscribe_and_publish() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	mut pair := pub_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.attach(pair.pub_conn(), Handler{})!
+	mut subscribe_buf := 'room'.bytes()
+	subscribe_topic := unsafe { (&u8(subscribe_buf.data)).vstring_with_len(subscribe_buf.len) }
+	c.subscribe(subscribe_topic)!
+	for i in 0 .. subscribe_buf.len {
+		subscribe_buf[i] = `x`
+	}
+	assert c.topics[0] == 'room', 'subscribe must copy the topic string'
+	assert 'room' in h.topics, 'the topic map key must be owned by the hub'
+	mut publish_buf := 'room'.bytes()
+	publish_topic := unsafe { (&u8(publish_buf.data)).vstring_with_len(publish_buf.len) }
+	h.publish(publish_topic, 'hello'.bytes())
+	for i in 0 .. publish_buf.len {
+		publish_buf[i] = `x`
+	}
+	assert h.publishes[0].topic == 'room', 'publish must copy the topic string'
+	h.poll_once(10 * time.millisecond)!
+	assert read_n(mut pair.peer, 5)! == 'hello'
+}
+
 fn test_on_open_writes_before_the_loop_watches() ! {
 	mut h := new()!
 	defer {
