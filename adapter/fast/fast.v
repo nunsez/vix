@@ -346,6 +346,10 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 			kit.arena_leave(arena)
 			path := w.scratch.stable_path(arena, served.resp.body.path)
 			write_file(mut out, served, &w.raw, mut ctl, path, date)
+			if ctl.takeover_mode == .manual {
+				w.conn = unsafe { nil }
+				w.raw.conn = vix.Conn(unsafe { nil })
+			}
 			kit.arena_free_after(arena)
 		}
 		vix.Stream {

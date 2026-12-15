@@ -545,6 +545,28 @@ fn test_a_range_request_serves_the_requested_bytes() {
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
+fn test_a_large_range_is_streamed_without_buffering_the_file() {
+	path := temp_file('large-range.bin', 'x'.repeat(128 * 1024))!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	app, addr, done := start_state(vix.Limits{}, &State{
+		file_path: path
+	})!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /file HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-\r\n\r\n')!
+	partial := read_response(mut conn)!
+	assert partial.starts_with('HTTP/1.1 206 Partial Content\r\n'), 'expected a 206, got ${partial[..40]}'
+	assert partial.contains('Content-Range: bytes 0-131071/131072\r\n'), 'expected the whole range, got ${partial}'
+	assert partial.contains('Connection: close\r\n'), 'expected a streamed range to close the connection'
+	assert partial.ends_with('\r\n\r\n' + 'x'.repeat(128 * 1024)), 'expected the whole range body'
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
 // test_a_shutdown_lets_the_running_request_finish is the adapter half of the
 // graceful shutdown: a request that is already running completes, and the
 // listener is closed once the shutdown returns.

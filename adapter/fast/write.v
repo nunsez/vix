@@ -13,6 +13,15 @@ import vix.adapter.kit
 const content_type_binary = 'application/octet-stream'
 const stream_terminator = '0\r\n\r\n'
 
+// range_memory_limit is the largest range body the adapter buffers in memory.
+// A larger range is streamed directly to the socket, because fasthttp can
+// sendfile only from offset zero and buffering an arbitrary range lets one
+// request allocate the size of the file.
+const range_memory_limit = 64 * 1024
+
+// range_chunk_size is the read buffer used while streaming a large range.
+const range_chunk_size = 64 * 1024
+
 // stream_write_timeout bounds one write of a stream. The connection descriptor
 // stays non-blocking, so a client that stops reading cannot hold a worker
 // forever: the timeout turns it into an error the producer sees.
@@ -23,8 +32,9 @@ const stream_write_timeout = 30 * time.second
 // unsatisfiable range is a `416`; a malformed or multi-range header is ignored
 // and the whole file is served. The full file goes to fasthttp as a sendfile
 // (`ResponseControl.file_path`), because the transport always streams a deferred
-// file from offset 0 and has no slice; a partial body is read into the
-// connection buffer instead. The caller passes the path explicitly, because under
+// file from offset 0 and has no slice; a small partial body is read into the
+// connection buffer, while a range over `range_memory_limit` streams directly to
+// the socket and closes the connection. The caller passes the path explicitly, because under
 // `-prealloc` it may have had to copy it off the request arena. A path that cannot
 // be read is a 500, because the handler promised a body the adapter cannot
 // produce; a static middleware decides what a missing file means before the
@@ -49,6 +59,11 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 		rng := parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
 		match rng.kind {
 			.partial {
+				if !kit.is_head(raw.method) && rng.length > range_memory_limit {
+					write_range_stream(mut out, raw, mut ctl, c.resp.headers, resolved_type, rng,
+						size, path, date)
+					return
+				}
 				write_range(mut out, raw.method, c.resp.headers, resolved_type, rng, size, path, date)
 				return
 			}
@@ -132,6 +147,77 @@ fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng
 	}
 	kit.write_head(mut out, head)
 	out << body
+}
+
+// write_range_stream answers a range too large to buffer by writing the head and
+// the file slice straight to the connection in fixed-size pieces. The connection
+// is handed to this function (takeover `.manual`) and closed after the body, so
+// the reactor cannot write a later response ahead of the direct bytes; the head
+// carries `Connection: close` for the same reason. The file is opened before the
+// head is written, so an open failure is still a 500 and not a broken 206.
+fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, headers []u8, content_type string, rng RangeSpec, size i64, path string, date string) {
+	if raw.conn == vix.Conn(unsafe { nil }) {
+		mut fail := vix.Ctx{}
+		fail.resp.status = 500
+		fail.resp.text('the file cannot be read')
+		kit.write_response_dated(mut out, &fail, raw.method, date)
+		return
+	}
+	mut file := os.open(path) or {
+		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
+		mut fail := vix.Ctx{}
+		fail.resp.status = 500
+		fail.resp.text('the file cannot be read')
+		kit.write_response_dated(mut out, &fail, raw.method, date)
+		return
+	}
+	defer {
+		file.close()
+	}
+	last := rng.start + rng.length - 1
+	head := kit.Head{
+		status:       206
+		headers:      headers
+		content_type: content_type
+		extra:        '${vix.HeaderName.content_range.str()}: bytes ${rng.start}-${last}/${size}\r\n'
+		date:         date
+		length:       rng.length
+		close:        true
+	}
+	ctl.takeover_mode = .manual
+	mut conn := raw.conn
+	mut head_bytes := []u8{cap: 512}
+	kit.write_head(mut head_bytes, head)
+	conn.write(head_bytes) or {
+		eprintln('${err_prefix}cannot write a range head: ${err.msg()}')
+		conn.close() or {}
+		return
+	}
+	mut buf := []u8{len: range_chunk_size}
+	mut remaining := rng.length
+	mut offset := rng.start
+	for remaining > 0 {
+		n := if remaining < i64(buf.len) { int(remaining) } else { buf.len }
+		mut chunk := unsafe { buf[..n] }
+		read := file.read_bytes_into(u64(offset), mut chunk) or {
+			eprintln('${err_prefix}cannot read "${path}" bytes ${offset}-${last}: ${err.msg()}')
+			conn.close() or {}
+			return
+		}
+		if read != n {
+			eprintln('${err_prefix}cannot read "${path}" bytes ${offset}-${last}: short read: ${read} of ${n} bytes')
+			conn.close() or {}
+			return
+		}
+		conn.write(chunk) or {
+			eprintln('${err_prefix}cannot write a range body: ${err.msg()}')
+			conn.close() or {}
+			return
+		}
+		offset += i64(read)
+		remaining -= i64(read)
+	}
+	conn.close() or {}
 }
 
 // RangeKind is what a `Range` header asks the adapter for. `none` is also the
