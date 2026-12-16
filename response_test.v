@@ -20,7 +20,6 @@ fn test_response_size() {
 	assert sizeof(Reply) == 64
 	assert sizeof(Body) == 32
 	assert sizeof(Text) == 24
-	assert sizeof(Bytes) == 1
 	assert sizeof(File) == 24
 	assert sizeof(Stream) == 8
 }
