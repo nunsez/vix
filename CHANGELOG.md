@@ -7,7 +7,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
-## [0.2.0] - 2026-12-15
+## [0.2.0] - 2026-12-16
 
 ### Added
 
@@ -49,6 +49,9 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   `ip=…`, and `log_json` adds a `client_ip` key that is always present. It is empty when the
   adapter recorded no peer, which is what an adapter does when the lookup would cost a syscall
   per request.
+- **`App.request_stop()`.** A handler starts a graceful shutdown on a goroutine of its own and
+  returns immediately; `App.stop()` waits for in-flight requests and must be called from outside
+  the request it drains.
 
 ### Changed
 
@@ -88,6 +91,20 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   it before rendering the error. A websocket handshake and an SSE stream copy the values they
   built before the detach, and a closure queued on the hub after the detach survives the
   request.
+- **`viper` framing and limits.** A transfer coding other than `chunked` is refused, repeated
+  `Connection` headers are combined with `close` winning, the read buffer grows to the ceiling
+  without over-allocating, and the request line is included in the header ceiling.
+- **`fast` body and takeover handling.** A chunk larger than the remaining body is rejected
+  instead of copying past the end, and a streamed or ranged takeover lets the reactor close
+  the descriptor instead of closing it twice.
+- **`header_count_upto` no longer counts `0x8a` as a newline.**
+- **Session revocation keys on the decoded signature**, so a non-canonical base64url spelling of
+  a retired signature cannot bypass the revocation check.
+- **`Response.bytes()` defaults `Content-Type` to `application/octet-stream`** on the wire, and
+  `HEAD` detection is case-insensitive like method routing.
+- **Wildcard routes stop at a double slash** instead of spanning an empty segment.
+- **A 405 for an unknown method includes `Allow`.**
+- **`scratch` calls `reset()` on the first use of a newly created slot.**
 
 ## [0.1.0] - 2026-12-12
 

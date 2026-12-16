@@ -114,10 +114,12 @@ fn bench(_ imp.Flow) ! {
 }
 
 // docs renders the API into `bin/docs` and fails when the root module's page is gone.
-// `vix/alias.v` is `module vix` too and vdoc names a page after the module, so the alias
-// overwrites `vix.md` unless `.vdocignore` excludes it; the anchors below are the cheap
-// proof that the page is the root module's and not the alias's empty one.
+// The output directory is cleared first, so a page of a removed module is not left behind
+// in the generated docs. `vix/alias.v` is `module vix` too and vdoc names a page after the
+// module, so the alias overwrites `vix.md` unless `.vdocignore` excludes it; the anchors
+// below are the cheap proof that the page is the root module's and not the alias's empty one.
 fn docs(_ imp.Flow) ! {
+	os.rmdir_all('bin/docs') or {}
 	imp.system_args(['v', 'doc', '-m', '-f', 'md', '-o', 'bin/docs', '.'])!
 	page := os.read_file('bin/docs/vix.md') or {
 		return error('bin/docs/vix.md was not generated: ${err}')

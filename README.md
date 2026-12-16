@@ -558,7 +558,8 @@ app.routes(fn [workers] (mut r vix.Router) ! {
 		workers.submit(fn [db, id] () ! {
 			db.send_welcome(id)!
 		}) or { return vix.fail(status: 503, code: 'busy') }
-		c.resp.status(202).text('queued')
+		c.resp.status(202)
+		c.resp.text('queued')
 	})!
 })!
 ```
@@ -566,8 +567,11 @@ app.routes(fn [workers] (mut r vix.Router) ! {
 `submit` never waits: a full queue is an error, which is the backpressure — answer 503, or drop the
 job, but do not grow the process. A job that panics or returns an error is logged and the worker
 takes the next one. `App.stop` closes the pool after the requests have drained, inside the same
-`shutdown_timeout`, and reports a job that outlives the deadline instead of waiting for it. There
-is no handle to await: a job reports back through a channel of its own or through the hub.
+`shutdown_timeout`, and reports a job that outlives the deadline instead of waiting for it. A
+handler that starts a shutdown calls `App.request_stop()` instead of `App.stop()`: `stop()` waits
+for the in-flight requests, including the one that called it, while `request_stop()` starts the
+shutdown on a goroutine of its own and returns immediately. There is no handle to await: a job
+reports back through a channel of its own or through the hub.
 
 ## Panic recovery
 
