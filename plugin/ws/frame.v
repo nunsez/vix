@@ -1,6 +1,7 @@
 module ws
 
 import encoding.utf8
+import vix.internal.heap as vheap
 
 // Opcodes of RFC 6455. The plugin writes a whole message and never a
 // continuation, so only the five below appear on the wire it produces.
@@ -221,7 +222,7 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 			return d.fail(1007, 'invalid fragmented text UTF-8')
 		}
 	}
-	grow_heap(mut d.fragment, d.fragment.len + payload.len)
+	vheap.grow(mut d.fragment, d.fragment.len + payload.len)
 	d.fragment << payload
 	if !fin {
 		return DecodedFrame{
@@ -243,46 +244,6 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 fn unmask(mut payload []u8, mask []u8) {
 	for i in 0 .. payload.len {
 		payload[i] ^= mask[i & 3]
-	}
-}
-
-// grow_heap grows `buf` to at least `needed` bytes on the ordinary heap when the
-// build uses `-prealloc`. Connection buffers outlive the request and are grown on
-// the hub loop thread, whose default allocator is that thread's arena; growing
-// there would leave every outgrown buffer in the arena for the process lifetime.
-// The old buffer is released while the heap is active, so a no-GC build does not
-// leak it either.
-fn grow_heap[T](mut buf []T, needed int) {
-	if buf.cap >= needed {
-		return
-	}
-	$if prealloc {
-		old := buf
-		unsafe {
-			token := prealloc_heap_begin()
-			buf.ensure_cap(needed)
-			old.free()
-			prealloc_heap_end(token)
-		}
-	} $else {
-		buf.ensure_cap(needed)
-	}
-}
-
-// free_heap releases a heap-owned array under the same policy as `grow_heap`.
-fn free_heap[T](a []T) {
-	if a.data == unsafe { nil } {
-		return
-	}
-	mut owned := a
-	$if prealloc {
-		unsafe {
-			token := prealloc_heap_begin()
-			owned.free()
-			prealloc_heap_end(token)
-		}
-	} $else {
-		unsafe { owned.free() }
 	}
 }
 

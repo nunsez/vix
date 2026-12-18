@@ -37,6 +37,10 @@ pub:
 	// that drives its own descriptors through a watch gets it from the loop its
 	// callbacks receive, which is the only state those callbacks can reach.
 	user_data voidptr = unsafe { nil }
+	// on_conn_close is called after the hub closes a connection's descriptor. A
+	// transport whose Conn owns a separate heap handle uses it to release that
+	// handle after close.
+	on_conn_close fn (conn Conn) = unsafe { nil }
 }
 
 // Event is one readiness notification a backend returns: the descriptor and the
@@ -121,6 +125,7 @@ pub fn new(opts HubOpts) !&Hub {
 		max_pending_bytes: int(above_zero(i64(opts.max_pending_bytes), hub_default_max_pending_bytes))
 		max_pending:       int(above_zero(i64(opts.max_pending), hub_default_max_pending))
 		close_timeout:     time.Duration(above_zero(i64(opts.close_timeout), hub_default_close_timeout))
+		on_conn_close:     opts.on_conn_close
 	}
 	mut backend := new_backend()!
 	pipe := os.pipe() or {
@@ -488,6 +493,9 @@ pub fn (mut h Hub) close() {
 		c.lock.unlock()
 		h.call_close(mut c)
 		c.conn.close() or {}
+		if h.opts.on_conn_close != unsafe { nil } {
+			h.opts.on_conn_close(c.conn)
+		}
 	}
 	mut scope := heap_scope()
 	h.conns.clear()

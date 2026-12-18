@@ -484,6 +484,9 @@ fn (mut h Hub) finish(mut c Client) {
 	h.unsubscribe_all(c.id, topics)
 	h.call_close(mut c)
 	c.conn.close() or {}
+	if h.opts.on_conn_close != unsafe { nil } {
+		h.opts.on_conn_close(c.conn)
+	}
 	h.release_buffer(c.read_buf)
 	free_heap(c.out)
 	free_heap(c.writes)

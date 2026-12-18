@@ -12,6 +12,7 @@ import sync.stdatomic
 import time
 import vix
 import vix.adapter.kit
+import vix.internal.heap as vheap
 
 // stream_terminator ends a chunked body, and its absence is how a client learns
 // that a producer failed after the head was already on the wire.
@@ -25,57 +26,19 @@ fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.fcntl(fd i32, cmd i32, arg voidptr) i32
 
-// HeapScope switches the current thread to ordinary heap allocation under
-// -prealloc. A detached connection and the worker's state outlive the request
-// and the loop thread's arena.
-struct HeapScope {
-mut:
-	token voidptr
-}
-
-fn heap_scope() HeapScope {
-	$if prealloc {
-		return HeapScope{
-			token: unsafe { prealloc_heap_begin() }
-		}
-	}
-	return HeapScope{}
-}
-
-fn (mut s HeapScope) end() {
-	$if prealloc {
-		if s.token != unsafe { nil } {
-			unsafe { prealloc_heap_end(s.token) }
-			s.token = unsafe { nil }
-		}
-	}
-}
-
-// grow_heap grows a heap-owned slice and releases the old backing buffer, so the
-// worker's free list and incoming queue stay visible to the GC and do not leak
-// old capacities in a no-GC build.
-fn grow_heap[T](mut buf []T, needed int) {
-	if buf.cap >= needed {
-		return
-	}
-	$if prealloc {
-		old := buf
-		unsafe {
-			token := prealloc_heap_begin()
-			buf.ensure_cap(needed)
-			old.free()
-			prealloc_heap_end(token)
-		}
-	} $else {
-		buf.ensure_cap(needed)
-	}
-}
-
 fn new_viper_conn() &ViperConn {
-	mut scope := heap_scope()
+	mut scope := vheap.begin()
 	conn := &ViperConn{}
 	scope.end()
 	return conn
+}
+
+// release_viper_conn returns the heap handle of a connection the hub closed.
+fn release_viper_conn(conn hub.Conn) {
+	mut c := conn
+	if mut c is ViperConn {
+		c.release()
+	}
 }
 
 // A Worker is one event loop and the connections it serves. The loop is the
@@ -153,30 +116,53 @@ mut:
 }
 
 fn (mut c ViperConn) read(mut buf []u8) !int {
+	if isnil(c.conn) {
+		return error('viper: connection is closed')
+	}
 	return c.conn.read(mut buf)
 }
 
 fn (mut c ViperConn) write(data []u8) !int {
+	if isnil(c.conn) {
+		return error('viper: connection is closed')
+	}
 	return c.conn.write(data)
 }
 
-fn (c &ViperConn) close() ! {
-	return c.conn.close()
+fn (mut c ViperConn) close() ! {
+	if isnil(c.conn) {
+		return
+	}
+	conn := c.conn
+	c.conn = unsafe { nil }
+	return conn.close()
 }
 
 // fd returns the descriptor the connection reads and writes. A loop watches a
 // connection by its number, so a handler that detached it can hand it to `hub`
 // and the loop owns the socket from then on.
 fn (c &ViperConn) fd() int {
+	if isnil(c.conn) {
+		return -1
+	}
 	return c.conn.sock.handle
 }
 
 fn (mut c ViperConn) set_read_timeout(d time.Duration) {
-	c.conn.set_read_timeout(d)
+	if !isnil(c.conn) {
+		c.conn.set_read_timeout(d)
+	}
 }
 
 fn (mut c ViperConn) set_write_timeout(d time.Duration) {
-	c.conn.set_write_timeout(d)
+	if !isnil(c.conn) {
+		c.conn.set_write_timeout(d)
+	}
+}
+
+// release returns the heap handle after the hub has closed the descriptor.
+fn (mut c ViperConn) release() {
+	vheap.release_ptr(&c)
 }
 
 // StreamWriter frames each chunk a producer writes and pushes it to the socket at
@@ -275,7 +261,7 @@ fn stream_frame(mut writer StreamWriter, produce vix.StreamProducer, completed &
 fn new_worker(srv &Server) !&Worker {
 	// The worker and the persistent wake closure are GC roots for the pooled
 	// LoopConns and the incoming connections; they must live on the ordinary heap.
-	mut scope := heap_scope()
+	mut scope := vheap.begin()
 	mut w := &Worker{
 		srv:   srv
 		conns: map[u64]&LoopConn{}
@@ -284,9 +270,10 @@ fn new_worker(srv &Server) !&Worker {
 	// The loop hands its own worker back to every callback, because a callback
 	// receives the loop and an id and nothing else.
 	w.loop = hub.new(hub.HubOpts{
-		user_data: voidptr(w)
+		user_data:     voidptr(w)
+		on_conn_close: release_viper_conn
 	})!
-	mut cscope := heap_scope()
+	mut cscope := vheap.begin()
 	w.wake_attach = fn [w] (mut h hub.Hub) {
 		w.drain_incoming(mut h)
 	}
@@ -299,7 +286,7 @@ fn new_worker(srv &Server) !&Worker {
 // closure and allocates only the queue slot.
 fn (mut w Worker) enqueue_conn(conn &net.TcpConn) {
 	w.incoming_lock.lock()
-	grow_heap(mut w.incoming, w.incoming.len + 1)
+	vheap.grow(mut w.incoming, w.incoming.len + 1)
 	w.incoming << conn
 	w.incoming_lock.unlock()
 	w.loop.post(w.wake_attach)
@@ -308,13 +295,13 @@ fn (mut w Worker) enqueue_conn(conn &net.TcpConn) {
 // set_conn and del_conn keep the connection map storage on the ordinary heap so
 // the GC traces the LoopConn values it holds.
 fn (mut w Worker) set_conn(c &LoopConn) {
-	mut scope := heap_scope()
+	mut scope := vheap.begin()
 	w.conns[c.id] = c
 	scope.end()
 }
 
 fn (mut w Worker) del_conn(id u64) {
-	mut scope := heap_scope()
+	mut scope := vheap.begin()
 	w.conns.delete(id)
 	scope.end()
 }
@@ -766,7 +753,7 @@ fn (mut w Worker) recycle(mut c LoopConn) {
 	c.head_done = false
 	c.closing = false
 	c.st.raw.conn = vix.Conn(unsafe { nil })
-	grow_heap(mut w.free, w.free.len + 1)
+	vheap.grow(mut w.free, w.free.len + 1)
 	w.free << c
 }
 
@@ -782,6 +769,14 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	}
 	if close {
 		c.conn.close() or {}
+		if !isnil(c.vconn) {
+			c.vconn.conn = unsafe { nil }
+			vheap.release_ptr(c.vconn)
+		}
+	} else if !isnil(c.vconn) && isnil(c.vconn.conn) {
+		// The handler detached and closed the connection without handing it to
+		// the hub, so no loop will release its view.
+		vheap.release_ptr(c.vconn)
 	}
 	c.vconn = unsafe { nil }
 	w.recycle(mut c)

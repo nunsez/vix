@@ -1,6 +1,8 @@
 // vtest vflags: -prealloc
 module ws
 
+import vix.internal.heap as vheap
+
 // test_grow_heap_allocates_outside_the_current_arena grows a connection buffer
 // while a request arena is current, ends the arena, and checks the buffer still
 // holds its bytes. A growth that landed in the arena would be invalidated when
@@ -11,7 +13,7 @@ fn test_grow_heap_allocates_outside_the_current_arena() {
 	unsafe { prealloc_heap_end(token) }
 	buf << u8(7)
 	scope := unsafe { prealloc_scope_begin() }
-	grow_heap(mut buf, 4096)
+	vheap.grow(mut buf, 4096)
 	for i in 1 .. 4096 {
 		buf << u8(i & 0xff)
 	}

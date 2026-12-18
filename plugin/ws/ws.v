@@ -7,6 +7,14 @@ import sync
 import time
 import vix
 import vix.hub
+import vix.internal.heap as vheap
+
+// WsReleaser matches a connection that owns a heap handle and releases it after
+// a failed attach has closed the descriptor.
+interface WsReleaser {
+mut:
+	release()
+}
 
 // ws_guid is the constant of RFC 6455 that makes the accept key a proof that the
 // server understood the handshake and not a replay of the client's key.
@@ -110,6 +118,11 @@ mut:
 	last_active i64
 	closed      bool
 	released    bool
+	// attaching is true while `hub.attach` runs; `close_called` records that
+	// `on_close` already ran. Together they let a failed attach free the object
+	// once instead of leaking it or reading a freed pointer.
+	attaching    bool
+	close_called bool
 }
 
 // write_text sends one text message.
@@ -160,7 +173,7 @@ fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
 		return error('ws: the connection is not attached')
 	}
 	ws.frame_buf.clear()
-	grow_heap(mut ws.frame_buf, payload.len + 10)
+	vheap.grow(mut ws.frame_buf, payload.len + 10)
 	append_frame(mut ws.frame_buf, opcode, payload)
 	limit := ws.client.pending_limit()
 	if limit > 0 && ws.frame_buf.len > limit {
@@ -183,7 +196,7 @@ fn (mut ws Ws) send_close(code int, reason string) {
 	reason_bytes := if reason == '' { []u8{} } else { unsafe { reason.str.vbytes(reason.len) } }
 	truncated := truncate_utf8(reason_bytes, ws_max_close_reason)
 	ws.frame_buf.clear()
-	grow_heap(mut ws.frame_buf, 4 + truncated.len)
+	vheap.grow(mut ws.frame_buf, 4 + truncated.len)
 	append_close_frame(mut ws.frame_buf, code, truncated)
 	ws.client.write_owned(ws.frame_buf) or {}
 }
@@ -220,7 +233,7 @@ fn (mut ws Ws) feed(data []u8) {
 		return
 	}
 	ws.last_active = time.sys_mono_now()
-	grow_heap(mut ws.pending, ws.pending.len + data.len)
+	vheap.grow(mut ws.pending, ws.pending.len + data.len)
 	ws.pending << data
 	// The decoder and its callbacks slice this view, not `ws.pending` itself. An
 	// unmanaged view does not mark the managed buffer as shared, so `delete_many`
@@ -305,51 +318,30 @@ fn (mut ws Ws) finished() {
 	}
 }
 
-// release frees the per-connection state after `on_close` has run. A GC build
-// leaves the blocks to the collector; a no-GC build returns them, so a server
-// that churns connections keeps a flat RSS.
-fn free_ws_string(s string) {
-	if s.len == 0 {
-		return
-	}
-	$if prealloc {
-		unsafe {
-			token := prealloc_heap_begin()
-			s.free()
-			prealloc_heap_end(token)
-		}
-	} $else {
-		unsafe { s.free() }
-	}
-}
-
-fn (mut ws Ws) release() {
+// release_buffers frees the per-connection state after `on_close` has run. A GC
+// build leaves the blocks to the collector; a no-GC build returns them, so a
+// server that churns connections keeps a flat RSS.
+fn (mut ws Ws) release_buffers() {
 	if ws.released {
 		return
 	}
 	ws.released = true
-	free_heap(ws.pending)
-	free_heap(ws.frame_buf)
-	free_heap(ws.decoder.fragment)
-	free_ws_string(ws.request.path)
-	free_ws_string(ws.request.query)
-	free_ws_string(ws.request.protocol)
+	vheap.release(ws.pending)
+	vheap.release(ws.frame_buf)
+	vheap.release(ws.decoder.fragment)
+	vheap.release_string(ws.request.path)
+	vheap.release_string(ws.request.query)
+	vheap.release_string(ws.request.protocol)
 	for header in ws.request.headers {
-		free_ws_string(header.key)
-		free_ws_string(header.value)
+		vheap.release_string(header.key)
+		vheap.release_string(header.value)
 	}
-	free_heap(ws.request.headers)
-	$if prealloc {
-		unsafe {
-			token := prealloc_heap_begin()
-			free(&ws)
-			prealloc_heap_end(token)
-		}
-	} $else {
-		$if !gcboehm && !vgc {
-			unsafe { free(&ws) }
-		}
-	}
+	vheap.release(ws.request.headers)
+}
+
+fn (mut ws Ws) free_self() {
+	ws.release_buffers()
+	vheap.release_ptr(&ws)
 }
 
 fn (mut ws Ws) tick() {
@@ -571,7 +563,7 @@ mut:
 
 fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
 	q.lock.lock()
-	grow_heap(mut q.items, q.items.len + 1)
+	vheap.grow(mut q.items, q.items.len + 1)
 	q.items << WsAttach{
 		conn: conn
 		ws:   unsafe { ws }
@@ -619,8 +611,15 @@ fn ws_on_close(mut cl hub.Client) {
 	}
 	mut ws := unsafe { &Ws(cl.data) }
 	cl.data = unsafe { nil }
+	ws.close_called = true
+	defer {
+		if ws.attaching {
+			ws.release_buffers()
+		} else {
+			ws.free_self()
+		}
+	}
 	ws.finished()
-	ws.release()
 }
 
 fn ws_on_tick(mut cl hub.Client) {
@@ -640,18 +639,30 @@ fn ws_on_shutdown(mut cl hub.Client) {
 }
 
 fn attach_ws(mut h hub.Hub, conn hub.Conn, ws &Ws) {
+	mut w := unsafe { &Ws(ws) }
+	w.attaching = true
 	h.attach(conn, hub.Handler{
-		data:        voidptr(ws)
+		data:        voidptr(w)
 		on_open:     ws_on_open
 		on_data:     ws_on_data
 		on_close:    ws_on_close
 		on_tick:     ws_on_tick
 		on_shutdown: ws_on_shutdown
-		tick:        tick_for(ws.handler.idle_timeout)
+		tick:        tick_for(w.handler.idle_timeout)
 	}) or {
 		eprintln('ws: attach failed: ${err.msg()}')
 		mut failed := conn
 		failed.close() or { eprintln('ws: close failed: ${err.msg()}') }
+		if failed is WsReleaser {
+			failed.release()
+		}
+		w.attaching = false
+		w.free_self()
+		return
+	}
+	w.attaching = false
+	if w.close_called {
+		w.free_self()
 	}
 }
 

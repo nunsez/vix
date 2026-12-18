@@ -3,6 +3,7 @@ module vix
 import strconv
 import strings
 import time
+import vix.internal.heap as vheap
 
 // RawRequest is the adapter-owned request data borrowed for one request. The
 // adapter keeps it on the heap and reuses it across requests, so a handler must
@@ -125,7 +126,7 @@ mut:
 	// the connection: from then on the handler's allocations belong to the
 	// connection and outlive the request. `serve_into` ends it before the transport
 	// frees the arena, so it is never a caller's concern.
-	heap HeapScope
+	heap vheap.HeapScope
 }
 
 // reset prepares a reused Ctx for the next request. It resets both halves: the

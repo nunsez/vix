@@ -335,3 +335,36 @@ fn test_write_owned_copies_the_data() ! {
 	n := pair.peer.read(mut buf)!
 	assert buf[..n].bytestr() == 'owned', 'expected the bytes copied at write time, got "${buf[..n].bytestr()}"'
 }
+
+@[heap]
+struct CloseSink {
+mut:
+	n int
+}
+
+fn (mut s CloseSink) bump() {
+	s.n++
+}
+
+// test_on_conn_close_runs_after_conn_close checks the transport cleanup hook the
+// hub calls once the descriptor is closed, which a no-GC transport uses to free
+// its connection handle.
+fn test_on_conn_close_runs_after_conn_close() ! {
+	sink := &CloseSink{}
+	mut h := new(HubOpts{
+		on_conn_close: fn [sink] (conn Conn) {
+			_ = conn
+			sink.bump()
+		}
+	})!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	h.attach(pair.hub_conn(), Handler{})!
+	h.close()
+	assert sink.n == 1, 'expected on_conn_close once, got ${sink.n}'
+}
