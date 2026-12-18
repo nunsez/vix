@@ -7,6 +7,43 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- **`Options.body_buffer_max`.** Caps a GC-retained `Bytes` body buffer after serialization:
+  zero resolves to 256 KiB, a negative value fails `App.run`, and the limit does nothing under
+  `-prealloc` where the buffer is arena-owned. `kit.WorkerOpts` configures the same limit on a
+  worker through `kit.new_worker(opts)` or `Worker.configure`.
+- **`Response.text` and `Response.html` accept custom `str()` values.** Both take any type with
+  `str() string` and call `str()` themselves. A `string` is used directly because `string.str()`
+  clones the body; other types go through `str()`, and the string path stays allocation-free.
+- **HTML render socket benchmark.** `benchmarks/html_render.v` compares `html` and `html_bytes`
+  over loopback under GC and `-prealloc`; `benchmarks/wire` gains pipelining helpers.
+
+### Changed
+
+- **`kit.new_worker` takes `WorkerOpts`.** Adapters create workers with
+  `kit.new_worker(kit.WorkerOpts{})`; `Worker.configure` updates the body-buffer policy on a
+  worker created before the application options are known.
+
+### Fixed
+
+- **`-prealloc` hub and WebSocket allocations.** Hub and WebSocket reuse per-connection buffers
+  and allocate nothing per frame; the hub, its maps and slices, `Client` and its buffers live on
+  the ordinary heap and are released when the connection finishes, so long echo sessions and
+  connection churn keep RSS flat.
+- **Per-connection closures in `viper` and `plugin/ws`.** Callbacks use plain functions and
+  `Handler.data`; attach queues post one persistent wake closure, and `viper` recycles connection
+  parsers while detached connections keep a separate `ViperConn` view. `Ws` releases its buffers,
+  request snapshot strings and itself after `on_close`.
+- **`viper` worker state under `-prealloc`.** The worker's connection map, free list, incoming
+  queue and pooled `LoopConn` objects live on the ordinary heap, and `HubOpts.on_conn_close` lets
+  `viper` release a detached connection handle after the hub closes its descriptor. The heap-scope
+  helpers are shared in `vix.internal.heap`.
+- **`ScratchPool.lease` returns no slot when no scratch key is registered**, instead of a nil
+  pointer.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
