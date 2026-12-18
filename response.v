@@ -181,20 +181,34 @@ pub fn (mut c Response) html_bytes(produce BytesProducer) ! {
 	c.content_type = content_type_html
 }
 
-// text sets a plain-text body and its content type. The content type is the
-// builder default; a `Content-Type` header written with `append_header` or
-// `set_header` wins over it.
-pub fn (mut c Response) text(s string) {
-	c.body = Text{
-		value: s
+// text sets a plain-text body from a value with `str() string` and its content
+// type; its `str()` is called. The content type is the builder default; a
+// `Content-Type` header written with `append_header` or `set_header` wins over
+// it.
+pub fn (mut c Response) text[T](s T) {
+	$if T is string {
+		c.body = Text{
+			value: s
+		}
+	} $else {
+		c.body = Text{
+			value: s.str()
+		}
 	}
 	c.content_type = content_type_text
 }
 
-// html sets an HTML body and its content type.
-pub fn (mut c Response) html(s string) {
-	c.body = Text{
-		value: s
+// html sets an HTML body from a value with `str() string` and its content type;
+// its `str()` is called.
+pub fn (mut c Response) html[T](s T) {
+	$if T is string {
+		c.body = Text{
+			value: s
+		}
+	} $else {
+		c.body = Text{
+			value: s.str()
+		}
 	}
 	c.content_type = content_type_html
 }

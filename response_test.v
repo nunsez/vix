@@ -41,6 +41,25 @@ fn test_text_method() {
 	assert r.content_type == 'text/plain; charset=utf-8'
 }
 
+struct CustomText {
+	prefix string
+}
+
+fn (c CustomText) str() string {
+	return '${c.prefix}!'
+}
+
+fn test_text_and_html_accept_a_custom_str() {
+	mut c := Ctx{}
+	c.resp.text(CustomText{ prefix: 'hello' })
+	assert body_text(c.resp.snapshot()) == 'hello!'
+	assert c.resp.content_type == 'text/plain; charset=utf-8'
+	mut c2 := Ctx{}
+	c2.resp.html(CustomText{ prefix: '<p>hi</p>' })
+	assert body_text(c2.resp.snapshot()) == '<p>hi</p>!'
+	assert c2.resp.content_type == 'text/html; charset=utf-8'
+}
+
 fn test_html_method() {
 	mut c := Ctx{}
 	c.resp.html('<p>hi</p>')

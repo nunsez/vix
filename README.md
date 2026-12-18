@@ -228,9 +228,9 @@ form is always buffered, so its parts are views and no temp file is created.
 
 ## Writing a response
 
-`c.resp.text` and `c.resp.html` take a ready string and the adapter writes it in one copy. For
-JSON and for a large page built per request, the body can be written into the response's
-reusable byte buffer instead:
+`c.resp.text` and `c.resp.html` take a string or any value with `str() string`, call its
+`str()` and the adapter writes the result in one copy. For JSON and for a large page built per
+request, the body can be written into the response's reusable byte buffer instead:
 
 ```v
 fn page(mut c vix.Ctx) ! {
