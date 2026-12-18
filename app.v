@@ -746,7 +746,11 @@ fn (a &App) core_setup() Middleware {
 				scratch.release(c.req.scratch_ptr)
 				c.req.scratch_ptr = unsafe { nil }
 			}
-			c.req.scratch_ptr = scratch.lease()
+			if slot := scratch.lease() {
+				c.req.scratch_ptr = slot
+			} else {
+				c.req.scratch_ptr = unsafe { nil }
+			}
 			next(mut c)!
 		}
 	}

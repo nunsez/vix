@@ -60,10 +60,10 @@ fn (mut p ScratchPool) register(factory fn () Resettable) ScratchKey {
 }
 
 // lease returns a slot for one request. An application without a registered key
-// pays nothing: the check comes before the lock and returns a nil slot.
-fn (mut p ScratchPool) lease() &ScratchSlot {
+// pays nothing: the check comes before the lock and returns no slot.
+fn (mut p ScratchPool) lease() ?&ScratchSlot {
 	if p.factories.len == 0 {
-		return unsafe { nil }
+		return none
 	}
 	p.lock.lock()
 	mut slot := if p.idle.len > 0 { p.idle.pop() } else { p.new_slot() }
