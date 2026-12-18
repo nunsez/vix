@@ -48,7 +48,8 @@ struct Endpoint {
 	// resolve_peer turns the per-request peer lookup on. It is off unless the
 	// deployment named a trusted proxy, because the lookup is a `getpeername`
 	// syscall and `Request.client_ip` is the only reader of its answer.
-	resolve_peer bool
+	resolve_peer    bool
+	body_buffer_max int
 }
 
 // Worker is the per-worker scratch of the adapter. `fasthttp` calls `make_state`
@@ -70,6 +71,10 @@ mut:
 	// date is the worker's `Date` header cache, refreshed from the system clock
 	// once per request and copied into every response this worker writes.
 	date kit.DateCache
+	// configured is set after the application options are copied into the
+	// scratch on the first request, because fasthttp creates the worker before
+	// the adapter sees the options.
+	configured bool
 }
 
 // ConnWrap is the connection a handler takes away from the adapter. It wraps the
@@ -186,8 +191,9 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	}
 	host, port := parse_addr(opts.addr)!
 	endpoint := &Endpoint{
-		app:          app
-		resolve_peer: opts.trusted_proxy.len > 0
+		app:             app
+		resolve_peer:    opts.trusted_proxy.len > 0
+		body_buffer_max: opts.body_buffer_max
 	}
 	f.endpoint = endpoint
 	config := fasthttp.ServerConfig{
@@ -289,6 +295,12 @@ fn (mut f Fast) shutdown() ! {
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	endpoint := unsafe { &Endpoint(req.user_data) }
 	mut w := unsafe { &Worker(worker) }
+	if !w.configured {
+		w.scratch.configure(kit.WorkerOpts{
+			body_buffer_max: endpoint.body_buffer_max
+		})
+		w.configured = true
+	}
 	date := w.date.refresh()
 	conn := w.conn_for(req.client_conn_fd)
 	// The mapping allocates nothing — it borrows the transport's bytes and decodes a

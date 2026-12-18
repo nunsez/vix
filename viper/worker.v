@@ -303,7 +303,7 @@ fn (mut w Worker) new_conn() &LoopConn {
 	return &LoopConn{
 		read:    []u8{len: w.srv.opts.read_buffer}
 		scan:    new_head_scan()
-		scratch: kit.new_worker()
+		scratch: kit.new_worker(body_buffer_max: w.srv.body_buffer_max)
 	}
 }
 

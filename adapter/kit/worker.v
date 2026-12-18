@@ -19,9 +19,18 @@ import vix
 // A `-prealloc` build keeps nothing but the file-path buffer: the slices and the
 // header block live in the request arena, so `seed` and `store` compile to
 // nothing and the chain allocates them there.
+@[params]
+pub struct WorkerOpts {
+pub:
+	// body_buffer_max drops a GC-retained body buffer whose capacity is above the
+	// limit after the response is serialized. Zero means no limit.
+	body_buffer_max int
+}
+
 @[heap]
 pub struct Worker {
 mut:
+	body_buffer_max int
 	// headers is the response header block. It lives outside the arena because
 	// its capacity must survive the request; under `-prealloc` it is
 	// request-scoped instead and this field stays empty.
@@ -44,8 +53,16 @@ mut:
 // new_worker returns one scratch. An adapter calls it from its transport's
 // per-thread setup hook and passes the pointer to every request that thread
 // serves, or once per connection when its context outlives a request.
-pub fn new_worker() &Worker {
-	return &Worker{}
+pub fn new_worker(opts WorkerOpts) &Worker {
+	return &Worker{
+		body_buffer_max: opts.body_buffer_max
+	}
+}
+
+// configure sets the body-buffer policy of a worker an adapter creates before
+// the application options are known, such as `fasthttp`'s per-thread scratch.
+pub fn (mut w Worker) configure(opts WorkerOpts) {
+	w.body_buffer_max = opts.body_buffer_max
 }
 
 // seed hands the worker's slices to a fresh context before dispatch, so a request
@@ -71,7 +88,13 @@ pub fn (mut w Worker) seed(mut c vix.Ctx) {
 pub fn (mut w Worker) store(c &vix.Ctx) {
 	$if !prealloc {
 		w.headers = c.resp.headers
-		w.body_buf = c.resp.body_buf
+		if w.body_buffer_max > 0 && c.resp.body_buf.cap > w.body_buffer_max {
+			// The response is still serialized from the context's slice; the
+			// worker just does not keep the oversized capacity for the next request.
+			w.body_buf = []
+		} else {
+			w.body_buf = c.resp.body_buf
+		}
 		w.header_kvs = c.req.headers
 		w.param_kvs = c.req.params
 		w.state_kvs = c.req.state

@@ -8,6 +8,12 @@ import time
 // in-flight requests when neither the code nor the environment set a timeout.
 const default_shutdown_timeout = 10 * time.second
 
+// default_body_buffer_max is the capacity above which a GC-retained `Bytes` body
+// buffer is dropped after a response. It is above the pages the benchmark
+// measures, so ordinary answers keep their buffer while a pathological large one
+// does not stay resident on every connection.
+const default_body_buffer_max = 256 * 1024
+
 // max_workers is the ceiling on the event loops an application may start. Past a
 // few thousand threads the scheduler costs more than the loops, and a typo in a
 // worker count must fail the start instead of exhausting the process.
@@ -48,6 +54,14 @@ const max_workers = 4096
 // environment variable would silently trust the wrong network. A malformed entry
 // fails `App.run`, and a later `configure` replaces the list instead of adding to
 // it.
+//
+// `body_buffer_max` caps a GC-retained `Bytes` body buffer: after the response is
+// serialized, a worker drops the buffer when its capacity is above the limit, so
+// one large answer does not stay resident on every connection or worker forever.
+// Zero resolves to 256 KiB; a negative value fails `App.run`. The field has no
+// environment variable, and it does nothing under `-prealloc`, where the buffer
+// lives in the request arena. A producer that knows the body size can reserve it
+// with `out.ensure_cap` inside the producer, which works per route in both builds.
 @[params]
 pub struct Options {
 pub mut:
@@ -59,6 +73,7 @@ pub mut:
 	limits           Limits
 	multipart        MultipartOpts
 	trusted_proxy    []string
+	body_buffer_max  int
 }
 
 // from_env returns a copy of `o` with every field the code left unset — `none` for
@@ -109,6 +124,9 @@ fn (o Options) from_lookup(lookup fn (key string) string) !Options {
 	if out.workers > max_workers {
 		return vix_error('Options.workers must not exceed ${max_workers}, got ${out.workers}')
 	}
+	if out.body_buffer_max < 0 {
+		return vix_error('Options.body_buffer_max must not be negative, got ${out.body_buffer_max}')
+	}
 	return out
 }
 
@@ -129,6 +147,12 @@ fn trim_trailing_slashes(s string) string {
 // struct.
 fn (o Options) shutdown_limit() time.Duration {
 	return if o.shutdown_timeout > 0 { o.shutdown_timeout } else { default_shutdown_timeout }
+}
+
+// body_buffer_limit is the resolved body-buffer retention limit: the configured
+// value, or the default when the code left it unset.
+fn (o Options) body_buffer_limit() int {
+	return if o.body_buffer_max > 0 { o.body_buffer_max } else { default_body_buffer_max }
 }
 
 // env_from parses the run mode. Only the two spellings the enum has are

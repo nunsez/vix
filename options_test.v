@@ -125,3 +125,18 @@ fn test_a_malformed_variable_is_an_error() {
 		}
 	}
 }
+
+fn test_body_buffer_max_defaults_and_is_validated() {
+	assert Options{}.body_buffer_limit() == default_body_buffer_max
+	got := Options{
+		body_buffer_max: 262144
+	}.from_lookup(vars_lookup({}))!
+	assert got.body_buffer_limit() == 262144
+	if got_bad := Options{
+		body_buffer_max: -1
+	}.from_lookup(vars_lookup({})) {
+		assert false, 'expected an error for a negative body_buffer_max, got ${got_bad}'
+	} else {
+		assert err.msg().contains('body_buffer_max'), 'got "${err.msg()}"'
+	}
+}

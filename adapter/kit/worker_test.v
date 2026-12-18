@@ -59,6 +59,20 @@ fn worker_bytes_app() !&vix.App {
 	return app
 }
 
+// worker_large_bytes_app answers with a body larger than a small retention limit,
+// so the cleanup path in `store` can be exercised while the response still writes.
+fn worker_large_bytes_app() !&vix.App {
+	app := vix.new(&WorkerState{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/large', fn (mut c vix.Ctx) ! {
+			c.resp.bytes(fn (mut out []u8) ! {
+				out << 'x'.repeat(128).bytes()
+			})!
+		})!
+	})!
+	return app
+}
+
 // test_a_worker_serves_one_request_through_the_kit is the shape a second adapter
 // needs from the kit: a worker seeds a fresh context, the application fills it and
 // the serializer writes the response into a connection-like buffer, with no
@@ -109,4 +123,21 @@ fn test_the_worker_keeps_the_body_buffer_between_requests() {
 	ptr := w.body_buf.data
 	serve_path(app, '/bytes', mut w, mut out)
 	assert w.body_buf.data == ptr, 'expected the body buffer to be reused'
+}
+
+// test_the_worker_drops_a_body_buffer_over_the_limit checks that an oversized
+// retained capacity is released after the response, while the response itself is
+// still serialized from the context's slice.
+fn test_the_worker_drops_a_body_buffer_over_the_limit() {
+	app := worker_bytes_app()!
+	large := worker_large_bytes_app()!
+	mut w := new_worker(body_buffer_max: 32)
+	mut out := []u8{}
+	serve_path(app, '/bytes', mut w, mut out)
+	assert w.body_buf.len == 5, 'a small body should stay below the limit'
+	serve_path(large, '/large', mut w, mut out)
+	assert out.bytestr().ends_with('\r\n\r\n' + 'x'.repeat(128)), out.bytestr()
+	assert w.body_buf.len == 0, 'an oversized body buffer must not be kept, got ${w.body_buf.cap} bytes'
+	serve_path(app, '/bytes', mut w, mut out)
+	assert out.bytestr().ends_with('\r\n\r\nhello'), out.bytestr()
 }

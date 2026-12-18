@@ -93,6 +93,7 @@ mut:
 	app              &vix.App = unsafe { nil }
 	opts             Options
 	limits           vix.Limits
+	body_buffer_max  int
 	listener         &net.TcpListener = unsafe { nil }
 	stopping         u64
 	shutdown_timeout time.Duration
@@ -136,6 +137,7 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	}
 	s.app = app
 	s.limits = opts.limits
+	s.body_buffer_max = opts.body_buffer_max
 	s.shutdown_timeout = opts.shutdown_timeout
 	s.listener = listener
 	// One loop per worker, and the application's worker count decides how many:

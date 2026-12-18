@@ -253,6 +253,9 @@ pub fn (mut a App) configure(opts Options) &App {
 	if opts.base_url != '' {
 		a.opts.base_url = trim_trailing_slashes(opts.base_url)
 	}
+	if opts.body_buffer_max != 0 {
+		a.opts.body_buffer_max = opts.body_buffer_max
+	}
 	a.opts.limits = a.opts.limits.merged(opts.limits)
 	a.limits = a.opts.limits.resolved()
 	threshold := if opts.multipart.memory_threshold != 0 {
@@ -426,6 +429,7 @@ pub fn (mut a App) run(server Server) ! {
 	a.opts.limits = a.limits
 	a.opts.multipart = a.multipart
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
+	a.opts.body_buffer_max = a.opts.body_buffer_limit()
 	a.env = a.opts.env or { Env.dev }
 	// A `stop` that ran before `run` leaves nothing to serve. Returning here also
 	// prevents a later adapter from starting after the shutdown already finished.
