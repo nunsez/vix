@@ -124,3 +124,52 @@ fn test_connection_churn_keeps_rss_flat() ! {
 	grown := end - start
 	assert grown < 4 * 1024, 'connection churn grew RSS by ${grown} KB'
 }
+
+fn timer_churn_noop(mut h Hub, id u64) {
+	h.remove_timer(id)
+}
+
+// test_timer_churn_keeps_the_index_on_the_heap adds and cancels enough timers
+// to make the timer index map grow, delete and grow again. Cancelling and firing
+// mutate the index too, so those paths must keep its storage on the ordinary
+// heap; a map grown inside the arena crashes the next add_timer when it reallocs
+// the index.
+fn test_timer_churn_keeps_the_index_on_the_heap() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	for i in 0 .. 512 {
+		h.add_timer(u64(i + 1), 10_000, timer_churn_noop)
+	}
+	for i in 0 .. 64 {
+		h.remove_timer(u64(i + 1))
+	}
+	for i in 0 .. 1024 {
+		h.add_timer(u64(1000 + i), 10_000, timer_churn_noop)
+	}
+	assert h.timers.items.len == 1472
+	assert h.timers.index.len == 1472
+}
+
+// test_fired_timer_churn_keeps_the_index_on_the_heap covers the pop path: a
+// fired timer removes its index entry and reinserts the moved one, and the next
+// growth of the index must still realloc heap storage.
+fn test_fired_timer_churn_keeps_the_index_on_the_heap() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	now := h.now()
+	for i in 0 .. 512 {
+		deadline := if i < 256 { now } else { now + 60_000 }
+		h.add_timer(u64(i + 1), deadline, timer_churn_noop)
+	}
+	handled := h.poll_once(0)!
+	assert handled == 256, 'expected 256 fired timers, got ${handled}'
+	for i in 0 .. 1024 {
+		h.add_timer(u64(1000 + i), 10_000, timer_churn_noop)
+	}
+	assert h.timers.items.len == 1280
+	assert h.timers.index.len == 1280
+}

@@ -363,7 +363,9 @@ pub fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
 // already running cannot be stopped; a connection that ends removes its timer
 // before the deadline so the heap does not keep an entry for it.
 pub fn (mut h Hub) remove_timer(id u64) {
+	mut scope := heap_scope()
 	h.timers.remove(id)
+	scope.end()
 }
 
 // wait_ms is the backend timeout: the caller's bound, narrowed to the nearest
@@ -394,7 +396,9 @@ fn (mut h Hub) fire_timers() int {
 		if entry.deadline > now {
 			break
 		}
+		mut scope := heap_scope()
 		due := h.timers.pop()
+		scope.end()
 		if due.cb != unsafe { nil } {
 			due.cb(mut h, due.id)
 		}
