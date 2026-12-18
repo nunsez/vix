@@ -308,6 +308,21 @@ fn (mut ws Ws) finished() {
 // release frees the per-connection state after `on_close` has run. A GC build
 // leaves the blocks to the collector; a no-GC build returns them, so a server
 // that churns connections keeps a flat RSS.
+fn free_ws_string(s string) {
+	if s.len == 0 {
+		return
+	}
+	$if prealloc {
+		unsafe {
+			token := prealloc_heap_begin()
+			s.free()
+			prealloc_heap_end(token)
+		}
+	} $else {
+		unsafe { s.free() }
+	}
+}
+
 fn (mut ws Ws) release() {
 	if ws.released {
 		return
@@ -316,6 +331,13 @@ fn (mut ws Ws) release() {
 	free_heap(ws.pending)
 	free_heap(ws.frame_buf)
 	free_heap(ws.decoder.fragment)
+	free_ws_string(ws.request.path)
+	free_ws_string(ws.request.query)
+	free_ws_string(ws.request.protocol)
+	for header in ws.request.headers {
+		free_ws_string(header.key)
+		free_ws_string(header.value)
+	}
 	free_heap(ws.request.headers)
 	$if prealloc {
 		unsafe {

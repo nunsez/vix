@@ -51,6 +51,26 @@ fn (mut s HeapScope) end() {
 	}
 }
 
+// grow_heap grows a heap-owned slice and releases the old backing buffer, so the
+// worker's free list and incoming queue stay visible to the GC and do not leak
+// old capacities in a no-GC build.
+fn grow_heap[T](mut buf []T, needed int) {
+	if buf.cap >= needed {
+		return
+	}
+	$if prealloc {
+		old := buf
+		unsafe {
+			token := prealloc_heap_begin()
+			buf.ensure_cap(needed)
+			old.free()
+			prealloc_heap_end(token)
+		}
+	} $else {
+		buf.ensure_cap(needed)
+	}
+}
+
 fn new_viper_conn() &ViperConn {
 	mut scope := heap_scope()
 	conn := &ViperConn{}
@@ -95,6 +115,7 @@ mut:
 // parsed, the bytes written but not yet sent, the parse state and the request the
 // parser fills. Everything it needs is here, so a finished connection is recycled
 // by resetting these fields and not by freeing them.
+@[heap]
 struct LoopConn {
 mut:
 	id     u64
@@ -252,18 +273,24 @@ fn stream_frame(mut writer StreamWriter, produce vix.StreamProducer, completed &
 
 // new_worker creates a worker with its own loop.
 fn new_worker(srv &Server) !&Worker {
+	// The worker and the persistent wake closure are GC roots for the pooled
+	// LoopConns and the incoming connections; they must live on the ordinary heap.
+	mut scope := heap_scope()
 	mut w := &Worker{
 		srv:   srv
 		conns: map[u64]&LoopConn{}
 	}
+	scope.end()
 	// The loop hands its own worker back to every callback, because a callback
 	// receives the loop and an id and nothing else.
 	w.loop = hub.new(hub.HubOpts{
 		user_data: voidptr(w)
 	})!
+	mut cscope := heap_scope()
 	w.wake_attach = fn [w] (mut h hub.Hub) {
 		w.drain_incoming(mut h)
 	}
+	cscope.end()
 	return w
 }
 
@@ -272,9 +299,24 @@ fn new_worker(srv &Server) !&Worker {
 // closure and allocates only the queue slot.
 fn (mut w Worker) enqueue_conn(conn &net.TcpConn) {
 	w.incoming_lock.lock()
+	grow_heap(mut w.incoming, w.incoming.len + 1)
 	w.incoming << conn
 	w.incoming_lock.unlock()
 	w.loop.post(w.wake_attach)
+}
+
+// set_conn and del_conn keep the connection map storage on the ordinary heap so
+// the GC traces the LoopConn values it holds.
+fn (mut w Worker) set_conn(c &LoopConn) {
+	mut scope := heap_scope()
+	w.conns[c.id] = c
+	scope.end()
+}
+
+fn (mut w Worker) del_conn(id u64) {
+	mut scope := heap_scope()
+	w.conns.delete(id)
+	scope.end()
 }
 
 fn (mut w Worker) drain_incoming(mut h hub.Hub) {
@@ -347,7 +389,7 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	}
 	c.vconn.conn = conn
 	c.st.raw.conn = vix.Conn(c.vconn)
-	w.conns[c.id] = c
+	w.set_conn(c)
 	h.watch(hub.Watch{
 		id:       c.id
 		fd:       fd
@@ -701,7 +743,7 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	if c.id !in w.conns {
 		return
 	}
-	w.conns.delete(c.id)
+	w.del_conn(c.id)
 	h.remove_timer(c.id)
 	stdatomic.sub_u64(&w.srv.conns, 1)
 	c.conn.close() or {}
@@ -724,6 +766,7 @@ fn (mut w Worker) recycle(mut c LoopConn) {
 	c.head_done = false
 	c.closing = false
 	c.st.raw.conn = vix.Conn(unsafe { nil })
+	grow_heap(mut w.free, w.free.len + 1)
 	w.free << c
 }
 
@@ -734,7 +777,7 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	h.unwatch(c.id) or {}
 	h.remove_timer(c.id)
 	if c.id in w.conns {
-		w.conns.delete(c.id)
+		w.del_conn(c.id)
 		stdatomic.sub_u64(&w.srv.conns, 1)
 	}
 	if close {
