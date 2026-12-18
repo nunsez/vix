@@ -59,7 +59,7 @@ pub fn (mut c Conn) do(method string, target string) !Reply {
 		if head_end < 0 {
 			head_end = find_head_end(c.reply, scan_from)
 			if head_end >= 0 {
-				total = head_end + 4 + content_length(c.reply[..head_end])!
+				total = head_end + 4 + content_length(c.reply, 0, head_end)!
 			}
 		}
 		if total >= 0 && c.reply.len >= total {
@@ -73,9 +73,56 @@ pub fn (mut c Conn) do(method string, target string) !Reply {
 		c.reply << c.scratch[..n]
 	}
 	return Reply{
-		status:   status_of(c.reply)
+		status:   status_at(c.reply, 0)
 		body_len: total - head_end - 4
 	}
+}
+
+// do_batch writes `count` identical requests in one go and reads the same number
+// of responses, so a benchmark measures a pipelined server instead of the round
+// trip. Every response must be a 200 with a Content-Length, and the returned value
+// is the sum of the body lengths.
+pub fn (mut c Conn) do_batch(method string, target string, count int) !int {
+	c.request.clear()
+	for _ in 0 .. count {
+		c.request.write_string(method)
+		c.request.write_u8(` `)
+		c.request.write_string(target)
+		c.request.write_string(' HTTP/1.1\r\nHost: localhost\r\n\r\n')
+	}
+	c.conn.write(c.request)!
+	c.reply.clear()
+	mut pos := 0
+	mut body_total := 0
+	for _ in 0 .. count {
+		mut head_end := -1
+		mut total := -1
+		mut scan_from := pos
+		for {
+			if head_end < 0 {
+				head_end = find_head_end(c.reply, scan_from)
+				if head_end >= 0 {
+					status := status_at(c.reply, pos)
+					if status != 200 {
+						return error('expected 200, got ${status}')
+					}
+					total = head_end + 4 + content_length(c.reply, pos, head_end)!
+				}
+			}
+			if total >= 0 && c.reply.len >= total {
+				break
+			}
+			scan_from = if c.reply.len > pos + 3 { c.reply.len - 3 } else { pos }
+			n := c.conn.read(mut c.scratch)!
+			if n <= 0 {
+				return error('the connection closed before the batch was complete')
+			}
+			c.reply << c.scratch[..n]
+		}
+		body_total += total - head_end - 4
+		pos = total
+	}
+	return body_total
 }
 
 // close closes the connection.
@@ -120,22 +167,24 @@ fn find_head_end(b []u8, from int) int {
 	return -1
 }
 
-// status_of reads the three-digit status code of a response head.
-fn status_of(b []u8) int {
-	if b.len < 12 {
+// status_at reads the three-digit status code of the response head starting at
+// `start`. It reads the buffer by index instead of slicing it: a slice marks the
+// array buffer as shared, and `array.clear()` would then drop the capacity.
+fn status_at(b []u8, start int) int {
+	if b.len < start + 12 {
 		return 0
 	}
-	return int(b[9] - `0`) * 100 + int(b[10] - `0`) * 10 + int(b[11] - `0`)
+	return int(b[start + 9] - `0`) * 100 + int(b[start + 10] - `0`) * 10 + int(b[start + 11] - `0`)
 }
 
-// content_length returns the value of the `Content-Length` line of a response head.
-// The header is mandatory here: the client never reads to EOF, because the server
-// keeps the connection alive.
-fn content_length(head []u8) !int {
-	mut line_start := 0
-	for line_start < head.len {
+// content_length returns the value of the `Content-Length` line of the response
+// head that occupies `head[start..end]`. The header is mandatory here: the client
+// never reads to EOF, because the server keeps the connection alive.
+fn content_length(head []u8, start int, end int) !int {
+	mut line_start := start
+	for line_start < end {
 		mut line_end := line_start
-		for line_end < head.len && head[line_end] != `\r` {
+		for line_end < end && head[line_end] != `\r` {
 			line_end++
 		}
 		if starts_with_ci(head, line_start, content_length_name) {
