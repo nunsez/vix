@@ -74,8 +74,10 @@ mut:
 	state             ConnState = .open
 	read_buf          []u8
 	lock              sync.Mutex
-	queue             [][]u8
-	pending           int
+	out               []u8
+	out_off           int
+	writes            []int
+	writes_off        int
 	queued            bool
 	shutdown_sent     bool
 	shutdown_notified bool
@@ -92,29 +94,26 @@ pub fn (mut c Client) write(data []u8) ! {
 	if data.len == 0 {
 		return
 	}
-	c.ensure_capacity(data.len)!
-	return c.enqueue(data.clone())
+	return c.enqueue(data)
 }
 
 // write_string appends `s` to the connection's output queue. It is `write` for a
 // string, with the same limits and the same thread safety.
 pub fn (mut c Client) write_string(s string) ! {
-	if s.len == 0 {
+	if s == '' {
 		return
 	}
-	c.ensure_capacity(s.len)!
-	return c.enqueue(s.bytes())
+	return c.enqueue(unsafe { s.str.vbytes(s.len) })
 }
 
-// write_owned appends `data` to the output queue without copying it. The caller
-// hands over ownership and must not touch the slice again: the loop sends it and
-// then frees it. It is the path a protocol uses when it has already built the
-// bytes itself, so a frame is not copied twice.
+// write_owned appends `data` to the connection's output queue. The bytes are
+// copied into the connection's reusable buffer, so the caller keeps ownership of
+// `data` and may reuse or change it after the call. It has the same limits and
+// thread safety as `write`.
 pub fn (mut c Client) write_owned(data []u8) ! {
 	if data.len == 0 {
 		return
 	}
-	c.ensure_capacity(data.len)!
 	return c.enqueue(data)
 }
 
@@ -128,10 +127,11 @@ pub fn (c &Client) pending_limit() int {
 	return c.hub.opts.max_pending_bytes
 }
 
-// ensure_capacity refuses a write that cannot be queued without copying it first,
-// so the over-limit path allocates nothing. `enqueue` repeats the check under the
-// lock the append holds, because the queue can fill between the two.
-fn (mut c Client) ensure_capacity(len int) ! {
+// enqueue copies `data` into the connection's reusable output buffer under the
+// lock and wakes the loop. The buffer is compacted in place when its sent prefix
+// leaves too little room, so a steady stream of small writes allocates nothing
+// once the buffer reaches the connection's working set.
+fn (mut c Client) enqueue(data []u8) ! {
 	c.lock.lock()
 	if c.state != .open {
 		state := c.state
@@ -139,34 +139,34 @@ fn (mut c Client) ensure_capacity(len int) ! {
 		return error('hub: write on a ${state.str()} connection')
 	}
 	opts := c.hub.opts
-	if c.pending + len > opts.max_pending_bytes || c.queue.len >= opts.max_pending {
+	pending := c.out.len - c.out_off
+	queued := c.writes.len - c.writes_off
+	if pending + data.len > opts.max_pending_bytes || queued >= opts.max_pending {
 		c.state = .closed
 		c.lock.unlock()
 		c.wake()
 		return error('hub: connection ${c.id} exceeded its output limit')
 	}
-	c.lock.unlock()
-}
-
-// enqueue takes ownership of `owned` and appends it to the output queue. The
-// caller hands over a slice it does not use again, so the queue never retains a
-// caller's buffer.
-fn (mut c Client) enqueue(owned []u8) ! {
-	c.lock.lock()
-	if c.state != .open {
-		state := c.state
-		c.lock.unlock()
-		return error('hub: write on a ${state.str()} connection')
+	if c.out_off > 0 && c.out.len + data.len > c.out.cap {
+		tail := c.out.len - c.out_off
+		if tail > 0 {
+			unsafe { vmemmove(c.out.data, &u8(c.out.data) + c.out_off, tail) }
+		}
+		c.out.trim(tail)
+		c.out_off = 0
 	}
-	opts := c.hub.opts
-	if c.pending + owned.len > opts.max_pending_bytes || c.queue.len >= opts.max_pending {
-		c.state = .closed
-		c.lock.unlock()
-		c.wake()
-		return error('hub: connection ${c.id} exceeded its output limit')
+	grow_heap(mut c.out, c.out.len + data.len)
+	c.out << data
+	if c.writes_off > 0 && c.writes.len + 1 > c.writes.cap {
+		tail := c.writes.len - c.writes_off
+		for i in 0 .. tail {
+			c.writes[i] = c.writes[c.writes_off + i]
+		}
+		c.writes.trim(tail)
+		c.writes_off = 0
 	}
-	c.queue << owned
-	c.pending += owned.len
+	grow_heap(mut c.writes, c.writes.len + 1)
+	c.writes << data.len
 	c.lock.unlock()
 	c.wake()
 }
@@ -213,13 +213,17 @@ fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 	set_nonblocking(fd)!
 	id := h.next_id
 	h.next_id++
-	return &Client{
+	read_buf := h.take_buffer()
+	mut scope := heap_scope()
+	c := &Client{
 		id:       id
 		hub:      h
 		conn:     conn
 		handler:  handler
-		read_buf: h.take_buffer()
+		read_buf: read_buf
 	}
+	scope.end()
+	return c
 }
 
 // watch_client starts the loop watching a client that is already in `conns`. A
@@ -249,9 +253,17 @@ fn (mut h Hub) watch_client(mut c Client) ! {
 // closes it through `Conn.close`.
 fn (mut h Hub) add_conn(conn Conn) !&Client {
 	mut c := h.new_client(conn, Handler{})!
-	h.conns[c.id] = c
+	h.register_client(c)
 	h.watch_client(mut c)!
 	return c
+}
+
+// register_client adds the client to the hub map under a heap scope, so the map
+// storage and the pointer it holds stay visible to the GC in a prealloc build.
+fn (mut h Hub) register_client(c &Client) {
+	mut scope := heap_scope()
+	h.conns[c.id] = c
+	scope.end()
 }
 
 // take_buffer returns a read buffer from the free list, or a fresh one when the
@@ -261,15 +273,21 @@ fn (mut h Hub) take_buffer() []u8 {
 	if h.free_bufs.len > 0 {
 		return h.free_bufs.pop()
 	}
-	return []u8{len: h.opts.read_buffer}
+	mut scope := heap_scope()
+	buf := []u8{len: h.opts.read_buffer}
+	scope.end()
+	return buf
 }
 
-// release_buffer returns a read buffer to the free list. The list is bounded, so
-// a process that closes more connections than it keeps does not hold every buffer
-// it ever allocated.
+// release_buffer returns a read buffer to the free list, or frees it when the
+// list is full. The list is bounded, so a process that closes more connections
+// than it keeps does not hold every buffer it ever allocated.
 fn (mut h Hub) release_buffer(buf []u8) {
 	if buf.len > 0 && h.free_bufs.len < hub_free_bufs {
+		grow_heap(mut h.free_bufs, h.free_bufs.len + 1)
 		h.free_bufs << buf
+	} else if buf.len > 0 {
+		free_heap(buf)
 	}
 }
 
@@ -280,6 +298,7 @@ fn (mut h Hub) release_buffer(buf []u8) {
 // descriptor number the process has already reused.
 fn (mut h Hub) request_write(id u64) {
 	h.wake_lock.lock()
+	grow_heap(mut h.wake_ids, h.wake_ids.len + 1)
 	h.wake_ids << id
 	if h.wake_write >= 0 {
 		os.fd_write(h.wake_write, 'x')
@@ -359,11 +378,11 @@ fn (mut h Hub) read_conn(mut c Client) {
 	h.finish(mut c)
 }
 
-// flush writes what the socket takes from the output queue and re-arms the
-// interest. A partial write leaves the rest of the slice at the head of the queue
-// and keeps the writable interest, so the next writable event continues where
-// this one stopped. A connection in `closing` state with an empty queue shuts the
-// writing side down and arms the close-handshake timer.
+// flush writes what the socket takes from the output buffer and re-arms the
+// interest. A partial write advances the sent offset and keeps the writable
+// interest, so the next writable event continues where this one stopped. A
+// connection in `closing` state with an empty queue shuts the writing side down
+// and arms the close-handshake timer.
 fn (mut h Hub) flush(mut c Client) {
 	c.lock.lock()
 	if c.state == .closed {
@@ -373,15 +392,16 @@ fn (mut h Hub) flush(mut c Client) {
 	}
 	fd := c.fd()
 	mut failed := false
-	for c.queue.len > 0 {
-		head := c.queue[0]
-		sent := int(unsafe { C.send(fd, head.data, uint(head.len), C.MSG_NOSIGNAL) })
+	for c.out.len > c.out_off {
+		head := unsafe { &u8(c.out.data) + c.out_off }
+		avail := c.out.len - c.out_off
+		sent := int(unsafe { C.send(fd, head, uint(avail), C.MSG_NOSIGNAL) })
 		if sent > 0 {
-			c.pending -= sent
-			if sent >= head.len {
-				c.queue.delete(0)
-			} else {
-				c.queue[0] = head[sent..]
+			c.out_off += sent
+			c.consume_writes(sent)
+			if c.out_off == c.out.len {
+				c.out.clear()
+				c.out_off = 0
 			}
 			continue
 		}
@@ -398,7 +418,7 @@ fn (mut h Hub) flush(mut c Client) {
 		c.state = .closed
 		break
 	}
-	empty := c.queue.len == 0
+	empty := c.out.len == c.out_off
 	shutting_down := c.state == .closing && empty && !c.shutdown_sent
 	arm := shutting_down && !c.timer_armed
 	if shutting_down {
@@ -422,6 +442,27 @@ fn (mut h Hub) flush(mut c Client) {
 	h.set_interest(c.id, true, !empty) or { h.finish(mut c) }
 }
 
+// consume_writes drops the queued write lengths covered by `sent` bytes. The
+// caller holds the lock. The slice keeps its capacity, so the next write appends
+// without allocating.
+fn (mut c Client) consume_writes(sent int) {
+	mut left := sent
+	for left > 0 && c.writes_off < c.writes.len {
+		front := c.writes[c.writes_off]
+		if left >= front {
+			left -= front
+			c.writes_off++
+		} else {
+			c.writes[c.writes_off] = front - left
+			left = 0
+		}
+	}
+	if c.writes_off == c.writes.len {
+		c.writes.clear()
+		c.writes_off = 0
+	}
+}
+
 // finish releases a connection: it leaves the loop, its adapter closes it and its
 // read buffer goes back to the free list. The lookup in `conns` is the guard, so a
 // second finish for the same connection does nothing.
@@ -434,13 +475,19 @@ fn (mut h Hub) finish(mut c Client) {
 	if c.id !in h.conns {
 		return
 	}
+	mut scope := heap_scope()
 	h.conns.delete(c.id)
+	scope.end()
 	h.remove_timer(c.id)
 	h.unwatch(c.id) or {}
 	h.unsubscribe_all(c.id, topics)
 	h.call_close(mut c)
 	c.conn.close() or {}
 	h.release_buffer(c.read_buf)
+	free_heap(c.out)
+	free_heap(c.writes)
+	free_heap(topics)
+	free_heap_client(c)
 }
 
 // set_interest changes the directions the loop watches for a registration. A

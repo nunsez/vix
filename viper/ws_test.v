@@ -55,7 +55,7 @@ fn start_ws() !(&vix.App, string, chan string) {
 		app.routes(fn [loop] (mut r vix.Router) ! {
 			r.get('/ws', ws.new(loop, ws.WsHandler{
 				on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
-					w.write_text(msg.data.bytestr()) or {}
+					w.write_text_bytes(msg.data) or {}
 				}
 			}))!
 		})!

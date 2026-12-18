@@ -169,7 +169,7 @@ fn ws_route(state &State) vix.Handler {
 	return ws.new(state.loop, ws.WsHandler{
 		on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
 			if msg.text {
-				w.write_text(msg.data.bytestr()) or {}
+				w.write_text_bytes(msg.data) or {}
 			} else {
 				w.write_binary(msg.data) or {}
 			}

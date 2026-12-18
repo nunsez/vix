@@ -291,3 +291,47 @@ fn test_repeated_writes_collapse_into_one_wake() ! {
 	c.write('c'.bytes())!
 	assert h.wake_ids.len == 1, 'expected three writes to name the connection once, got ${h.wake_ids.len}'
 }
+
+fn test_the_output_buffer_is_reused_after_a_drain() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	pair.peer.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 16}
+	c.write('one'.bytes())!
+	h.poll_once(2 * time.second)!
+	mut n := pair.peer.read(mut buf)!
+	assert buf[..n].bytestr() == 'one', 'expected one, got "${buf[..n].bytestr()}"'
+	first := c.out.data
+	c.write('two'.bytes())!
+	h.poll_once(2 * time.second)!
+	n = pair.peer.read(mut buf)!
+	assert buf[..n].bytestr() == 'two', 'expected two, got "${buf[..n].bytestr()}"'
+	assert c.out.data == first, 'expected the output buffer to be reused'
+}
+
+fn test_write_owned_copies_the_data() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	mut data := 'owned'.bytes()
+	c.write_owned(data)!
+	data[0] = `x`
+	h.poll_once(2 * time.second)!
+	pair.peer.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 16}
+	n := pair.peer.read(mut buf)!
+	assert buf[..n].bytestr() == 'owned', 'expected the bytes copied at write time, got "${buf[..n].bytestr()}"'
+}

@@ -10,6 +10,8 @@ import time
 
 fn C.fcntl(fd i32, cmd i32, arg ...voidptr) i32
 
+fn C.read(fd i32, buf voidptr, count u32) int
+
 // HubOpts configures a hub.
 @[params]
 pub struct HubOpts {
@@ -125,7 +127,11 @@ pub fn new(opts HubOpts) !&Hub {
 		backend.close()
 		return err
 	}
-	mut h := &Hub{
+	// The loop's state is referenced by detached connections and by the hub
+	// itself; allocate it on the ordinary heap so a GC build traces it instead
+	// of losing it behind an arena that the collector does not scan.
+	mut scope := heap_scope()
+	h := &Hub{
 		opts:       resolved
 		user_data:  resolved.user_data
 		backend:    backend
@@ -133,6 +139,7 @@ pub fn new(opts HubOpts) !&Hub {
 		wake_write: pipe.write_fd
 		events:     []Event{cap: hub_max_events}
 	}
+	scope.end()
 	h.wake_nonblocking() or {
 		h.close()
 		return err
@@ -314,8 +321,10 @@ pub fn (mut h Hub) watch(w Watch) ! {
 		return error('hub: registration ${w.id} is already used')
 	}
 	h.backend.add(w.fd, w.read, w.write)!
+	mut scope := heap_scope()
 	h.watches[w.fd] = w
 	h.ids[w.id] = w.fd
+	scope.end()
 }
 
 // unwatch removes a registration and its descriptor from the loop. An unknown id
@@ -325,8 +334,10 @@ pub fn (mut h Hub) watch(w Watch) ! {
 pub fn (mut h Hub) unwatch(id u64) ! {
 	fd := h.ids[id] or { return }
 	h.backend.del(fd)!
+	mut scope := heap_scope()
 	h.watches.delete(fd)
 	h.ids.delete(id)
+	scope.end()
 }
 
 // add_timer schedules a callback for a deadline in milliseconds on the loop's
@@ -334,11 +345,13 @@ pub fn (mut h Hub) unwatch(id u64) ! {
 // is identified by id: adding one with an id already pending replaces the old
 // timer. `remove_timer` cancels a pending timer.
 pub fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
+	mut scope := heap_scope()
 	h.timers.push(Timer{
 		deadline: deadline
 		id:       id
 		cb:       cb
 	})
+	scope.end()
 }
 
 // remove_timer cancels the pending timer with `id`, if any. A callback that is
@@ -421,8 +434,15 @@ fn (mut h Hub) drain_pipe() {
 	if h.wake_read < 0 {
 		return
 	}
+	// The loop thread drains the pipe on every wake. `os.fd_read` allocates a
+	// 256-byte buffer per call and returns it as a string, which under `-prealloc`
+	// is a permanent leak per wake; a stack buffer keeps the drain allocation-free.
+	mut buf := [256]u8{}
 	for {
-		_, n := os.fd_read(h.wake_read, 256)
+		n := C.read(h.wake_read, &buf[0], 256)
+		if n < 0 && C.errno == C.EINTR {
+			continue
+		}
 		if n <= 0 {
 			break
 		}
@@ -469,7 +489,12 @@ pub fn (mut h Hub) close() {
 		h.call_close(mut c)
 		c.conn.close() or {}
 	}
+	mut scope := heap_scope()
 	h.conns.clear()
+	scope.end()
+	for buf in h.free_bufs {
+		free_heap(buf)
+	}
 	h.free_bufs.clear()
 	h.wake_lock.lock()
 	h.publishes.clear()

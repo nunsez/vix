@@ -47,7 +47,7 @@ pub fn (mut h Hub) attach(conn Conn, handler Handler) !&Client {
 	// The client is in `conns` before `on_open` so a publish cannot miss a
 	// subscriber that has already joined a topic, and the descriptor is watched
 	// only after `on_open`, so a read cannot race it.
-	h.conns[c.id] = c
+	h.register_client(c)
 	if !h.call_open(mut c) {
 		h.finish(mut c)
 		return error('hub: on_open panicked')
@@ -75,16 +75,21 @@ pub fn (mut c Client) subscribe(topic string) ! {
 	if topic !in c.topics {
 		// The caller's string may point into a request arena or another
 		// temporary buffer, while the client and the hub keep the topic until
-		// the connection ends.
+		// the connection ends. Allocate the copy and the slices on the ordinary
+		// heap so they outlive the caller's arena and the hub loop's arena.
+		mut scope := heap_scope()
 		owned := topic.clone()
+		grow_heap(mut c.topics, c.topics.len + 1)
 		c.topics << owned
 		c.hub.sub_lock.lock()
 		mut ids := c.hub.topics[owned] or { []u64{} }
 		if c.id !in ids {
+			grow_heap(mut ids, ids.len + 1)
 			ids << c.id
 		}
 		c.hub.topics[owned] = ids
 		c.hub.sub_lock.unlock()
+		scope.end()
 	}
 	c.lock.unlock()
 }
@@ -145,6 +150,7 @@ fn (mut h Hub) flush_publishes() {
 // `sub_lock`.
 fn (mut h Hub) remove_subscriber_locked(topic string, id u64) {
 	ids := h.topics[topic] or { return }
+	mut scope := heap_scope()
 	mut kept := []u64{cap: ids.len}
 	for x in ids {
 		if x != id {
@@ -153,9 +159,12 @@ fn (mut h Hub) remove_subscriber_locked(topic string, id u64) {
 	}
 	if kept.len == 0 {
 		h.topics.delete(topic)
+		free_heap(kept)
 	} else {
 		h.topics[topic] = kept
 	}
+	free_heap(ids)
+	scope.end()
 }
 
 // unsubscribe_all removes a connection from every topic it joined. It runs when

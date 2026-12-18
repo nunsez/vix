@@ -7,6 +7,7 @@ import os
 import strconv
 import time
 import vix
+import vix.plugin.ws
 
 // The `-prealloc` half of the transport's memory contract: every request runs in
 // its own `prealloc_scope` arena, so request-scoped allocation is a bump pointer
@@ -36,7 +37,8 @@ fn big_body() string {
 
 fn pre_app() !&vix.App {
 	app := vix.new(&PreApp{})
-	app.routes(fn (mut r vix.Router) ! {
+	loop := app.hub()!
+	app.routes(fn [loop] (mut r vix.Router) ! {
 		r.get('/alloc/{n}', fn (mut c vix.Ctx) ! {
 			// The header block and the body are built inside the request arena: the
 			// header array grows there and the body is a fresh string, so both would
@@ -61,6 +63,15 @@ fn pre_app() !&vix.App {
 				path: arena_file.all_before('.txt') + '.txt'
 			}
 		})!
+		r.get('/ws', ws.new(loop, ws.WsHandler{
+			on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
+				if msg.text {
+					w.write_text_bytes(msg.data) or {}
+				} else {
+					w.write_binary(msg.data) or {}
+				}
+			}
+		}))!
 	})!
 	return app
 }
@@ -296,6 +307,178 @@ fn test_an_arena_file_path_is_copied_before_the_scope_is_freed() {
 	app, addr, done := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	check(mut conn, '/file', payload, '')!
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// read_ws_head reads a WebSocket handshake response up to its blank line.
+fn read_ws_head(mut conn net.TcpConn) !string {
+	mut acc := []u8{}
+	mut buf := []u8{len: 1}
+	for {
+		n := conn.read(mut buf)!
+		if n <= 0 {
+			return error('connection closed before the WebSocket head')
+		}
+		acc << buf[..n]
+		if acc.len >= 4 && acc[acc.len - 4..].bytestr() == '\r\n\r\n' {
+			return acc.bytestr()
+		}
+	}
+}
+
+// ws_masked_frame builds one masked client frame with the shortest length form.
+fn ws_masked_frame(opcode u8, payload []u8, fin bool) []u8 {
+	mask := [u8(0x37), 0xfa, 0x21, 0x3d]
+	mut out := []u8{cap: payload.len + 14}
+	out << (if fin { u8(0x80) } else { u8(0) }) | opcode
+	if payload.len < 126 {
+		out << (0x80 | u8(payload.len))
+	} else if payload.len <= 65535 {
+		out << (0x80 | 126)
+		out << u8(payload.len >> 8)
+		out << u8(payload.len & 0xff)
+	} else {
+		out << (0x80 | 127)
+		for i := 7; i >= 0; i-- {
+			out << u8((u64(payload.len) >> (u64(i) * 8)) & 0xff)
+		}
+	}
+	out << mask
+	for i, b in payload {
+		out << b ^ mask[i & 3]
+	}
+	return out
+}
+
+// ws_read_echo reads one unmasked text echo frame and checks its payload.
+fn ws_read_echo(mut conn net.TcpConn, payload []u8) ! {
+	mut head := []u8{len: 2}
+	io.read_full(mut conn, mut head)!
+	if head[0] != 0x81 {
+		return error('unexpected echo opcode ${head[0]:x}')
+	}
+	mut length := u64(head[1] & 0x7f)
+	if length == 126 {
+		mut ext := []u8{len: 2}
+		io.read_full(mut conn, mut ext)!
+		length = (u64(ext[0]) << 8) | ext[1]
+	} else if length == 127 {
+		mut ext := []u8{len: 8}
+		io.read_full(mut conn, mut ext)!
+		length = 0
+		for b in ext {
+			length = (length << 8) | b
+		}
+	}
+	if int(length) != payload.len {
+		return error('expected ${payload.len} bytes, got ${length}')
+	}
+	mut body := []u8{len: payload.len}
+	io.read_full(mut conn, mut body)!
+	for i, b in payload {
+		if body[i] != b {
+			return error('echo payload differs at byte ${i}')
+		}
+	}
+}
+
+// ws_echo_batches sends `batches` batches of 16 frames and verifies every echo.
+// Each batch runs in its own scope so the client's allocations are freed and do
+// not appear in the resident set of the server in the same process.
+fn ws_echo_batches(mut conn net.TcpConn, batch []u8, mut head []u8, mut payload []u8, batches int) ! {
+	for _ in 0 .. batches {
+		scope := unsafe { prealloc_scope_begin() }
+		conn.write(batch)!
+		for _ in 0 .. 16 {
+			io.read_full(mut conn, mut head)!
+			if head[0] != 0x81 || head[1] != u8(payload.len) {
+				unsafe { prealloc_scope_end(scope) }
+				return error('unexpected echo frame head ${head[0]:x} ${head[1]:x}')
+			}
+			io.read_full(mut conn, mut payload)!
+			if payload[0] != `x` || payload[payload.len - 1] != `x` {
+				unsafe { prealloc_scope_end(scope) }
+				return error('the echo payload was corrupted')
+			}
+		}
+		unsafe { prealloc_scope_end(scope) }
+	}
+}
+
+// test_echo_frames_do_not_grow_rss sends many WebSocket echo frames over one
+// connection and asserts the second equal batch does not grow the process. The
+// hub loop owns the frame and output buffers outside any request arena, so a
+// per-frame allocation there is a leak under `-prealloc`; this test catches it.
+fn test_echo_frames_do_not_grow_rss() {
+	app, addr, done := start_prealloc_server()!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')!
+	head := read_ws_head(mut conn)!
+	if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
+		conn.close()!
+		app.stop()!
+		_ := <-done
+		assert false, 'expected 101, got "${head}"'
+	}
+	payload := []u8{len: 64, init: `x`}
+	frame := ws_masked_frame(1, payload, true)
+	mut batch := []u8{cap: frame.len * 16}
+	for _ in 0 .. 16 {
+		batch << frame
+	}
+	mut resp_head := []u8{len: 2}
+	mut resp_payload := []u8{len: payload.len}
+	ws_echo_batches(mut conn, batch, mut resp_head, mut resp_payload, 100)!
+	start_rss := rss_kb()
+	if start_rss < 0 {
+		eprintln('skipping: this platform cannot report the resident set size')
+		conn.close()!
+		app.stop()!
+		_ := <-done
+		return
+	}
+	ws_echo_batches(mut conn, batch, mut resp_head, mut resp_payload, 1000)!
+	mid := rss_kb()
+	ws_echo_batches(mut conn, batch, mut resp_head, mut resp_payload, 1000)!
+	end := rss_kb()
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+	grown := end - mid
+	// 16 000 frames per half; the old per-frame leak of ~700 B grew the process
+	// by several megabytes in the second half, while the fixed path stays flat.
+	assert grown < 4 * 1024, 'RSS grew by ${grown} KB in the second 16 000 echo frames (first batch ${mid - start_rss} KB)'
+}
+
+// test_large_echo_frames_grow_the_heap_buffers sends a frame larger than both
+// initial connection buffers and then a fragmented message larger than the
+// decoder's initial fragment buffer. Every buffer must survive the growth and
+// the echo must come back whole.
+fn test_large_echo_frames_grow_the_heap_buffers() {
+	app, addr, done := start_prealloc_server()!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')!
+	head := read_ws_head(mut conn)!
+	if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
+		conn.close()!
+		app.stop()!
+		_ := <-done
+		assert false, 'expected 101, got "${head}"'
+	}
+	payload := []u8{len: 12 * 1024, init: `z`}
+	conn.write(ws_masked_frame(1, payload, true))!
+	ws_read_echo(mut conn, payload)!
+	left := payload[..payload.len / 2]
+	right := payload[payload.len / 2..]
+	conn.write(ws_masked_frame(1, left, false))!
+	conn.write(ws_masked_frame(0, right, true))!
+	ws_read_echo(mut conn, payload)!
 	conn.close()!
 	app.stop()!
 	message := <-done

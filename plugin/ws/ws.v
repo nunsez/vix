@@ -105,13 +105,22 @@ mut:
 	handler     WsHandler
 	decoder     FrameDecoder
 	pending     []u8
+	frame_buf   []u8
 	last_active i64
 	closed      bool
 }
 
 // write_text sends one text message.
 pub fn (mut ws Ws) write_text(s string) ! {
-	ws.write_frame(op_text, s.bytes())!
+	payload := if s == '' { []u8{} } else { unsafe { s.str.vbytes(s.len) } }
+	ws.write_frame(op_text, payload)!
+}
+
+// write_text_bytes sends one text message from bytes the caller already has. The
+// bytes are copied into the connection's output queue, so the caller keeps
+// ownership and may reuse them after the call.
+pub fn (mut ws Ws) write_text_bytes(data []u8) ! {
+	ws.write_frame(op_text, data)!
 }
 
 // write_binary sends one binary message.
@@ -136,7 +145,8 @@ pub fn (mut ws Ws) close(code int, reason string) ! {
 	}
 }
 
-// write_frame builds one frame and hands it to the hub without a second copy.
+// write_frame builds one frame in the connection's reusable buffer and appends it
+// to the hub's output queue, which copies the bytes into its own reusable buffer.
 // A message that does not fit the hub's output limit is an error and leaves the
 // connection open: one oversized message is not a slow peer, and closing for it
 // would turn a caller's mistake into a dead connection.
@@ -147,12 +157,14 @@ fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
 	if isnil(ws.client) {
 		return error('ws: the connection is not attached')
 	}
-	frame := frame_bytes(opcode, payload)
+	ws.frame_buf.clear()
+	grow_heap(mut ws.frame_buf, payload.len + 10)
+	append_frame(mut ws.frame_buf, opcode, payload)
 	limit := ws.client.pending_limit()
-	if limit > 0 && frame.len > limit {
-		return error('ws: a message of ${frame.len} bytes exceeds the hub output limit of ${limit} bytes')
+	if limit > 0 && ws.frame_buf.len > limit {
+		return error('ws: a message of ${ws.frame_buf.len} bytes exceeds the hub output limit of ${limit} bytes')
 	}
-	ws.client.write_owned(frame)!
+	ws.client.write_owned(ws.frame_buf)!
 	ws.last_active = time.sys_mono_now()
 }
 
@@ -166,11 +178,12 @@ fn (mut ws Ws) send_close(code int, reason string) {
 	if isnil(ws.client) {
 		return
 	}
-	mut payload := []u8{cap: 2 + ws_max_close_reason}
-	payload << u8((code >> 8) & 0xff)
-	payload << u8(code & 0xff)
-	payload << truncate_utf8(reason.bytes(), ws_max_close_reason)
-	ws.client.write_owned(frame_bytes(op_close, payload)) or {}
+	reason_bytes := if reason == '' { []u8{} } else { unsafe { reason.str.vbytes(reason.len) } }
+	truncated := truncate_utf8(reason_bytes, ws_max_close_reason)
+	ws.frame_buf.clear()
+	grow_heap(mut ws.frame_buf, 4 + truncated.len)
+	append_close_frame(mut ws.frame_buf, code, truncated)
+	ws.client.write_owned(ws.frame_buf) or {}
 }
 
 // send_close_empty answers a peer that sent a close frame without a code. RFC 6455
@@ -183,7 +196,9 @@ fn (mut ws Ws) send_close_empty() {
 	if isnil(ws.client) {
 		return
 	}
-	ws.client.write_owned(frame_bytes(op_close, []u8{})) or {}
+	ws.frame_buf.clear()
+	append_frame(mut ws.frame_buf, op_close, []u8{})
+	ws.client.write_owned(ws.frame_buf) or {}
 }
 
 // shutdown writes the close frame a hub shutdown needs, so the peer sees 1001 and
@@ -203,8 +218,12 @@ fn (mut ws Ws) feed(data []u8) {
 		return
 	}
 	ws.last_active = time.sys_mono_now()
+	grow_heap(mut ws.pending, ws.pending.len + data.len)
 	ws.pending << data
-	mut buf := unsafe { ws.pending }
+	// The decoder and its callbacks slice this view, not `ws.pending` itself. An
+	// unmanaged view does not mark the managed buffer as shared, so `delete_many`
+	// below shifts the tail in place and keeps the capacity for the next read.
+	buf := unsafe { ws.pending.data.vbytes(ws.pending.len) }
 	mut consumed := 0
 	for consumed < buf.len {
 		mut rest := unsafe { buf[consumed..] }
@@ -459,9 +478,10 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 		if conn is hub.Conn {
 			hub_conn := conn as hub.Conn
 			mut ws := &Ws{
-				handler: handler
-				request: request
-				pending: []u8{cap: 4096}
+				handler:   handler
+				request:   request
+				pending:   []u8{cap: 4096}
+				frame_buf: []u8{cap: 256}
 			}
 			ws.decoder.max_message = if handler.max_message > 0 {
 				handler.max_message

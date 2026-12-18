@@ -131,3 +131,13 @@ fn test_close_code_validation() {
 	assert !close_code_valid(1005)
 	assert !close_code_valid(5000)
 }
+
+fn test_append_frame_reuses_the_buffer() {
+	mut out := []u8{cap: 64}
+	append_frame(mut out, op_text, 'hi'.bytes())
+	assert out == [u8(0x81), 0x02, `h`, `i`]
+	first := out.data
+	out.clear()
+	append_frame(mut out, op_text, 'hi'.bytes())
+	assert out.data == first, 'expected append_frame to reuse the buffer capacity'
+}

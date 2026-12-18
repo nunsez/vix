@@ -239,7 +239,7 @@ fn echo_handler() WsHandler {
 	return WsHandler{
 		on_message: fn (mut ws Ws, msg WsMessage) {
 			if msg.text {
-				ws.write_text(msg.data.bytestr()) or {}
+				ws.write_text_bytes(msg.data) or {}
 			} else {
 				ws.write_binary(msg.data) or {}
 			}
@@ -723,4 +723,25 @@ fn test_the_request_snapshot_survives_the_request_that_opened_it() {
 	assert payload == 'hello'.bytes()
 	got := <-checked
 	assert got, 'the request snapshot did not survive the arena'
+}
+
+fn test_the_pending_buffer_is_reused_between_feeds() {
+	mut ws := Ws{
+		handler: WsHandler{
+			on_message: fn (mut w Ws, msg WsMessage) {
+				_ = w
+				_ = msg
+			}
+		}
+		decoder: FrameDecoder{
+			max_message: 64
+		}
+		pending: []u8{cap: 64}
+	}
+	frame := client_frame(op_text, 'hello'.bytes(), true)
+	ws.feed(frame)
+	assert ws.pending.len == 0, 'expected the frame to be consumed, got ${ws.pending.len} bytes left'
+	first := ws.pending.data
+	ws.feed(frame)
+	assert ws.pending.data == first, 'expected the pending buffer to be reused'
 }

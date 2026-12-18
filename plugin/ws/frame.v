@@ -221,6 +221,7 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 			return d.fail(1007, 'invalid fragmented text UTF-8')
 		}
 	}
+	grow_heap(mut d.fragment, d.fragment.len + payload.len)
 	d.fragment << payload
 	if !fin {
 		return DecodedFrame{
@@ -245,10 +246,33 @@ fn unmask(mut payload []u8, mask []u8) {
 	}
 }
 
-// frame_bytes builds one unmasked server frame. A server frame never carries a
-// mask, and the length uses the shortest canonical form.
-fn frame_bytes(opcode u8, payload []u8) []u8 {
-	mut out := []u8{cap: payload.len + 10}
+// grow_heap grows `buf` to at least `needed` bytes on the ordinary heap when the
+// build uses `-prealloc`. Connection buffers outlive the request and are grown on
+// the hub loop thread, whose default allocator is that thread's arena; growing
+// there would leave every outgrown buffer in the arena for the process lifetime.
+// The old buffer is released while the heap is active, so a no-GC build does not
+// leak it either.
+fn grow_heap(mut buf []u8, needed int) {
+	if buf.cap >= needed {
+		return
+	}
+	$if prealloc {
+		old := buf
+		unsafe {
+			token := prealloc_heap_begin()
+			buf.ensure_cap(needed)
+			old.free()
+			prealloc_heap_end(token)
+		}
+	} $else {
+		buf.ensure_cap(needed)
+	}
+}
+
+// append_frame appends one unmasked server frame to `out`. A server frame never
+// carries a mask, and the length uses the shortest canonical form. The caller
+// clears `out` before reusing it; the buffer keeps its capacity across frames.
+fn append_frame(mut out []u8, opcode u8, payload []u8) {
 	out << 0x80 | opcode
 	if payload.len < 126 {
 		out << u8(payload.len)
@@ -263,5 +287,25 @@ fn frame_bytes(opcode u8, payload []u8) []u8 {
 		}
 	}
 	out << payload
+}
+
+// append_close_frame appends a close frame with a two-byte status code and a
+// reason already truncated to the control-frame limit. The payload is at most
+// 125 bytes, so the length always fits the short form and no temporary payload
+// array is allocated.
+fn append_close_frame(mut out []u8, code int, reason []u8) {
+	out << 0x80 | op_close
+	out << u8(2 + reason.len)
+	out << u8((code >> 8) & 0xff)
+	out << u8(code & 0xff)
+	out << reason
+}
+
+// frame_bytes builds one unmasked server frame into a fresh buffer. It is the
+// one-shot form used by broadcast; the per-connection writer appends into its
+// reusable buffer instead.
+fn frame_bytes(opcode u8, payload []u8) []u8 {
+	mut out := []u8{cap: payload.len + 10}
+	append_frame(mut out, opcode, payload)
 	return out
 }
