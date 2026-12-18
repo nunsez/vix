@@ -7,6 +7,7 @@ module viper
 import hub
 import io
 import net
+import sync
 import sync.stdatomic
 import time
 import vix
@@ -23,6 +24,39 @@ const max_request_line_size = 8 * 1024
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.fcntl(fd i32, cmd i32, arg voidptr) i32
+
+// HeapScope switches the current thread to ordinary heap allocation under
+// -prealloc. A detached connection and the worker's state outlive the request
+// and the loop thread's arena.
+struct HeapScope {
+mut:
+	token voidptr
+}
+
+fn heap_scope() HeapScope {
+	$if prealloc {
+		return HeapScope{
+			token: unsafe { prealloc_heap_begin() }
+		}
+	}
+	return HeapScope{}
+}
+
+fn (mut s HeapScope) end() {
+	$if prealloc {
+		if s.token != unsafe { nil } {
+			unsafe { prealloc_heap_end(s.token) }
+			s.token = unsafe { nil }
+		}
+	}
+}
+
+fn new_viper_conn() &ViperConn {
+	mut scope := heap_scope()
+	conn := &ViperConn{}
+	scope.end()
+	return conn
+}
 
 // A Worker is one event loop and the connections it serves. The loop is the
 // phase-9 hub, so a worker owns no backend and no timer heap of its own: it
@@ -48,6 +82,13 @@ mut:
 	// date is the worker's `Date` header cache, refreshed once per event from the
 	// loop clock and copied into every response this worker writes.
 	date kit.DateCache
+	// incoming hands accepted connections from the accept thread to the loop
+	// without a closure per connection. The accept thread appends and posts one
+	// persistent wake closure; the loop drains the queue.
+	incoming_lock sync.Mutex
+	incoming      []&net.TcpConn
+	incoming_off  int
+	wake_attach   fn (mut hub.Hub) = unsafe { nil }
 }
 
 // LoopConn is one connection on a worker's loop: the bytes read but not yet
@@ -77,7 +118,7 @@ mut:
 	// vconn is the connection a handler may take, and it is a view of the one the
 	// transport accepted: a connection that is never taken costs no allocation and
 	// no copy of the socket.
-	vconn   ViperConn
+	vconn   &ViperConn = unsafe { nil }
 	closing bool
 }
 
@@ -220,7 +261,36 @@ fn new_worker(srv &Server) !&Worker {
 	w.loop = hub.new(hub.HubOpts{
 		user_data: voidptr(w)
 	})!
+	w.wake_attach = fn [w] (mut h hub.Hub) {
+		w.drain_incoming(mut h)
+	}
 	return w
+}
+
+// enqueue_conn hands an accepted connection to the loop thread. The persistent
+// wake closure drains the whole queue, so accepting a connection creates no
+// closure and allocates only the queue slot.
+fn (mut w Worker) enqueue_conn(conn &net.TcpConn) {
+	w.incoming_lock.lock()
+	w.incoming << conn
+	w.incoming_lock.unlock()
+	w.loop.post(w.wake_attach)
+}
+
+fn (mut w Worker) drain_incoming(mut h hub.Hub) {
+	for {
+		w.incoming_lock.lock()
+		if w.incoming_off >= w.incoming.len {
+			w.incoming.clear()
+			w.incoming_off = 0
+			w.incoming_lock.unlock()
+			break
+		}
+		conn := w.incoming[w.incoming_off]
+		w.incoming_off++
+		w.incoming_lock.unlock()
+		w.attach(mut h, conn) or {}
+	}
 }
 
 // worker_of returns the worker a loop was created for.
@@ -272,8 +342,11 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	c.fd = fd
 	c.last = h.now()
 	c.st.raw.remote_addr = peer_addr(conn)
+	if isnil(c.vconn) {
+		c.vconn = new_viper_conn()
+	}
 	c.vconn.conn = conn
-	c.st.raw.conn = &c.vconn
+	c.st.raw.conn = vix.Conn(c.vconn)
 	w.conns[c.id] = c
 	h.watch(hub.Watch{
 		id:       c.id
@@ -470,10 +543,11 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			mode := c.ctx.resp.takeover_mode()
 			if mode != .none {
 				// The handler owns the descriptor: the transport writes no response, and
-				// only a takeover closes it. The connection object is not recycled,
-				// because whoever holds it still points at this descriptor.
-				w.take(mut h, mut c, mode == .takeover)
+				// only a takeover closes it. Leave the request arena before recycling the
+				// connection object, so the worker's free list and maps do not grow inside
+				// memory that is about to be freed.
 				release_arena(mut c, arena)
+				w.take(mut h, mut c, mode == .takeover)
 				return
 			}
 			// The client is told the connection ends here, so a proxy in front of it
@@ -631,6 +705,14 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	h.remove_timer(c.id)
 	stdatomic.sub_u64(&w.srv.conns, 1)
 	c.conn.close() or {}
+	c.ctx.reset()
+	w.recycle(mut c)
+}
+
+// recycle resets a connection object and returns it to the worker's free list.
+// The connection view `vconn` is separate from the transport object so a
+// detached connection keeps its own view while the parser buffers are reused.
+fn (mut w Worker) recycle(mut c LoopConn) {
 	c.conn = unsafe { nil }
 	c.fd = 0
 	c.filled = 0
@@ -641,14 +723,13 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	c.chunk_ready = false
 	c.head_done = false
 	c.closing = false
-	c.ctx.reset()
+	c.st.raw.conn = vix.Conn(unsafe { nil })
 	w.free << c
 }
 
-// take hands a connection to the handler that claimed it. A takeover closes the
-// descriptor when the handler returns, a detach leaves it open for whoever the
-// handler gave it to, and neither recycles the connection object, because the
-// handler still holds a connection that names this descriptor.
+// take hands a connection to the handler that claimed it. The transport object
+// is recycled immediately; the detached connection keeps the separate
+// `ViperConn` view that the handler already holds.
 fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	h.unwatch(c.id) or {}
 	h.remove_timer(c.id)
@@ -659,8 +740,8 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	if close {
 		c.conn.close() or {}
 	}
-	c.st.raw.conn = vix.Conn(unsafe { nil })
-	c.conn = unsafe { nil }
+	c.vconn = unsafe { nil }
+	w.recycle(mut c)
 }
 
 // stream answers a `Stream` body. The head and every chunk go straight to the
@@ -713,6 +794,7 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 	// Whatever an earlier pipelined response left unsent goes first, so the stream
 	// does not overtake it.
 	if !write_all(c.fd, c.out[c.sent..]) || !write_all(c.fd, head_bytes) {
+		kit.arena_leave(arena)
 		w.take(mut h, mut c, true)
 		return
 	}
@@ -723,6 +805,7 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 	if produce_guarded(mut writer, produce) {
 		write_all(c.fd, stream_terminator.bytes())
 	}
+	kit.arena_leave(arena)
 	w.take(mut h, mut c, true)
 }
 

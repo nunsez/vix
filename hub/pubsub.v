@@ -12,6 +12,9 @@ import time
 // caught, logged and closes only its own connection.
 pub struct Handler {
 pub:
+	// data is the initial value of `Client.data`, so a handler written as plain
+	// functions can reach its per-connection state without a closure.
+	data voidptr
 	// on_open runs once, before the loop watches the descriptor, so it can write
 	// a greeting without racing the first read.
 	on_open fn (mut c Client) = unsafe { nil }

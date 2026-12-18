@@ -3,6 +3,7 @@ module ws
 import crypto.sha1
 import encoding.base64
 import strings
+import sync
 import time
 import vix
 import vix.hub
@@ -108,6 +109,7 @@ mut:
 	frame_buf   []u8
 	last_active i64
 	closed      bool
+	released    bool
 }
 
 // write_text sends one text message.
@@ -303,6 +305,31 @@ fn (mut ws Ws) finished() {
 	}
 }
 
+// release frees the per-connection state after `on_close` has run. A GC build
+// leaves the blocks to the collector; a no-GC build returns them, so a server
+// that churns connections keeps a flat RSS.
+fn (mut ws Ws) release() {
+	if ws.released {
+		return
+	}
+	ws.released = true
+	free_heap(ws.pending)
+	free_heap(ws.frame_buf)
+	free_heap(ws.decoder.fragment)
+	free_heap(ws.request.headers)
+	$if prealloc {
+		unsafe {
+			token := prealloc_heap_begin()
+			free(&ws)
+			prealloc_heap_end(token)
+		}
+	} $else {
+		$if !gcboehm && !vgc {
+			unsafe { free(&ws) }
+		}
+	}
+}
+
 fn (mut ws Ws) tick() {
 	idle := ws.handler.idle_timeout
 	if idle <= 0 || ws.closed {
@@ -450,7 +477,14 @@ fn tick_for(idle time.Duration) time.Duration {
 // detached connection, so the adapter sends nothing and does not close it, and
 // the hub owns the socket from then on.
 pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
-	return fn [loop, handler] (mut c vix.Ctx) ! {
+	// One dispatcher per route, not one closure per connection: the closure
+	// runtime retains every closure created until it is explicitly released, and
+	// a server that accepts connections for hours must not grow with them.
+	mut queue := &WsAttachQueue{}
+	queue.wake = fn [queue] (mut h hub.Hub) {
+		queue.drain(mut h)
+	}
+	return fn [loop, handler, queue] (mut c vix.Ctx) ! {
 		hs := check_handshake(mut c.req, handler)
 		if !hs.ok {
 			c.resp.status(hs.status)
@@ -489,38 +523,113 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 				ws_default_max_message
 			}
 			ws.last_active = time.sys_mono_now()
-			tick := tick_for(handler.idle_timeout)
-			// The attach runs on the loop thread: the caller is a request worker,
-			// and the hub's state is owned by the loop. `post` wakes it, so the
-			// registration is not lost while the loop waits for an event.
-			loop.post(fn [mut ws, hub_conn, tick] (mut h hub.Hub) {
-				h.attach(hub_conn, hub.Handler{
-					on_open:     fn [mut ws] (mut cl hub.Client) {
-						ws.client = &cl
-						ws.opened()
-					}
-					on_data:     fn [mut ws] (mut cl hub.Client, data []u8) {
-						ws.feed(data)
-					}
-					on_close:    fn [mut ws] (mut cl hub.Client) {
-						ws.finished()
-					}
-					on_tick:     fn [mut ws] (mut cl hub.Client) {
-						ws.tick()
-					}
-					on_shutdown: fn [mut ws] (mut cl hub.Client) {
-						ws.shutdown()
-					}
-					tick:        tick
-				}) or {
-					eprintln('ws: attach failed: ${err.msg()}')
-					mut failed := hub_conn
-					failed.close() or { eprintln('ws: close failed: ${err.msg()}') }
-				}
-			})
+			queue.enqueue(loop, hub_conn, ws)
 		} else {
 			conn.close() or {}
 		}
+	}
+}
+
+// WsAttach is one connection waiting for the loop to attach it.
+struct WsAttach {
+	conn hub.Conn
+	ws   &Ws
+}
+
+// WsAttachQueue hands new connections to one loop without creating a closure per
+// connection. The route handler appends and posts the persistent `wake` closure;
+// the loop drains the queue on its own thread.
+struct WsAttachQueue {
+mut:
+	lock  sync.Mutex
+	items []WsAttach
+	off   int
+	wake  fn (mut hub.Hub) = unsafe { nil }
+}
+
+fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
+	q.lock.lock()
+	grow_heap(mut q.items, q.items.len + 1)
+	q.items << WsAttach{
+		conn: conn
+		ws:   unsafe { ws }
+	}
+	q.lock.unlock()
+	loop.post(q.wake)
+}
+
+fn (mut q WsAttachQueue) drain(mut h hub.Hub) {
+	for {
+		q.lock.lock()
+		if q.off >= q.items.len {
+			q.items.clear()
+			q.off = 0
+			q.lock.unlock()
+			break
+		}
+		item := q.items[q.off]
+		q.off++
+		q.lock.unlock()
+		attach_ws(mut h, item.conn, item.ws)
+	}
+}
+
+fn ws_on_open(mut cl hub.Client) {
+	if isnil(cl.data) {
+		return
+	}
+	mut ws := unsafe { &Ws(cl.data) }
+	ws.client = &cl
+	ws.opened()
+}
+
+fn ws_on_data(mut cl hub.Client, data []u8) {
+	if isnil(cl.data) {
+		return
+	}
+	mut ws := unsafe { &Ws(cl.data) }
+	ws.feed(data)
+}
+
+fn ws_on_close(mut cl hub.Client) {
+	if isnil(cl.data) {
+		return
+	}
+	mut ws := unsafe { &Ws(cl.data) }
+	cl.data = unsafe { nil }
+	ws.finished()
+	ws.release()
+}
+
+fn ws_on_tick(mut cl hub.Client) {
+	if isnil(cl.data) {
+		return
+	}
+	mut ws := unsafe { &Ws(cl.data) }
+	ws.tick()
+}
+
+fn ws_on_shutdown(mut cl hub.Client) {
+	if isnil(cl.data) {
+		return
+	}
+	mut ws := unsafe { &Ws(cl.data) }
+	ws.shutdown()
+}
+
+fn attach_ws(mut h hub.Hub, conn hub.Conn, ws &Ws) {
+	h.attach(conn, hub.Handler{
+		data:        voidptr(ws)
+		on_open:     ws_on_open
+		on_data:     ws_on_data
+		on_close:    ws_on_close
+		on_tick:     ws_on_tick
+		on_shutdown: ws_on_shutdown
+		tick:        tick_for(ws.handler.idle_timeout)
+	}) or {
+		eprintln('ws: attach failed: ${err.msg()}')
+		mut failed := conn
+		failed.close() or { eprintln('ws: close failed: ${err.msg()}') }
 	}
 }
 

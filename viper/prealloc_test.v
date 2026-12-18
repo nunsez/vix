@@ -484,3 +484,63 @@ fn test_large_echo_frames_grow_the_heap_buffers() {
 	message := <-done
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
+
+// test_ws_connection_churn_keeps_rss_flat opens, uses and closes WebSocket
+// connections repeatedly. The server side allocates the connection view, the
+// attach queue item and the Ws object per connection; all of them must be
+// released or collected, or a server that accepts new clients grows forever.
+fn test_ws_connection_churn_keeps_rss_flat() {
+	app, addr, done := start_prealloc_server()!
+	payload := []u8{len: 256, init: `x`}
+	frame := ws_masked_frame(1, payload, true)
+	handshake := 'GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
+	for _ in 0 .. 20 {
+		scope := unsafe { prealloc_scope_begin() }
+		mut conn := net.dial_tcp(addr)!
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string(handshake)!
+		head := read_ws_head(mut conn)!
+		if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
+			unsafe { prealloc_scope_end(scope) }
+			conn.close()!
+			app.stop()!
+			_ := <-done
+			assert false, 'expected 101, got "${head}"'
+		}
+		conn.write(frame)!
+		ws_read_echo(mut conn, payload)!
+		conn.close()!
+		unsafe { prealloc_scope_end(scope) }
+	}
+	start_rss := rss_kb()
+	if start_rss < 0 {
+		eprintln('skipping: this platform cannot report the resident set size')
+		app.stop()!
+		_ := <-done
+		return
+	}
+	for _ in 0 .. 300 {
+		scope := unsafe { prealloc_scope_begin() }
+		mut conn := net.dial_tcp(addr)!
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string(handshake)!
+		head := read_ws_head(mut conn)!
+		if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
+			unsafe { prealloc_scope_end(scope) }
+			conn.close()!
+			app.stop()!
+			_ := <-done
+			assert false, 'expected 101, got "${head}"'
+		}
+		conn.write(frame)!
+		ws_read_echo(mut conn, payload)!
+		conn.close()!
+		unsafe { prealloc_scope_end(scope) }
+	}
+	end_rss := rss_kb()
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+	grown := end_rss - start_rss
+	assert grown < 4 * 1024, 'WebSocket connection churn grew RSS by ${grown} KB'
+}

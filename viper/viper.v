@@ -203,9 +203,7 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		next++
 		// The connection is registered on the loop's own thread: the backend is
 		// watched by that thread, so the descriptor enters it where it turns.
-		w.loop.post(fn [w, conn] (mut h hub.Hub) {
-			w.attach(mut h, conn) or {}
-		})
+		w.enqueue_conn(conn)
 	}
 }
 

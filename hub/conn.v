@@ -217,6 +217,7 @@ fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 	mut scope := heap_scope()
 	c := &Client{
 		id:       id
+		data:     handler.data
 		hub:      h
 		conn:     conn
 		handler:  handler

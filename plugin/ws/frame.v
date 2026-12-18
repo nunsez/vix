@@ -252,7 +252,7 @@ fn unmask(mut payload []u8, mask []u8) {
 // there would leave every outgrown buffer in the arena for the process lifetime.
 // The old buffer is released while the heap is active, so a no-GC build does not
 // leak it either.
-fn grow_heap(mut buf []u8, needed int) {
+fn grow_heap[T](mut buf []T, needed int) {
 	if buf.cap >= needed {
 		return
 	}
@@ -266,6 +266,23 @@ fn grow_heap(mut buf []u8, needed int) {
 		}
 	} $else {
 		buf.ensure_cap(needed)
+	}
+}
+
+// free_heap releases a heap-owned array under the same policy as `grow_heap`.
+fn free_heap[T](a []T) {
+	if a.data == unsafe { nil } {
+		return
+	}
+	mut owned := a
+	$if prealloc {
+		unsafe {
+			token := prealloc_heap_begin()
+			owned.free()
+			prealloc_heap_end(token)
+		}
+	} $else {
+		unsafe { owned.free() }
 	}
 }
 
