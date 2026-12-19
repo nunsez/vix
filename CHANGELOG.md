@@ -7,6 +7,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
+## [0.3.1] - 2026-12-19
+
+### Fixed
+
+- **Hub timers and `viper` connection views under `-prealloc`.** The hub timer index grows on
+  the ordinary heap when timers are added, cancelled or fired, and `viper` allocates the
+  connection object on the heap so the collector keeps it alive while the worker uses it.
+- **A stale hub watch after its descriptor was closed.** `Hub.unwatch` drops the watch maps
+  before deleting from the backend, and `epoll`/`kqueue` deletion treats an already-closed
+  descriptor as gone. A reused descriptor is no longer rejected as already watched.
+- **The `viper` prealloc test server thread is joined on shutdown.** The test main thread can
+  no longer exit and free the arena while the server thread is still pushing its shutdown
+  message, which caused an intermittent empty panic on Linux amd64.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
