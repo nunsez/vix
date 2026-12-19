@@ -20,6 +20,10 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 - **The `viper` prealloc test server thread is joined on shutdown.** The test main thread can
   no longer exit and free the arena while the server thread is still pushing its shutdown
   message, which caused an intermittent empty panic on Linux amd64.
+- **The WebSocket attach queue under `-prealloc`.** `ws.new` allocates the queue and its
+  closures on the ordinary heap so the collector sees the queued connections and `Ws` values.
+  A queue in the arena let the collector reuse a `Ws` while it waited for attach, crashing the
+  hub under WebSocket churn.
 
 ## [0.3.0] - 2026-12-18
 
