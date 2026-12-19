@@ -88,7 +88,9 @@ fn (mut b Backend) remove(fd int, filter int) ! {
 		flags:  u16(C.EV_DELETE)
 	}
 	if C.kevent(b.fd, &ev, 1, unsafe { nil }, 0, unsafe { nil }) != 0 {
-		if C.errno == C.ENOENT {
+		// A filter that was never registered or whose descriptor is already closed
+		// is gone from the queue either way.
+		if C.errno == C.ENOENT || C.errno == C.EBADF {
 			return
 		}
 		return error('hub: kevent delete failed: ${C.errno}')

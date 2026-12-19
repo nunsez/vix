@@ -63,7 +63,12 @@ fn (mut b Backend) add(fd int, read bool, write bool) ! {
 fn (mut b Backend) del(fd int) ! {
 	mut ev := C.epoll_event{}
 	if C.epoll_ctl(b.fd, C.EPOLL_CTL_DEL, fd, &ev) != 0 {
-		return error('hub: epoll_ctl(DEL) failed: ${C.errno}')
+		code := C.errno
+		// A closed descriptor is already gone from the epoll set.
+		if code == C.ENOENT || code == C.EBADF {
+			return
+		}
+		return error('hub: epoll_ctl(DEL) failed: ${code}')
 	}
 }
 

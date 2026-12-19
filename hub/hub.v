@@ -338,11 +338,14 @@ pub fn (mut h Hub) watch(w Watch) ! {
 // is not an error, so a close path can unwatch unconditionally.
 pub fn (mut h Hub) unwatch(id u64) ! {
 	fd := h.ids[id] or { return }
-	h.backend.del(fd)!
 	mut scope := heap_scope()
 	h.watches.delete(fd)
 	h.ids.delete(id)
 	scope.end()
+	// Delete the maps before the backend: the descriptor may already be closed
+	// by another owner that took the connection over, and a failed backend delete
+	// must not leave a stale registration behind for the next connection to reuse.
+	h.backend.del(fd)!
 }
 
 // add_timer schedules a callback for a deadline in milliseconds on the loop's
