@@ -494,11 +494,15 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 	// One dispatcher per route, not one closure per connection: the closure
 	// runtime retains every closure created until it is explicitly released, and
 	// a server that accepts connections for hours must not grow with them.
+	// The queue and both closures are allocated on the ordinary heap, not in the
+	// caller's arena: the queue outlives route registration, and a GC build must
+	// see the queued connections and the `Ws` objects through it.
+	mut scope := vheap.begin()
 	mut queue := &WsAttachQueue{}
 	queue.wake = fn [queue] (mut h hub.Hub) {
 		queue.drain(mut h)
 	}
-	return fn [loop, handler, queue] (mut c vix.Ctx) ! {
+	route := fn [loop, handler, queue] (mut c vix.Ctx) ! {
 		hs := check_handshake(mut c.req, handler)
 		if !hs.ok {
 			c.resp.status(hs.status)
@@ -542,6 +546,8 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 			conn.close() or {}
 		}
 	}
+	scope.end()
+	return route
 }
 
 // WsAttach is one connection waiting for the loop to attach it.
