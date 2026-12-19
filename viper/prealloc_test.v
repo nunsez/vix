@@ -544,3 +544,22 @@ fn test_ws_connection_churn_keeps_rss_flat() {
 	grown := end_rss - start_rss
 	assert grown < 4 * 1024, 'WebSocket connection churn grew RSS by ${grown} KB'
 }
+
+// test_a_connection_object_is_allocated_on_the_heap pins the GC root: under
+// prealloc a LoopConn allocated in the arena is invisible to the collector, so
+// the connection view and socket it holds can be reclaimed while the worker still
+// uses them. The object must live on the ordinary heap; its buffers stay in the
+// arena.
+fn test_a_connection_object_is_allocated_on_the_heap() {
+	mut s := &Server{
+		opts: Options{}.resolved()
+	}
+	mut w := &Worker{
+		srv: s
+	}
+	scope := unsafe { prealloc_scope_begin() }
+	c := w.new_conn()
+	owned := unsafe { prealloc_scope_owns(scope, voidptr(c)) }
+	unsafe { prealloc_scope_end(scope) }
+	assert !owned, 'LoopConn must live on the GC heap so its connection view is traced'
+}

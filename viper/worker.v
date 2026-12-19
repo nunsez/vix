@@ -402,11 +402,16 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 // for large answers pays the growth once.
 fn (mut w Worker) new_conn() &LoopConn {
 	w.made++
-	return &LoopConn{
-		read:    []u8{len: w.srv.opts.read_buffer}
-		scan:    new_head_scan()
-		scratch: kit.new_worker(body_buffer_max: w.srv.body_buffer_max)
-	}
+	// The connection object is a GC root for its connection view and socket;
+	// under prealloc it must live on the ordinary heap so the collector traces
+	// them. The buffers and the scratch worker stay in the worker arena.
+	mut scope := vheap.begin()
+	mut c := &LoopConn{}
+	scope.end()
+	c.read = []u8{len: w.srv.opts.read_buffer}
+	c.scan = new_head_scan()
+	c.scratch = kit.new_worker(body_buffer_max: w.srv.body_buffer_max)
+	return c
 }
 
 // on_read takes what the peer sent and answers every complete request in it.
