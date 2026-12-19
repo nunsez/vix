@@ -86,15 +86,15 @@ fn free_addr() !string {
 // start_prealloc_server binds a server to a free port and waits until it answers. A port taken
 // between `free_addr` and the bind makes `run` return an error; that attempt is
 // retried with a fresh app.
-fn start_prealloc_server() !(&vix.App, string, chan string) {
+fn start_prealloc_server() !(&vix.App, string, chan string, thread) {
 	for _ in 0 .. 5 {
 		mut app := pre_app()!
 		addr := free_addr()!
 		app.listen(addr)
 		mut done := chan string{}
-		spawn serve_prealloc(mut app, done)
+		worker := spawn serve_prealloc(mut app, done)
 		if wait_listening(addr, done)! {
-			return app, addr, done
+			return app, addr, done, worker
 		}
 	}
 	return error('could not bind a free port after 5 attempts')
@@ -104,6 +104,18 @@ fn serve_prealloc(mut app vix.App, done chan string) {
 	mut message := ''
 	app.run(new()) or { message = err.msg() }
 	done <- message
+}
+
+// stop_prealloc_server stops the server, waits for its message and joins the
+// thread. Joining matters under -prealloc: the sender is still inside the channel
+// push when the receiver wakes, and the test main thread must not exit and free
+// the arena while the server thread still uses the channel.
+fn stop_prealloc_server(app &vix.App, done chan string, worker thread) !string {
+	mut a := unsafe { &vix.App(app) }
+	a.stop()!
+	message := <-done
+	worker.wait()
+	return message
 }
 
 fn wait_listening(addr string, done chan string) !bool {
@@ -227,7 +239,7 @@ fn check(mut conn net.TcpConn, path string, want_body string, want_header string
 // request scope, so a scope that is not freed, or a reused context that still
 // points into a freed one, shows up here.
 fn test_ten_thousand_requests_do_not_grow_rss() {
-	app, addr, done := start_prealloc_server()!
+	app, addr, done, worker := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	for _ in 0 .. 1_000 {
 		check(mut conn, '/alloc/1', 'body-1', 'yes')!
@@ -236,8 +248,7 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 	if start_rss < 0 {
 		eprintln('skipping: this platform cannot report the resident set size')
 		conn.close()!
-		app.stop()!
-		_ := <-done
+		_ := stop_prealloc_server(app, done, worker)!
 		return
 	}
 	for _ in 0 .. 5_000 {
@@ -249,8 +260,7 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 	}
 	end := rss_kb()
 	conn.close()!
-	app.stop()!
-	message := <-done
+	message := stop_prealloc_server(app, done, worker)!
 	assert message == '', 'expected a clean shutdown, got ${message}'
 	grown := end - mid
 	// 4 MB over 5 000 requests catches a leak of 800 bytes per request while
@@ -264,14 +274,13 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 // freed right after the write: a buffer grown in the arena would leave the second
 // response in memory the arena already reclaimed.
 fn test_a_body_over_the_write_buffer_survives_the_scope() {
-	app, addr, done := start_prealloc_server()!
+	app, addr, done, worker := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	want := big_body()
 	check(mut conn, '/big', want, '')!
 	check(mut conn, '/big', want, '')!
 	conn.close()!
-	app.stop()!
-	message := <-done
+	message := stop_prealloc_server(app, done, worker)!
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
@@ -279,7 +288,7 @@ fn test_a_body_over_the_write_buffer_survives_the_scope() {
 // stays current: the producer's chunk allocations must be freed with the request,
 // and the response must still reach the client whole.
 fn test_a_stream_producer_runs_in_the_arena() {
-	app, addr, done := start_prealloc_server()!
+	app, addr, done, worker := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	scope := unsafe { prealloc_scope_begin() }
 	conn.write_string('GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n')!
@@ -288,8 +297,7 @@ fn test_a_stream_producer_runs_in_the_arena() {
 		&& response.ends_with('0\r\n\r\n')
 	unsafe { prealloc_scope_end(scope) }
 	conn.close()!
-	app.stop()!
-	message := <-done
+	message := stop_prealloc_server(app, done, worker)!
 	assert message == '', 'expected a clean shutdown, got ${message}'
 	assert ok, 'expected three SSE events and a terminator'
 }
@@ -304,12 +312,11 @@ fn test_an_arena_file_path_is_copied_before_the_scope_is_freed() {
 	defer {
 		os.rm(arena_file) or {}
 	}
-	app, addr, done := start_prealloc_server()!
+	app, addr, done, worker := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	check(mut conn, '/file', payload, '')!
 	conn.close()!
-	app.stop()!
-	message := <-done
+	message := stop_prealloc_server(app, done, worker)!
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
@@ -413,15 +420,14 @@ fn ws_echo_batches(mut conn net.TcpConn, batch []u8, mut head []u8, mut payload 
 // hub loop owns the frame and output buffers outside any request arena, so a
 // per-frame allocation there is a leak under `-prealloc`; this test catches it.
 fn test_echo_frames_do_not_grow_rss() {
-	app, addr, done := start_prealloc_server()!
+	app, addr, done, worker := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	conn.set_read_timeout(5 * time.second)
 	conn.write_string('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')!
 	head := read_ws_head(mut conn)!
 	if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
 		conn.close()!
-		app.stop()!
-		_ := <-done
+		_ := stop_prealloc_server(app, done, worker)!
 		assert false, 'expected 101, got "${head}"'
 	}
 	payload := []u8{len: 64, init: `x`}
@@ -437,8 +443,7 @@ fn test_echo_frames_do_not_grow_rss() {
 	if start_rss < 0 {
 		eprintln('skipping: this platform cannot report the resident set size')
 		conn.close()!
-		app.stop()!
-		_ := <-done
+		_ := stop_prealloc_server(app, done, worker)!
 		return
 	}
 	ws_echo_batches(mut conn, batch, mut resp_head, mut resp_payload, 1000)!
@@ -446,8 +451,7 @@ fn test_echo_frames_do_not_grow_rss() {
 	ws_echo_batches(mut conn, batch, mut resp_head, mut resp_payload, 1000)!
 	end := rss_kb()
 	conn.close()!
-	app.stop()!
-	message := <-done
+	message := stop_prealloc_server(app, done, worker)!
 	assert message == '', 'expected a clean shutdown, got ${message}'
 	grown := end - mid
 	// 16 000 frames per half; the old per-frame leak of ~700 B grew the process
@@ -460,15 +464,14 @@ fn test_echo_frames_do_not_grow_rss() {
 // decoder's initial fragment buffer. Every buffer must survive the growth and
 // the echo must come back whole.
 fn test_large_echo_frames_grow_the_heap_buffers() {
-	app, addr, done := start_prealloc_server()!
+	app, addr, done, worker := start_prealloc_server()!
 	mut conn := net.dial_tcp(addr)!
 	conn.set_read_timeout(5 * time.second)
 	conn.write_string('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')!
 	head := read_ws_head(mut conn)!
 	if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
 		conn.close()!
-		app.stop()!
-		_ := <-done
+		_ := stop_prealloc_server(app, done, worker)!
 		assert false, 'expected 101, got "${head}"'
 	}
 	payload := []u8{len: 12 * 1024, init: `z`}
@@ -480,8 +483,7 @@ fn test_large_echo_frames_grow_the_heap_buffers() {
 	conn.write(ws_masked_frame(0, right, true))!
 	ws_read_echo(mut conn, payload)!
 	conn.close()!
-	app.stop()!
-	message := <-done
+	message := stop_prealloc_server(app, done, worker)!
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
@@ -490,7 +492,7 @@ fn test_large_echo_frames_grow_the_heap_buffers() {
 // attach queue item and the Ws object per connection; all of them must be
 // released or collected, or a server that accepts new clients grows forever.
 fn test_ws_connection_churn_keeps_rss_flat() {
-	app, addr, done := start_prealloc_server()!
+	app, addr, done, worker := start_prealloc_server()!
 	payload := []u8{len: 256, init: `x`}
 	frame := ws_masked_frame(1, payload, true)
 	handshake := 'GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
@@ -503,8 +505,7 @@ fn test_ws_connection_churn_keeps_rss_flat() {
 		if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
 			unsafe { prealloc_scope_end(scope) }
 			conn.close()!
-			app.stop()!
-			_ := <-done
+			_ := stop_prealloc_server(app, done, worker)!
 			assert false, 'expected 101, got "${head}"'
 		}
 		conn.write(frame)!
@@ -515,8 +516,7 @@ fn test_ws_connection_churn_keeps_rss_flat() {
 	start_rss := rss_kb()
 	if start_rss < 0 {
 		eprintln('skipping: this platform cannot report the resident set size')
-		app.stop()!
-		_ := <-done
+		_ := stop_prealloc_server(app, done, worker)!
 		return
 	}
 	for _ in 0 .. 300 {
@@ -528,8 +528,7 @@ fn test_ws_connection_churn_keeps_rss_flat() {
 		if !head.starts_with('HTTP/1.1 101 Switching Protocols') {
 			unsafe { prealloc_scope_end(scope) }
 			conn.close()!
-			app.stop()!
-			_ := <-done
+			_ := stop_prealloc_server(app, done, worker)!
 			assert false, 'expected 101, got "${head}"'
 		}
 		conn.write(frame)!
@@ -538,8 +537,7 @@ fn test_ws_connection_churn_keeps_rss_flat() {
 		unsafe { prealloc_scope_end(scope) }
 	}
 	end_rss := rss_kb()
-	app.stop()!
-	message := <-done
+	message := stop_prealloc_server(app, done, worker)!
 	assert message == '', 'expected a clean shutdown, got ${message}'
 	grown := end_rss - start_rss
 	assert grown < 4 * 1024, 'WebSocket connection churn grew RSS by ${grown} KB'
