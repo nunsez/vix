@@ -88,11 +88,42 @@ fn env_int(name string, fallback int) int {
 	return int(strconv.parse_int(raw, 10, 32) or { fallback })
 }
 
-// baseline answers `a + b`, which is the whole of the profile's work.
+// append_i64 writes the decimal form of n into out without an intermediate
+// string or allocation. It handles the i64 minimum without negating it.
+fn append_i64(mut out []u8, n i64) {
+	mut mag := u64(0)
+	if n < 0 {
+		out << u8(`-`)
+		mag = u64(-(n + 1)) + 1
+	} else {
+		mag = u64(n)
+	}
+	if mag == 0 {
+		out << u8(`0`)
+		return
+	}
+	mut buf := [20]u8{}
+	mut i := 20
+	for mag > 0 {
+		i--
+		buf[i] = u8(int(`0`) + int(mag % 10))
+		mag /= 10
+	}
+	for j in i .. 20 {
+		out << buf[j]
+	}
+}
+
+// baseline answers `a + b`, which is the whole of the profile's work. The
+// answer is written into the response's reusable buffer and the content type
+// is explicit so the serializer does not fall back to octet-stream for Bytes.
 fn baseline(mut c vix.Ctx) ! {
 	a := i64(c.req.query_i32('a') or { 0 })
 	b := i64(c.req.query_i32('b') or { 0 })
-	c.resp.text((a + b).str())
+	c.resp.body_buf.clear()
+	append_i64(mut c.resp.body_buf, a + b)
+	c.resp.body = vix.Bytes{}
+	c.resp.content_type = 'text/plain; charset=utf-8'
 }
 
 // pipeline is the route the manual's `-p 16` command drives. The current profile
@@ -114,7 +145,10 @@ fn baseline_post(mut c vix.Ctx) ! {
 	}
 	a := i64(c.req.query_i32('a') or { 0 })
 	b := i64(c.req.query_i32('b') or { 0 })
-	c.resp.text((a + b + n).str())
+	c.resp.body_buf.clear()
+	append_i64(mut c.resp.body_buf, a + b + n)
+	c.resp.body = vix.Bytes{}
+	c.resp.content_type = 'text/plain; charset=utf-8'
 }
 
 // json_items is the `json-comp` answer: the first `count` items of the dataset

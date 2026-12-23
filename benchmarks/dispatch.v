@@ -42,6 +42,50 @@ fn dispatch_app(state &State) !&vix.App {
 	return app
 }
 
+// append_i64 writes the decimal form of n into out without an intermediate
+// string or allocation.
+fn append_i64(mut out []u8, n i64) {
+	mut mag := u64(0)
+	if n < 0 {
+		out << u8(`-`)
+		mag = u64(-(n + 1)) + 1
+	} else {
+		mag = u64(n)
+	}
+	if mag == 0 {
+		out << u8(`0`)
+		return
+	}
+	mut buf := [20]u8{}
+	mut i := 20
+	for mag > 0 {
+		i--
+		buf[i] = u8(int(`0`) + int(mag % 10))
+		mag /= 10
+	}
+	for j in i .. 20 {
+		out << buf[j]
+	}
+}
+
+// baseline_app is the zero-allocation GET /baseline11 shape: strict query
+// integers parsed from raw bytes and the answer written into the reusable body
+// buffer with no intermediate string.
+fn baseline_app() !&vix.App {
+	app := vix.new(&State{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/baseline11', fn (mut c vix.Ctx) ! {
+			a := i64(c.req.query_i32('a') or { 0 })
+			b := i64(c.req.query_i32('b') or { 0 })
+			c.resp.body_buf.clear()
+			append_i64(mut c.resp.body_buf, a + b)
+			c.resp.body = vix.Bytes{}
+			c.resp.content_type = 'text/plain; charset=utf-8'
+		})!
+	})!
+	return app
+}
+
 // plain_app builds an app whose route reads nothing, so the row it serves is the
 // allocation floor of the dispatcher and nothing else.
 fn plain_app() !&vix.App {
@@ -197,6 +241,15 @@ fn main() {
 	mut plain_ctx := vix.Ctx{}
 	bench_bytes('GET /ping (no reads)', plain, plain_raw, mut plain_ctx)
 	bench_bytes('GET /users/{id} (param)', app, raw, mut ctx)
+
+	baseline := baseline_app()!
+	baseline_raw := &vix.RawRequest{
+		method: 'GET'.bytes()
+		path:   '/baseline11'.bytes()
+		query:  'a=13&b=42'.bytes()
+	}
+	mut baseline_ctx := vix.Ctx{}
+	bench_bytes('GET /baseline11 (query_i32)', baseline, baseline_raw, mut baseline_ctx)
 
 	read := read_app(state)!
 	read_raw := &vix.RawRequest{
