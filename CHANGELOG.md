@@ -132,7 +132,7 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   pre-router `serve` middleware and `StaticOpts.prefix` are removed; `assets.serve_file`
   is unchanged. `StaticOpts.scan` is a `ScanMode`: `auto` indexes a `mount` and keeps a
   `handler` live, while `on` and `off` are explicit.
-- **`Request.form_value` and typed form accessors.** The single-field fast path scans a buffered
+- **`Request.form_value`, `form_str` and typed form accessors.** The single-field fast path scans a buffered
   urlencoded body in place and copies only the matched value; `FormValue` keeps an absent
   field (`none`) apart from an empty one (`some('')`). `form()` stays the bulk accessor.
 - **Typed accessors answer a client typo with a 400.** `query_i32`, `query_i64`,

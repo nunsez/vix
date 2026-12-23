@@ -136,6 +136,14 @@ pub fn (mut c Request) form_value(name string) !FormValue {
 	return FormValue{}
 }
 
+// form_str returns one form field as a decoded string. An absent or empty field
+// is `''`; use form_value when the two must be told apart. Body read and
+// content-type errors are still returned.
+pub fn (mut c Request) form_str(name string) !string {
+	value := c.form_value(name)!.value or { return '' }
+	return value
+}
+
 // form_i32 parses one field strictly as a 32-bit integer. A missing, empty or
 // malformed value is a `400 invalid_form`; it is never a silent zero.
 pub fn (mut c Request) form_i32(name string) !i32 {

@@ -184,6 +184,22 @@ fn test_form_value_reads_a_multipart_field() {
 	assert c.req.form_value('image')!.value == none
 }
 
+fn test_form_str_is_the_permissive_string_read() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'name=ada+lovelace&empty=&plus=a%2Bb')
+	assert c.req.form_str('name')! == 'ada lovelace'
+	assert c.req.form_str('plus')! == 'a+b'
+	assert c.req.form_str('empty')! == ''
+	assert c.req.form_str('missing')! == ''
+	mut bad := form_ctx('application/json', '{"name":"ada"}')
+	bad.req.form_str('name') or {
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
+		return
+	}
+	assert false, 'a JSON body must not parse as a form'
+}
+
 fn test_form_value_with_no_body_is_absent() {
 	mut c := form_ctx('', '')
 	assert c.req.form_value('name')!.value == none
