@@ -10,6 +10,8 @@ import sync.stdatomic
 import time
 import vix
 import vix.hub
+import vix.internal.bytes as vbytes
+import vix.internal.http as ihttp
 
 // State is the application struct of this file. The adapter tests exercise the
 // real dispatch, so the app needs a state pointer even when it holds nothing.
@@ -1299,7 +1301,7 @@ fn test_write_file_keeps_the_range_head_for_head() {
 struct RangeCase {
 	header string
 	size   i64
-	kind   RangeKind
+	kind   ihttp.RangeKind
 	start  i64
 	length i64
 }
@@ -1324,7 +1326,7 @@ const range_cases = [
 @[assert_continues]
 fn test_parse_range() {
 	for c in range_cases {
-		got := parse_range(c.header, c.size)
+		got := ihttp.parse_range(c.header, c.size)
 		assert got.kind == c.kind, '${c.header}: expected ${c.kind}, got ${got.kind}'
 		assert got.start == c.start, '${c.header}: expected start ${c.start}, got ${got.start}'
 		assert got.length == c.length, '${c.header}: expected length ${c.length}, got ${got.length}'
@@ -1486,7 +1488,7 @@ fn test_put_hex() {
 	]
 	for c in cases {
 		mut buf := []u8{}
-		put_hex(mut buf, c.input)
+		vbytes.append_hex_lower(mut buf, c.input)
 		got := buf.bytestr()
 		assert got == c.expected, '${c.input}: expected "${c.expected}", got "${got}"'
 	}

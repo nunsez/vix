@@ -5,28 +5,11 @@ module viper
 import hub
 import net
 import os
-import strconv
-import strings
 import vix
 import vix.adapter.kit
+import vix.internal.http as ihttp
 
 fn C.viper_sendfile(out_fd int, in_fd int, offset i64, len i64) i64
-
-// RangeKind is what a `Range` header asks for. `none` is also the answer to an
-// absent, malformed or multi-range header, which a server may ignore and answer
-// with the whole file.
-enum RangeKind {
-	none
-	partial
-	unsatisfiable
-}
-
-// RangeSpec is the resolved byte range: the first byte and how many bytes.
-struct RangeSpec {
-	kind   RangeKind
-	start  i64
-	length i64
-}
 
 // file answers a `File` body. A plain `200` that carries a satisfiable single
 // `Range` is answered as a `206` with the requested bytes; an unsatisfiable range
@@ -73,7 +56,7 @@ fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn, arena voidptr) bool {
 	// A range applies to a plain 200 only: a status the handler chose, and a 204 or
 	// a 304, keep their own framing.
 	if c.ctx.resp.status == 200 && !kit.bodyless(c.ctx.resp.status) && if_range_holds(&c.ctx, &c.st.raw) {
-		rng := parse_range(vix.request_header(c.st.raw.headers, vix.HeaderName.range.str()), size)
+		rng := ihttp.parse_range(vix.request_header(c.st.raw.headers, vix.HeaderName.range.str()), size)
 		match rng.kind {
 			.partial {
 				start = rng.start
@@ -177,76 +160,7 @@ fn if_range_holds(c &vix.Ctx, raw &vix.RawRequest) bool {
 	if guard == '' {
 		return true
 	}
-	text := guard.trim_space()
-	if text.starts_with('"') || text.starts_with('W/') {
-		etag := vix.header_value(c.resp.headers, vix.HeaderName.etag.str())
-		return etag != '' && !etag.starts_with('W/') && etag == text
-	}
+	etag := vix.header_value(c.resp.headers, vix.HeaderName.etag.str())
 	modified := vix.header_value(c.resp.headers, vix.HeaderName.last_modified.str())
-	return text == modified
-}
-
-// parse_range resolves one `Range: bytes=...` spec against a file size. A suffix
-// range (`-N`) and an open-ended range (`N-`) are supported; a comma means
-// multipart/byteranges, which needs a boundary generator, so it is ignored and the
-// whole file answers the request.
-fn parse_range(header string, size i64) RangeSpec {
-	unit := 'bytes='
-	if header.len < unit.len || !strings.equal_fold(header[..unit.len], unit) {
-		return RangeSpec{}
-	}
-	spec := header[unit.len..].trim_space()
-	if spec.contains(',') {
-		return RangeSpec{}
-	}
-	if size == 0 {
-		return RangeSpec{
-			kind: .unsatisfiable
-		}
-	}
-	dash := spec.index('-') or { return RangeSpec{} }
-	start_text := spec[..dash].trim_space()
-	end_text := spec[dash + 1..].trim_space()
-	if start_text == '' {
-		suffix := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
-		if suffix <= 0 {
-			return RangeSpec{
-				kind: .unsatisfiable
-			}
-		}
-		if suffix >= size {
-			return RangeSpec{
-				kind:   .partial
-				length: size
-			}
-		}
-		return RangeSpec{
-			kind:   .partial
-			start:  size - suffix
-			length: suffix
-		}
-	}
-	first := strconv.parse_int(start_text, 10, 64) or { return RangeSpec{} }
-	if first < 0 || first >= size {
-		return RangeSpec{
-			kind: .unsatisfiable
-		}
-	}
-	mut last := size - 1
-	if end_text != '' {
-		end := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
-		if end < first {
-			return RangeSpec{
-				kind: .unsatisfiable
-			}
-		}
-		if end < last {
-			last = end
-		}
-	}
-	return RangeSpec{
-		kind:   .partial
-		start:  first
-		length: last - first + 1
-	}
+	return ihttp.if_range_holds(guard, etag, modified)
 }

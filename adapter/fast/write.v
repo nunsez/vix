@@ -4,11 +4,11 @@ import fasthttp
 import io
 import net
 import os
-import strconv
-import strings
 import time
 import vix
 import vix.adapter.kit
+import vix.internal.bytes as vbytes
+import vix.internal.http as ihttp
 
 const content_type_binary = 'application/octet-stream'
 const stream_terminator = '0\r\n\r\n'
@@ -56,7 +56,7 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 	// the client already holds, so a resumed download never appends the bytes of a
 	// newer file to the prefix of an older one.
 	if c.resp.status == 200 && !kit.bodyless(c.resp.status) && if_range_holds(c, raw) {
-		rng := parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
+		rng := ihttp.parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
 		match rng.kind {
 			.partial {
 				if !kit.is_head(raw.method) && rng.length > range_memory_limit {
@@ -110,19 +110,15 @@ fn if_range_holds(c &vix.Ctx, raw &vix.RawRequest) bool {
 	if guard == '' {
 		return true
 	}
-	text := guard.trim_space()
-	if text.starts_with('"') || text.starts_with('W/') {
-		etag := vix.header_value(c.resp.headers, vix.HeaderName.etag.str())
-		return etag != '' && !etag.starts_with('W/') && etag == text
-	}
+	etag := vix.header_value(c.resp.headers, vix.HeaderName.etag.str())
 	modified := vix.header_value(c.resp.headers, vix.HeaderName.last_modified.str())
-	return text == modified
+	return ihttp.if_range_holds(guard, etag, modified)
 }
 
 // write_range answers a satisfiable byte range. A GET reads the slice before the
 // head is written, so a read failure is still a 500 instead of a 206 whose
 // `Content-Length` the body does not honour; a HEAD writes the head only.
-fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng RangeSpec, size i64, path string, date string) {
+fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng ihttp.RangeSpec, size i64, path string, date string) {
 	last := rng.start + rng.length - 1
 	head := kit.Head{
 		status:       206
@@ -157,7 +153,7 @@ fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng
 // carries `Connection: close` so the client knows the connection ends here. The
 // file is opened before the head is written, so an open failure is still a 500 and
 // not a broken 206.
-fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, headers []u8, content_type string, rng RangeSpec, size i64, path string, date string) {
+fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, headers []u8, content_type string, rng ihttp.RangeSpec, size i64, path string, date string) {
 	if raw.conn == vix.Conn(unsafe { nil }) {
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
@@ -215,86 +211,6 @@ fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.Respon
 		}
 		offset += i64(read)
 		remaining -= i64(read)
-	}
-}
-
-// RangeKind is what a `Range` header asks the adapter for. `none` is also the
-// answer to an absent, malformed or multi-range header, which a server may ignore
-// and answer with the whole file.
-enum RangeKind {
-	none
-	partial
-	unsatisfiable
-}
-
-// RangeSpec is the resolved byte range: the first byte and how many bytes.
-struct RangeSpec {
-	kind   RangeKind
-	start  i64
-	length i64
-}
-
-// parse_range resolves one `Range: bytes=...` spec against a file size. A suffix
-// range (`-N`) and an open-ended range (`N-`) are supported; a comma means
-// multipart/byteranges, which needs a boundary generator, so it is ignored.
-fn parse_range(header string, size i64) RangeSpec {
-	unit := 'bytes='
-	if header.len < unit.len || !strings.equal_fold(header[..unit.len], unit) {
-		return RangeSpec{}
-	}
-	spec := header[unit.len..].trim_space()
-	if spec.contains(',') {
-		return RangeSpec{}
-	}
-	if size == 0 {
-		return RangeSpec{
-			kind: .unsatisfiable
-		}
-	}
-	dash := spec.index('-') or { return RangeSpec{} }
-	start_text := spec[..dash].trim_space()
-	end_text := spec[dash + 1..].trim_space()
-	if start_text == '' {
-		suffix := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
-		if suffix <= 0 {
-			return RangeSpec{
-				kind: .unsatisfiable
-			}
-		}
-		if suffix >= size {
-			return RangeSpec{
-				kind:   .partial
-				length: size
-			}
-		}
-		return RangeSpec{
-			kind:   .partial
-			start:  size - suffix
-			length: suffix
-		}
-	}
-	first := strconv.parse_int(start_text, 10, 64) or { return RangeSpec{} }
-	if first < 0 || first >= size {
-		return RangeSpec{
-			kind: .unsatisfiable
-		}
-	}
-	mut last := size - 1
-	if end_text != '' {
-		end := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
-		if end < first {
-			return RangeSpec{
-				kind: .unsatisfiable
-			}
-		}
-		if end < last {
-			last = end
-		}
-	}
-	return RangeSpec{
-		kind:   .partial
-		start:  first
-		length: last - first + 1
 	}
 }
 
@@ -405,7 +321,7 @@ fn (mut w ConnWriter) write(chunk []u8) !int {
 		return 0
 	}
 	w.buf.clear()
-	put_hex(mut w.buf, chunk.len)
+	vbytes.append_hex_lower(mut w.buf, chunk.len)
 	w.buf << `\r`
 	w.buf << `\n`
 	unsafe { w.buf.push_many(chunk.data, chunk.len) }
@@ -464,23 +380,4 @@ fn conn_from(fd int) net.TcpConn {
 		read_timeout:  stream_write_timeout
 		write_timeout: stream_write_timeout
 	}
-}
-
-// put_hex appends the lowercase hexadecimal spelling of `n` without leading
-// zeros, which is the chunk-size field of chunked framing.
-fn put_hex(mut out []u8, n int) {
-	mut digits := [16]u8{}
-	mut i := digits.len
-	mut value := n
-	for value > 0 {
-		i--
-		digit := u8(value & 0xf)
-		digits[i] = if digit < 10 { digit + `0` } else { digit + (`a` - 10) }
-		value >>= 4
-	}
-	if i == digits.len {
-		out << `0`
-		return
-	}
-	out << digits[i..]
 }
