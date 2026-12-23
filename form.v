@@ -1,6 +1,5 @@
 module vix
 
-import strconv
 import vix.internal.http as ihttp
 import vix.url
 
@@ -137,16 +136,76 @@ pub fn (mut c Request) form_value(name string) !FormValue {
 	return FormValue{}
 }
 
-// form_int parses one field strictly. A missing, empty or malformed value is a
-// `400 invalid_form`; it is never a silent zero.
-pub fn (mut c Request) form_int(name string) !int {
+// form_i32 parses one field strictly as a 32-bit integer. A missing, empty or
+// malformed value is a `400 invalid_form`; it is never a silent zero.
+pub fn (mut c Request) form_i32(name string) !i32 {
 	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
 	if value == '' {
 		return missing_param_error('form', name)
 	}
-	return int(strconv.parse_int(value, 10, 32) or {
+	return i32(parse_int_bytes(value.str, value.len, 32, false, false) or {
 		return invalid_param('form', name, 'an integer')
 	})
+}
+
+// form_i64 parses one field strictly as a 64-bit integer. A missing, empty or
+// malformed value is a `400 invalid_form`.
+pub fn (mut c Request) form_i64(name string) !i64 {
+	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
+	if value == '' {
+		return missing_param_error('form', name)
+	}
+	return parse_int_bytes(value.str, value.len, 64, false, false) or {
+		return invalid_param('form', name, 'a 64-bit integer')
+	}
+}
+
+// form_u32 parses one field strictly as a 32-bit unsigned integer. A missing,
+// empty or malformed value is a `400 invalid_form`.
+pub fn (mut c Request) form_u32(name string) !u32 {
+	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
+	if value == '' {
+		return missing_param_error('form', name)
+	}
+	return u32(parse_uint_bytes(value.str, value.len, 32, false, false) or {
+		return invalid_param('form', name, 'an unsigned integer')
+	})
+}
+
+// form_u64 parses one field strictly as a 64-bit unsigned integer. A missing,
+// empty or malformed value is a `400 invalid_form`.
+pub fn (mut c Request) form_u64(name string) !u64 {
+	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
+	if value == '' {
+		return missing_param_error('form', name)
+	}
+	return parse_uint_bytes(value.str, value.len, 64, false, false) or {
+		return invalid_param('form', name, 'a 64-bit unsigned integer')
+	}
+}
+
+// form_f32 parses one field strictly as a 32-bit float. A missing, empty or
+// malformed value is a `400 invalid_form`.
+pub fn (mut c Request) form_f32(name string) !f32 {
+	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
+	if value == '' {
+		return missing_param_error('form', name)
+	}
+	return f32(parse_float_bytes(value.str, value.len, 32, false, false) or {
+		return invalid_param('form', name, 'a number')
+	})
+}
+
+// form_f64 parses one field strictly as a 64-bit float. A missing, empty or
+// malformed value is a `400 invalid_form`.
+pub fn (mut c Request) form_f64(name string) !f64 {
+	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
+	if value == '' {
+		return missing_param_error('form', name)
+	}
+	return parse_float_bytes(value.str, value.len, 64, false, false) or {
+		return invalid_param('form', name, 'a number')
+	}
 }
 
 // find_form_value scans a urlencoded body for the first pair named `name` and

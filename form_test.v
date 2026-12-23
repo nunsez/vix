@@ -200,12 +200,12 @@ fn test_form_value_refuses_a_non_form_body() {
 	assert false, 'a JSON body must not parse as a form'
 }
 
-fn test_form_int_parses_strictly() {
-	mut c := form_ctx('application/x-www-form-urlencoded', 'n=42&neg=-7&bad=2abc&empty=')
-	assert c.req.form_int('n')! == 42
-	assert c.req.form_int('neg')! == -7
+fn test_form_i32_parses_strictly() {
+	mut c := form_ctx('application/x-www-form-urlencoded', 'n=42&neg=-7&bad=2abc&empty=&over=2147483648')
+	assert c.req.form_i32('n')! == 42
+	assert c.req.form_i32('neg')! == -7
 	mut failed := false
-	c.req.form_int('bad') or {
+	c.req.form_i32('bad') or {
 		failed = true
 		assert err is HttpError
 		assert err.status == 400
@@ -213,7 +213,15 @@ fn test_form_int_parses_strictly() {
 	}
 	assert failed, 'a malformed int must be an error'
 	failed = false
-	c.req.form_int('empty') or {
+	c.req.form_i32('over') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
+	}
+	assert failed, 'an overflowing int must be an error'
+	failed = false
+	c.req.form_i32('empty') or {
 		failed = true
 		assert err is HttpError
 		assert err.status == 400
@@ -221,13 +229,84 @@ fn test_form_int_parses_strictly() {
 	}
 	assert failed, 'an empty int must be an error'
 	failed = false
-	c.req.form_int('missing') or {
+	c.req.form_i32('missing') or {
 		failed = true
 		assert err is HttpError
 		assert err.status == 400
 		assert err.code == 'invalid_form'
 	}
 	assert failed, 'a missing int must be an error'
+}
+
+fn test_form_i64_parses_strictly() {
+	mut c := form_ctx('application/x-www-form-urlencoded',
+		'big=9223372036854775807&over=9223372036854775808&min=-9223372036854775808&under=-9223372036854775809')
+	assert c.req.form_i64('big')! == i64(9223372036854775807)
+	assert c.req.form_i64('min')! == i64(-9223372036854775808)
+	for key in ['over', 'under'] {
+		mut failed := false
+		c.req.form_i64(key) or {
+			failed = true
+			assert err is HttpError
+			assert err.status == 400
+			assert err.code == 'invalid_form'
+		}
+		assert failed, '${key} must be rejected'
+	}
+}
+
+fn test_form_u32_u64_parse_strictly() {
+	mut c := form_ctx('application/x-www-form-urlencoded',
+		'n=42&max32=4294967295&over32=4294967296&max64=18446744073709551615&over64=18446744073709551616&neg=-1&encoded=%2531')
+	assert c.req.form_u32('n')! == 42
+	assert c.req.form_u32('max32')! == u32(4294967295)
+	assert c.req.form_u64('max64')! == u64(18446744073709551615)
+	for key in ['over32', 'neg', 'encoded'] {
+		mut failed := false
+		c.req.form_u32(key) or {
+			failed = true
+			assert err is HttpError
+			assert err.status == 400
+			assert err.code == 'invalid_form'
+		}
+		assert failed, '${key} must be rejected as u32'
+	}
+	for key in ['over64', 'neg', 'encoded'] {
+		mut failed := false
+		c.req.form_u64(key) or {
+			failed = true
+			assert err is HttpError
+			assert err.status == 400
+			assert err.code == 'invalid_form'
+		}
+		assert failed, '${key} must be rejected as u64'
+	}
+}
+
+fn test_form_f32_f64_parse_strictly() {
+	mut c := form_ctx('application/x-www-form-urlencoded',
+		'x=1.5&neg=-2.5e3&bad=1.2x&underscore=1_0.5&over=1e39&empty=&nan=nan&inf=inf')
+	assert c.req.form_f64('x')! == 1.5
+	assert c.req.form_f64('neg')! == -2500.0
+	assert c.req.form_f32('x')! == f32(1.5)
+	for key in ['bad', 'underscore', 'empty', 'missing', 'nan', 'inf'] {
+		mut failed := false
+		c.req.form_f64(key) or {
+			failed = true
+			assert err is HttpError
+			assert err.status == 400
+			assert err.code == 'invalid_form'
+		}
+		assert failed, '${key} must be rejected as f64'
+	}
+	mut failed := false
+	c.req.form_f32('over') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_form'
+	}
+	assert failed, '1e39 must be rejected as f32'
 }
 
 fn test_form_value_matches_the_whole_name() {

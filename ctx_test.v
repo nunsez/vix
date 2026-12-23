@@ -1,7 +1,9 @@
 module vix
 
 import os
+import strconv
 import time
+import math
 
 // The expiry guard panics, so it is proven in a subprocess: the test binary
 // re-runs itself with a probe argument and only the probe reaches the call.
@@ -122,7 +124,7 @@ fn test_param_returns_a_copy() {
 	}
 }
 
-fn test_param_int_strict() {
+fn test_param_i32_strict() {
 	mut c := fixture(path: '/x')
 	c.req.params = [
 		ParamKV{
@@ -142,10 +144,10 @@ fn test_param_int_strict() {
 			value: '99999999999999999999999'
 		},
 	]
-	assert c.req.param_int('id')! == 42
+	assert c.req.param_i32('id')! == 42
 	assert c.req.param_i64('big')! == i64(9223372036854775807)
 	mut failed := false
-	c.req.param_int('bad') or {
+	c.req.param_i32('bad') or {
 		failed = true
 		assert err is HttpError
 		assert err.status == 400
@@ -153,10 +155,10 @@ fn test_param_int_strict() {
 	}
 	assert failed, "'12abc' must be an error, not 12"
 	failed = false
-	c.req.param_int('missing') or { failed = true }
+	c.req.param_i32('missing') or { failed = true }
 	assert failed, 'a missing parameter must be an error'
 	failed = false
-	c.req.param_int('huge') or { failed = true }
+	c.req.param_i32('huge') or { failed = true }
 	assert failed, 'an overflowing value must be an error'
 }
 
@@ -201,11 +203,11 @@ fn test_query_malformed_escape_stays_literal() {
 	assert c.req.query('r') == '%2'
 }
 
-fn test_query_int_strict() {
+fn test_query_i32_strict() {
 	mut c := fixture(path: '/x', query: 'page=2&bad=12abc&empty=')
-	assert c.req.query_int('page')! == 2
+	assert c.req.query_i32('page')! == 2
 	mut failed := false
-	c.req.query_int('bad') or {
+	c.req.query_i32('bad') or {
 		failed = true
 		assert err is HttpError
 		assert err.status == 400
@@ -213,16 +215,458 @@ fn test_query_int_strict() {
 	}
 	assert failed, "'12abc' must be an error, not 12"
 	failed = false
-	c.req.query_int('empty') or { failed = true }
+	c.req.query_i32('empty') or { failed = true }
 	assert failed, 'an empty value must be an error'
 	failed = false
-	c.req.query_int('missing') or {
+	c.req.query_i32('missing') or {
 		failed = true
 		assert err is HttpError
 		assert err.status == 400
 		assert err.code == 'invalid_query'
 	}
 	assert failed, 'a missing parameter must be an error'
+}
+
+// strict_parse_expected is the strict decimal oracle: strconv.parse_int clamps
+// signed overflow for values that still fit in u64, which the accessors must
+// reject, and accepts underscores, which base 10 rejects.
+fn strict_parse_expected(s string, bits int) !i64 {
+	if s.contains_u8(`_`) {
+		return error('underscore')
+	}
+	return strconv.common_parse_int(s, 10, bits, true, true)
+}
+
+fn test_query_i32_matches_strconv() {
+	cases := [
+		'plain=42',
+		'zero=0',
+		'neg=-7',
+		'plus=%2B1',
+		'plus_raw=+1',
+		'encoded=%31%32%33',
+		'encoded_sign=%2D9',
+		'bad=12abc',
+		'underscore=1_0',
+		'empty=',
+		'trailing=1%20',
+		'malformed=%zz',
+		'short_escape=%2',
+		'nul=%00',
+		'max=2147483647',
+		'over=2147483648',
+		'min=-2147483648',
+		'under=-2147483649',
+		'leading=00042',
+		'double_sign=--1',
+		'sign_only=+',
+		'neg_zero=-0',
+	]
+	for q in cases {
+		mut c := fixture(path: '/x', query: q)
+		key := q.all_before('=')
+		decoded := c.req.query(key)
+		if expected := strict_parse_expected(decoded, 32) {
+			assert c.req.query_i32(key)! == i32(expected), '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.query_i32(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_query'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected'
+		}
+	}
+}
+
+fn test_query_i64_matches_strconv() {
+	cases := [
+		'max=9223372036854775807',
+		'over=9223372036854775808',
+		'min=-9223372036854775808',
+		'under=-9223372036854775809',
+		'encoded_min=%2D9223372036854775808',
+		'plus=%2B7',
+		'raw_plus=+7',
+		'bad=12abc',
+		'empty=',
+		'nul=%00',
+	]
+	for q in cases {
+		mut c := fixture(path: '/x', query: q)
+		key := q.all_before('=')
+		decoded := c.req.query(key)
+		if expected := strict_parse_expected(decoded, 64) {
+			assert c.req.query_i64(key)! == expected, '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.query_i64(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_query'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected'
+		}
+	}
+}
+
+fn test_query_i32_first_duplicate_wins() {
+	mut c := fixture(path: '/x', query: 'n=1&n=2')
+	assert c.req.query_i32('n')! == 1
+	mut empty := fixture(path: '/x', query: 'n=&n=2')
+	mut failed := false
+	empty.req.query_i32('n') or { failed = true }
+	assert failed, 'the first empty value must win over a later value'
+}
+
+fn test_param_i32_matches_strconv() {
+	cases := [
+		['id', '42'],
+		['neg', '-7'],
+		['plus', '+7'],
+		['encoded', '%31%32'],
+		['encoded_plus', '%2B7'],
+		['raw_plus', '+7'],
+		['bad', '12abc'],
+		['underscore', '1_0'],
+		['empty', ''],
+		['over', '2147483648'],
+		['min', '-2147483648'],
+		['under', '-2147483649'],
+		['malformed', '%zz'],
+		['nul', '%00'],
+	]
+	for pair in cases {
+		key := pair[0]
+		mut c := fixture(path: '/x')
+		c.req.params = [
+			ParamKV{
+				key:   key
+				value: pair[1]
+			},
+		]
+		decoded := c.req.param(key)
+		if expected := strict_parse_expected(decoded, 32) {
+			assert c.req.param_i32(key)! == i32(expected), '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.param_i32(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_path'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected'
+		}
+	}
+}
+
+fn test_param_i64_matches_strconv() {
+	cases := [
+		['max', '9223372036854775807'],
+		['over', '9223372036854775808'],
+		['min', '-9223372036854775808'],
+		['under', '-9223372036854775809'],
+		['encoded_min', '%2D9223372036854775808'],
+		['bad', '12abc'],
+		['empty', ''],
+	]
+	for pair in cases {
+		key := pair[0]
+		mut c := fixture(path: '/x')
+		c.req.params = [
+			ParamKV{
+				key:   key
+				value: pair[1]
+			},
+		]
+		decoded := c.req.param(key)
+		if expected := strict_parse_expected(decoded, 64) {
+			assert c.req.param_i64(key)! == expected, '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.param_i64(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_path'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected'
+		}
+	}
+}
+
+// strict_parse_uint_expected mirrors strconv.parse_uint and rejects underscores
+// explicitly, as base 10 does.
+fn strict_parse_uint_expected(s string, bits int) !u64 {
+	if s.contains_u8(`_`) {
+		return error('underscore')
+	}
+	return strconv.parse_uint(s, 10, bits)
+}
+
+fn test_query_u32_u64_match_strconv() {
+	cases := [
+		'zero=0',
+		'plain=42',
+		'max32=4294967295',
+		'over32=4294967296',
+		'max64=18446744073709551615',
+		'over64=18446744073709551616',
+		'neg=-1',
+		'plus=%2B1',
+		'raw_plus=+1',
+		'encoded=%31%32',
+		'bad=12abc',
+		'underscore=1_0',
+		'empty=',
+		'nul=%00',
+		'sign_only=+',
+	]
+	for q in cases {
+		mut c := fixture(path: '/x', query: q)
+		key := q.all_before('=')
+		decoded := c.req.query(key)
+		if expected := strict_parse_uint_expected(decoded, 32) {
+			assert c.req.query_u32(key)! == u32(expected), '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.query_u32(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_query'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected as u32'
+		}
+		if expected := strict_parse_uint_expected(decoded, 64) {
+			assert c.req.query_u64(key)! == expected, '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.query_u64(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_query'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected as u64'
+		}
+	}
+}
+
+fn test_param_u32_u64_match_strconv() {
+	cases := [
+		['max32', '4294967295'],
+		['over32', '4294967296'],
+		['max64', '18446744073709551615'],
+		['over64', '18446744073709551616'],
+		['neg', '-1'],
+		['plus', '+7'],
+		['encoded', '%31%32'],
+		['bad', '12abc'],
+		['empty', ''],
+	]
+	for pair in cases {
+		key := pair[0]
+		mut c := fixture(path: '/x')
+		c.req.params = [
+			ParamKV{
+				key:   key
+				value: pair[1]
+			},
+		]
+		decoded := c.req.param(key)
+		if expected := strict_parse_uint_expected(decoded, 32) {
+			assert c.req.param_u32(key)! == u32(expected), '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.param_u32(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_path'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected as u32'
+		}
+		if expected := strict_parse_uint_expected(decoded, 64) {
+			assert c.req.param_u64(key)! == expected, '${key}: decoded ${decoded}'
+		} else {
+			mut failed := false
+			c.req.param_u64(key) or {
+				failed = true
+				assert err is HttpError
+				assert err.status == 400
+				assert err.code == 'invalid_path'
+			}
+			assert failed, '${key}: decoded ${decoded} must be rejected as u64'
+		}
+	}
+}
+
+fn test_query_f32_f64_match_strconv() {
+	cases := [
+		'plain=1.5',
+		'neg=-2.5e3',
+		'plus=%2B1.5',
+		'raw_plus=+1.5',
+		'encoded=%31%2E%35',
+		'exp=1e-3',
+		'nan=nan',
+		'inf=-inf',
+		'bad=1.2x',
+		'underscore=1_0.5',
+		'empty=',
+		'nul=%00',
+	]
+	for q in cases {
+		mut c := fixture(path: '/x', query: q)
+		key := q.all_before('=')
+		decoded := c.req.query(key)
+		if decoded != '' && !decoded.contains_u8(`_`) {
+			if expected := strconv.atof64(decoded) {
+				if math.is_finite(expected) {
+					got := c.req.query_f64(key) or {
+						assert false, '${key}: decoded ${decoded} must parse'
+						return
+					}
+					assert got == expected, '${key}: decoded ${decoded}'
+				} else {
+					mut failed := false
+					c.req.query_f64(key) or { failed = true }
+					assert failed, '${key}: non-finite ${decoded} must be rejected'
+				}
+			} else {
+				mut failed := false
+				c.req.query_f64(key) or { failed = true }
+				assert failed, '${key}: decoded ${decoded} must be rejected'
+			}
+		} else {
+			mut failed := false
+			c.req.query_f64(key) or { failed = true }
+			assert failed, '${key}: decoded ${decoded} must be rejected'
+		}
+	}
+	// f32 rejects values that overflow f32 even when they fit in f64.
+	over := fixture(path: '/x', query: 'x=1e39')
+	mut failed := false
+	over.req.query_f32('x') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_query'
+	}
+	assert failed, '1e39 must be rejected as f32'
+	ok := fixture(path: '/x', query: 'x=%33.4028234e38')
+	assert ok.req.query_f32('x')! == f32(3.4028234e38)
+}
+
+fn test_param_f32_f64_match_strconv() {
+	cases := [
+		['plain', '1.5'],
+		['neg', '-2.5e3'],
+		['plus', '+1.5'],
+		['encoded', '%31%2E%35'],
+		['bad', '1.2x'],
+		['underscore', '1_0.5'],
+		['empty', ''],
+		['over', '1e39'],
+		['nan', 'nan'],
+		['inf', '-inf'],
+	]
+	for pair in cases {
+		key := pair[0]
+		mut c := fixture(path: '/x')
+		c.req.params = [
+			ParamKV{
+				key:   key
+				value: pair[1]
+			},
+		]
+		decoded := c.req.param(key)
+		if decoded != '' && !decoded.contains_u8(`_`) {
+			if expected := strconv.atof64(decoded) {
+				if math.is_finite(expected) {
+					got := c.req.param_f64(key) or {
+						assert false, '${key}: decoded ${decoded} must parse'
+						return
+					}
+					assert got == expected, '${key}: decoded ${decoded}'
+				} else {
+					mut failed := false
+					c.req.param_f64(key) or { failed = true }
+					assert failed, '${key}: non-finite ${decoded} must be rejected'
+				}
+			} else {
+				mut failed := false
+				c.req.param_f64(key) or { failed = true }
+				assert failed, '${key}: decoded ${decoded} must be rejected'
+			}
+		} else {
+			mut failed := false
+			c.req.param_f64(key) or { failed = true }
+			assert failed, '${key}: decoded ${decoded} must be rejected'
+		}
+	}
+	mut over := fixture(path: '/x')
+	over.req.params = [
+		ParamKV{
+			key:   'x'
+			value: '1e39'
+		},
+	]
+	mut failed := false
+	over.req.param_f32('x') or {
+		failed = true
+		assert err is HttpError
+		assert err.status == 400
+		assert err.code == 'invalid_path'
+	}
+	assert failed, '1e39 must be rejected as f32'
+}
+
+fn test_integer_accessors_allocate_nothing() {
+	if !has_collector() {
+		return
+	}
+	mut c := fixture(path: '/x', query: 'a=13&b=42&f=1.5')
+	c.req.params = [
+		ParamKV{
+			key:   'id'
+			value: '42'
+		},
+	]
+	mut sink := 0
+	for _ in 0 .. 100 {
+		sink += int(c.req.query_i32('a') or { 0 })
+		sink += int(c.req.query_i64('a') or { 0 })
+		sink += int(c.req.query_u32('a') or { 0 })
+		sink += int(c.req.query_u64('a') or { 0 })
+		sink += int(c.req.query_f64('f') or { 0 })
+		sink += int(c.req.param_i32('id') or { 0 })
+	}
+	gc_collect()
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. 10_000 {
+		sink += int(c.req.query_i32('a') or { 0 })
+		sink += int(c.req.query_i32('b') or { 0 })
+		sink += int(c.req.query_i64('a') or { 0 })
+		sink += int(c.req.query_u32('a') or { 0 })
+		sink += int(c.req.query_u64('a') or { 0 })
+		sink += int(c.req.query_f32('f') or { 0 })
+		sink += int(c.req.query_f64('f') or { 0 })
+		sink += int(c.req.param_i32('id') or { 0 })
+		sink += int(c.req.param_i64('id') or { 0 })
+		sink += int(c.req.param_u32('id') or { 0 })
+		sink += int(c.req.param_u64('id') or { 0 })
+		sink += int(c.req.param_f32('id') or { 0 })
+		sink += int(c.req.param_f64('id') or { 0 })
+	}
+	after := gc_heap_usage().total_bytes
+	assert sink > 0
+	assert after == before, 'typed accessors allocated ${after - before} bytes'
 }
 
 fn test_query_string() {

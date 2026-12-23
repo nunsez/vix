@@ -83,9 +83,9 @@ fn async_db_route(state &State) vix.Handler {
 			c.resp.set_header(.content_type, content_type_json)!
 			return
 		}
-		min := i64(c.req.query_int('min') or { 10 })
-		max := i64(c.req.query_int('max') or { 50 })
-		mut limit := i64(c.req.query_int('limit') or { 50 })
+		min := i64(c.req.query_i32('min') or { 10 })
+		max := i64(c.req.query_i32('max') or { 50 })
+		mut limit := i64(c.req.query_i32('limit') or { 50 })
 		if limit < 1 {
 			limit = 1
 		}

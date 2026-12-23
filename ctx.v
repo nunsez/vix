@@ -1,6 +1,5 @@
 module vix
 
-import strconv
 import strings
 import time
 import vix.internal.bytes as vbytes
@@ -248,16 +247,37 @@ pub fn (c &Request) query(name string) string {
 	return percent_decode(raw.data, raw.len, true)
 }
 
-// query_int parses a query parameter strictly. A missing, empty or malformed
-// value is a `400 invalid_query`; it is never a silent zero.
-pub fn (c &Request) query_int(name string) !int {
-	s := c.query(name)
-	if s == '' {
-		return missing_param_error('query', name)
+// query_raw returns the first raw, still encoded query value for name, or none
+// when it is absent or empty. It allocates nothing.
+fn (c &Request) query_raw(name string) ?[]u8 {
+	if isnil(c.raw) {
+		return none
 	}
-	return int(strconv.parse_int(s, 10, 32) or {
+	raw := find_query_value(c.raw.query, name) or { return none }
+	if raw.len == 0 {
+		return none
+	}
+	return raw
+}
+
+// query_i32 parses a query parameter strictly as a 32-bit integer without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_query`; it is never a silent zero.
+pub fn (c &Request) query_i32(name string) !i32 {
+	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	return i32(parse_int_bytes(raw.data, raw.len, 32, true, true) or {
 		return invalid_param('query', name, 'an integer')
 	})
+}
+
+// query_i64 parses a query parameter strictly as a 64-bit integer without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_query`.
+pub fn (c &Request) query_i64(name string) !i64 {
+	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	return parse_int_bytes(raw.data, raw.len, 64, true, true) or {
+		return invalid_param('query', name, 'a 64-bit integer')
+	}
 }
 
 // query_string returns the whole raw query, copied. A request without a query
@@ -312,27 +332,132 @@ pub fn (c &Request) param(name string) string {
 	return ''
 }
 
-// param_int parses a path parameter strictly. A missing, empty or malformed
-// value is a `400 invalid_path`; it is never a silent zero.
-pub fn (c &Request) param_int(name string) !int {
-	s := c.param(name)
-	if s == '' {
+// query_u32 parses a query parameter strictly as a 32-bit unsigned integer
+// without decoding or copying the value first. A missing, empty or malformed
+// value is a `400 invalid_query`.
+pub fn (c &Request) query_u32(name string) !u32 {
+	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	return u32(parse_uint_bytes(raw.data, raw.len, 32, true, true) or {
+		return invalid_param('query', name, 'an unsigned integer')
+	})
+}
+
+// query_u64 parses a query parameter strictly as a 64-bit unsigned integer
+// without decoding or copying the value first. A missing, empty or malformed
+// value is a `400 invalid_query`.
+pub fn (c &Request) query_u64(name string) !u64 {
+	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	return parse_uint_bytes(raw.data, raw.len, 64, true, true) or {
+		return invalid_param('query', name, 'a 64-bit unsigned integer')
+	}
+}
+
+// query_f32 parses a query parameter strictly as a 32-bit float without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_query`.
+pub fn (c &Request) query_f32(name string) !f32 {
+	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	return f32(parse_float_bytes(raw.data, raw.len, 32, true, true) or {
+		return invalid_param('query', name, 'a number')
+	})
+}
+
+// query_f64 parses a query parameter strictly as a 64-bit float without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_query`.
+pub fn (c &Request) query_f64(name string) !f64 {
+	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	return parse_float_bytes(raw.data, raw.len, 64, true, true) or {
+		return invalid_param('query', name, 'a number')
+	}
+}
+
+// param_raw returns the raw path parameter value for name, or none when it is
+// absent. It allocates nothing.
+fn (c &Request) param_raw(name string) ?string {
+	for p in c.params {
+		if p.key == name {
+			return p.value
+		}
+	}
+	return none
+}
+
+// param_i32 parses a path parameter strictly as a 32-bit integer without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_path`; it is never a silent zero.
+pub fn (c &Request) param_i32(name string) !i32 {
+	raw := c.param_raw(name) or { return missing_param_error('path', name) }
+	if raw.len == 0 {
 		return missing_param_error('path', name)
 	}
-	return int(strconv.parse_int(s, 10, 32) or {
+	return i32(parse_int_bytes(raw.str, raw.len, 32, true, false) or {
 		return invalid_param('path', name, 'an integer')
 	})
 }
 
-// param_i64 parses a path parameter strictly as a 64-bit integer. A missing,
-// empty or malformed value is a `400 invalid_path`.
+// param_i64 parses a path parameter strictly as a 64-bit integer without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_path`.
 pub fn (c &Request) param_i64(name string) !i64 {
-	s := c.param(name)
-	if s == '' {
+	raw := c.param_raw(name) or { return missing_param_error('path', name) }
+	if raw.len == 0 {
 		return missing_param_error('path', name)
 	}
-	return strconv.parse_int(s, 10, 64) or {
+	return parse_int_bytes(raw.str, raw.len, 64, true, false) or {
 		return invalid_param('path', name, 'a 64-bit integer')
+	}
+}
+
+// param_u32 parses a path parameter strictly as a 32-bit unsigned integer
+// without decoding or copying the value first. A missing, empty or malformed
+// value is a `400 invalid_path`.
+pub fn (c &Request) param_u32(name string) !u32 {
+	raw := c.param_raw(name) or { return missing_param_error('path', name) }
+	if raw.len == 0 {
+		return missing_param_error('path', name)
+	}
+	return u32(parse_uint_bytes(raw.str, raw.len, 32, true, false) or {
+		return invalid_param('path', name, 'an unsigned integer')
+	})
+}
+
+// param_u64 parses a path parameter strictly as a 64-bit unsigned integer
+// without decoding or copying the value first. A missing, empty or malformed
+// value is a `400 invalid_path`.
+pub fn (c &Request) param_u64(name string) !u64 {
+	raw := c.param_raw(name) or { return missing_param_error('path', name) }
+	if raw.len == 0 {
+		return missing_param_error('path', name)
+	}
+	return parse_uint_bytes(raw.str, raw.len, 64, true, false) or {
+		return invalid_param('path', name, 'a 64-bit unsigned integer')
+	}
+}
+
+// param_f32 parses a path parameter strictly as a 32-bit float without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_path`.
+pub fn (c &Request) param_f32(name string) !f32 {
+	raw := c.param_raw(name) or { return missing_param_error('path', name) }
+	if raw.len == 0 {
+		return missing_param_error('path', name)
+	}
+	return f32(parse_float_bytes(raw.str, raw.len, 32, true, false) or {
+		return invalid_param('path', name, 'a number')
+	})
+}
+
+// param_f64 parses a path parameter strictly as a 64-bit float without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_path`.
+pub fn (c &Request) param_f64(name string) !f64 {
+	raw := c.param_raw(name) or { return missing_param_error('path', name) }
+	if raw.len == 0 {
+		return missing_param_error('path', name)
+	}
+	return parse_float_bytes(raw.str, raw.len, 64, true, false) or {
+		return invalid_param('path', name, 'a number')
 	}
 }
 

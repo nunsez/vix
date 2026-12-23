@@ -48,11 +48,11 @@ mut:
 // returns, so the worker is free while the timer runs.
 fn delay_route(state &State) vix.Handler {
 	return fn [state] (mut c vix.Ctx) ! {
-		ms := c.req.param_int('ms') or {
+		ms := int(c.req.param_i32('ms') or {
 			c.resp.status(400)
 			c.resp.text('the delay is not an integer')
 			return
-		}
+		})
 		if ms < 0 || ms > max_delay_ms {
 			c.resp.status(400)
 			c.resp.text('the delay is out of range')

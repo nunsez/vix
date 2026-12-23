@@ -90,8 +90,8 @@ fn env_int(name string, fallback int) int {
 
 // baseline answers `a + b`, which is the whole of the profile's work.
 fn baseline(mut c vix.Ctx) ! {
-	a := i64(c.req.query_int('a') or { 0 })
-	b := i64(c.req.query_int('b') or { 0 })
+	a := i64(c.req.query_i32('a') or { 0 })
+	b := i64(c.req.query_i32('b') or { 0 })
 	c.resp.text((a + b).str())
 }
 
@@ -112,8 +112,8 @@ fn baseline_post(mut c vix.Ctx) ! {
 		c.resp.text('the body is not an integer')
 		return
 	}
-	a := i64(c.req.query_int('a') or { 0 })
-	b := i64(c.req.query_int('b') or { 0 })
+	a := i64(c.req.query_i32('a') or { 0 })
+	b := i64(c.req.query_i32('b') or { 0 })
 	c.resp.text((a + b + n).str())
 }
 
@@ -147,8 +147,8 @@ fn (s &State) json_items(count int, m i64) DatasetResp {
 // the route compresses it when the client accepts gzip.
 fn json_route(state &State) vix.Handler {
 	return fn [state] (mut c vix.Ctx) ! {
-		n := c.req.param_int('count') or { 0 }
-		mut m := i64(c.req.query_int('m') or { 0 })
+		n := int(c.req.param_i32('count') or { 0 })
+		mut m := i64(c.req.query_i32('m') or { 0 })
 		if m == 0 {
 			m = 1
 		}

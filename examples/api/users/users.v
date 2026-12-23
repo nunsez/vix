@@ -53,11 +53,11 @@ pub fn (u &Users) index(mut c vix.Ctx) ! {
 // an unknown one a `404`, both rendered by the framework's error renderer in the
 // shape the client asked for.
 pub fn (u &Users) show(mut c vix.Ctx) ! {
-	id := c.req.param_int('id') or {
+	id := c.req.param_i32('id') or {
 		return vix.fail(status: 400, code: 'invalid_id', message: err.msg())
 	}
 	for user in u.items {
-		if user.id == id {
+		if user.id == int(id) {
 			c.resp.json(user)
 			return
 		}

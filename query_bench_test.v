@@ -231,6 +231,30 @@ fn bench_header_row(name string, key string) int {
 	return sink
 }
 
+// bench_int_row prices a strict integer accessor and reports the heap delta:
+// the point of parsing raw bytes directly is the second number.
+fn bench_int_row(name string, f fn (mut Ctx) int) int {
+	n := 100_000
+	mut c := bench_fixture()
+	c.req.params = [
+		ParamKV{
+			key:   'id'
+			value: '42'
+		},
+	]
+	gc_collect()
+	before := gc_heap_usage().total_bytes
+	sw := time.new_stopwatch()
+	mut sink := 0
+	for _ in 0 .. n {
+		sink += f(mut c)
+	}
+	elapsed := sw.elapsed().nanoseconds()
+	after := gc_heap_usage().total_bytes
+	println('${name}: ${f64(elapsed) / f64(n):.1f} ns/op, ${f64(after - before) / f64(n):.1f} B/op')
+	return sink
+}
+
 // bench_headers_first prices the one call that builds the full list, which is
 // the cost the borrowed lookup avoids on a request that reads one header.
 fn bench_headers_first() int {
@@ -326,6 +350,30 @@ fn test_query_bench() {
 	})
 	checksum += bench_run('query miss (5 pairs)', fn (mut c Ctx) int {
 		return c.req.query('zz').len
+	})
+	checksum += bench_int_row('query_i32 hit', fn (mut c Ctx) int {
+		return int(c.req.query_i32('c') or { 0 })
+	})
+	checksum += bench_int_row('query_i32 miss', fn (mut c Ctx) int {
+		return int(c.req.query_i32('zz') or { 0 })
+	})
+	checksum += bench_int_row('query_i64 hit', fn (mut c Ctx) int {
+		return int(c.req.query_i64('c') or { 0 })
+	})
+	checksum += bench_int_row('query_u32 hit', fn (mut c Ctx) int {
+		return int(c.req.query_u32('c') or { 0 })
+	})
+	checksum += bench_int_row('query_u64 hit', fn (mut c Ctx) int {
+		return int(c.req.query_u64('c') or { 0 })
+	})
+	checksum += bench_int_row('query_f32 hit', fn (mut c Ctx) int {
+		return int(c.req.query_f32('c') or { 0 })
+	})
+	checksum += bench_int_row('query_f64 hit', fn (mut c Ctx) int {
+		return int(c.req.query_f64('c') or { 0 })
+	})
+	checksum += bench_int_row('param_i32 hit', fn (mut c Ctx) int {
+		return int(c.req.param_i32('id') or { 0 })
 	})
 	checksum += bench_run('query_string', fn (mut c Ctx) int {
 		return c.req.query_string().len
