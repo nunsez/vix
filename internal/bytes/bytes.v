@@ -138,3 +138,36 @@ pub fn append_hex_lower(mut out []u8, n int) {
 	}
 	unsafe { out.push_many(&digits[i], digits.len - i) }
 }
+
+// push_string appends the bytes of s to out without an intermediate copy or
+// allocation.
+@[inline]
+pub fn push_string(mut out []u8, s string) {
+	unsafe { out.push_many(s.str, s.len) }
+}
+
+// append_i64 writes the decimal form of n into out without an intermediate
+// string or allocation. It handles the i64 minimum without negating it.
+pub fn append_i64(mut out []u8, n i64) {
+	mut mag := u64(0)
+	if n < 0 {
+		out << u8(`-`)
+		mag = u64(-(n + 1)) + 1
+	} else {
+		mag = u64(n)
+	}
+	if mag == 0 {
+		out << u8(`0`)
+		return
+	}
+	mut buf := [20]u8{}
+	mut i := 20
+	for mag > 0 {
+		i--
+		buf[i] = u8(int(`0`) + int(mag % 10))
+		mag /= 10
+	}
+	for j in i .. 20 {
+		out << buf[j]
+	}
+}
