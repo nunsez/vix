@@ -54,7 +54,7 @@ pub fn new(opts RequestIdOpts) vix.Middleware {
 	gen := uuidv7.new() or {
 		panic('vix.middleware.request_id: no system entropy for the id generator: ${err.msg()}')
 	}
-	return fn [header, force, gen] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [header, force, gen] (next vix.Handler) vix.Handler {
 		return fn [header, force, gen, next] (mut c vix.Ctx) ! {
 			mut id := ''
 			if !force {
@@ -66,7 +66,7 @@ pub fn new(opts RequestIdOpts) vix.Middleware {
 			c.resp.keep_header_custom(header, id)!
 			next(mut c)!
 		}
-	}
+	})
 }
 
 // check_header_name rejects a name the middleware cannot use at startup, so a

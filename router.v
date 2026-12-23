@@ -25,7 +25,8 @@ pub struct Path {
 @[params]
 pub struct RouteOpts {
 pub:
-	name       string
+	name string
+	// middleware is resolved once for this route with the owning application.
 	middleware []Middleware
 }
 
@@ -51,12 +52,18 @@ struct RouteEntry {
 // error for every malformed or duplicate route instead of panicking. Global
 // middleware is registered with `App.use`, because a `Router` alone has no
 // dispatcher to wrap.
+//
+// A standalone `new_router()` has no `App`. Stateless middleware wrapped with
+// `vix.middleware(...)` can be installed on it, but an app-aware middleware
+// factory needs the owning application: register those routes through
+// `App.routes`, which attaches the application to the router.
 pub struct Router {
 mut:
+	app       &App = unsafe { nil }
 	trie      Trie
 	routes    []RouteEntry
 	names     map[string]int
-	pipelines map[string][]Middleware
+	pipelines map[string][]Layer
 }
 
 // new_router returns an empty router.
@@ -64,7 +71,7 @@ pub fn new_router() Router {
 	return Router{
 		trie:      new_trie()
 		names:     map[string]int{}
-		pipelines: map[string][]Middleware{}
+		pipelines: map[string][]Layer{}
 	}
 }
 

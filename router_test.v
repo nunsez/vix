@@ -23,13 +23,13 @@ fn router_ok_handler(mut c Ctx) ! {
 // router_tracing_middleware records entry and exit around the inner handler. The log
 // pointer is captured by value, so the middleware survives the function that made it.
 fn router_tracing_middleware(log &RouterLog, name string) Middleware {
-	return fn [log, name] (next Handler) Handler {
+	return middleware(fn [log, name] (next Handler) Handler {
 		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
 			next(mut c)!
 			log.add('${name}-out')
 		}
-	}
+	})
 }
 
 // BadRoute is one registration that must fail. `message` is a substring the

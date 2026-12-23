@@ -414,12 +414,12 @@ fn (mut r AppRecorder) record(path string) {
 }
 
 fn app_recording_middleware(rec &AppRecorder) Middleware {
-	return fn [rec] (next Handler) Handler {
+	return middleware(fn [rec] (next Handler) Handler {
 		return fn [rec, next] (mut c Ctx) ! {
 			rec.record(c.req.path())
 			next(mut c)!
 		}
-	}
+	})
 }
 
 fn app_with_recorder(rec &AppRecorder) !&App {
@@ -502,7 +502,7 @@ fn (mut p AppPanicLog) hit() {
 }
 
 fn app_recover_middleware(log &AppPanicLog) Middleware {
-	return fn [log] (next Handler) Handler {
+	return middleware(fn [log] (next Handler) Handler {
 		return fn [log, next] (mut c Ctx) ! {
 			defer {
 				if msg := recover() {
@@ -516,7 +516,7 @@ fn app_recover_middleware(log &AppPanicLog) Middleware {
 			}
 			next(mut c)!
 		}
-	}
+	})
 }
 
 fn test_a_global_recover_middleware_sees_a_chain_panic() {
@@ -574,9 +574,9 @@ fn (mut c AppComposeCounter) inc() {
 
 fn app_counting_middleware(counter &AppComposeCounter) Middleware {
 	counter.inc()
-	return fn (next Handler) Handler {
+	return middleware(fn (next Handler) Handler {
 		return next
-	}
+	})
 }
 
 fn test_the_global_chain_is_composed_once() {
@@ -595,6 +595,134 @@ fn test_the_global_chain_is_composed_once() {
 	assert counter.count == 1, 'the chain must be composed once, got ${counter.count}'
 }
 
+// AppFactoryProbe records what a middleware factory received at registration.
+struct AppFactoryProbe {
+mut:
+	calls   int
+	matched bool
+}
+
+fn test_a_middleware_factory_receives_the_app_at_registration() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	mut probe := &AppFactoryProbe{}
+	app.use(fn [mut probe, app] (got &App) Layer {
+		probe.calls++
+		probe.matched = got == app
+		return fn (next Handler) Handler {
+			return next
+		}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/x', app_ok_handler)!
+	})!
+	assert probe.calls == 1, 'expected one factory call, got ${probe.calls}'
+	assert probe.matched, 'the factory must receive the application it is installed on'
+	assert app.serve(raw_request('GET', '/x')).status == 200
+	assert probe.calls == 1, 'requests must not call the factory again, got ${probe.calls}'
+}
+
+fn test_a_group_middleware_factory_receives_the_app_at_registration() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	mut probe := &AppFactoryProbe{}
+	app.routes(fn [mut probe, app] (mut r Router) ! {
+		r.group('/api', fn [mut probe, app] (mut g Group) ! {
+			g.use(fn [mut probe, app] (got &App) Layer {
+				probe.calls++
+				probe.matched = got == app
+				return fn (next Handler) Handler {
+					return next
+				}
+			})
+			g.get('/x', app_ok_handler)!
+		})!
+	})!
+	assert probe.calls == 1, 'expected one factory call, got ${probe.calls}'
+	assert probe.matched, 'the group factory must receive the owning application'
+	assert app.serve(raw_request('GET', '/api/x')).status == 200
+	assert probe.calls == 1, 'requests must not call the factory again, got ${probe.calls}'
+}
+
+fn test_later_app_use_does_not_recall_earlier_factories() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	mut first := &AppFactoryProbe{}
+	mut second := &AppFactoryProbe{}
+	app.use(fn [mut first, app] (got &App) Layer {
+		first.calls++
+		first.matched = got == app
+		return fn (next Handler) Handler {
+			return next
+		}
+	})
+	app.use(fn [mut second, app] (got &App) Layer {
+		second.calls++
+		second.matched = got == app
+		return fn (next Handler) Handler {
+			return next
+		}
+	})
+	assert first.calls == 1, 'expected the first factory once, got ${first.calls}'
+	assert second.calls == 1, 'expected the second factory once, got ${second.calls}'
+	assert first.matched && second.matched, 'both factories must receive the application'
+	app.routes(fn (mut r Router) ! {
+		r.get('/x', app_ok_handler)!
+	})!
+	assert app.serve(raw_request('GET', '/x')).status == 200
+	assert first.calls == 1, 'the first factory must not rerun on a later use, got ${first.calls}'
+	assert second.calls == 1, 'requests must not call the second factory, got ${second.calls}'
+}
+
+fn test_a_pipeline_middleware_factory_receives_the_app_at_registration() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	mut probe := &AppFactoryProbe{}
+	app.routes(fn [mut probe, app] (mut r Router) ! {
+		r.pipeline('api', [fn [mut probe, app] (got &App) Layer {
+			probe.calls++
+			probe.matched = got == app
+			return fn (next Handler) Handler {
+				return next
+			}
+		}])!
+		r.group('/api', fn (mut g Group) ! {
+			g.pipe('api')!
+			g.get('/x', app_ok_handler)!
+		})!
+	})!
+	assert probe.calls == 1, 'expected one pipeline factory call, got ${probe.calls}'
+	assert probe.matched, 'the pipeline factory must receive the owning application'
+	assert app.serve(raw_request('GET', '/api/x')).status == 200
+	assert probe.calls == 1, 'requests must not call the pipeline factory again, got ${probe.calls}'
+}
+
+fn test_a_route_middleware_factory_receives_the_app_at_registration() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	mut probe := &AppFactoryProbe{}
+	app.routes(fn [mut probe, app] (mut r Router) ! {
+		r.get('/x', app_ok_handler,
+			middleware: [fn [mut probe, app] (got &App) Layer {
+				probe.calls++
+				probe.matched = got == app
+				return fn (next Handler) Handler {
+					return next
+				}
+			}]
+		)!
+	})!
+	assert probe.calls == 1, 'expected one route factory call, got ${probe.calls}'
+	assert probe.matched, 'the route factory must receive the owning application'
+	assert app.serve(raw_request('GET', '/x')).status == 200
+	assert probe.calls == 1, 'requests must not call the route factory again, got ${probe.calls}'
+}
+
 // AppSetupBuf is the scratch a global middleware reads, to prove the lease is taken
 // before the user chain.
 struct AppSetupBuf {
@@ -607,14 +735,14 @@ fn (mut b AppSetupBuf) reset() {
 }
 
 fn app_setup_middleware(key ScratchKey) Middleware {
-	return fn [key] (next Handler) Handler {
+	return middleware(fn [key] (next Handler) Handler {
 		return fn [key, next] (mut c Ctx) ! {
 			assert c.req.remaining() > 0, 'the deadline must be set before the middleware'
 			mut buf := c.scratch[AppSetupBuf](key)
 			buf.touched++
 			next(mut c)!
 		}
-	}
+	})
 }
 
 fn test_a_global_middleware_sees_the_deadline_and_the_scratch() {
@@ -641,11 +769,11 @@ fn test_a_global_middleware_sees_the_deadline_and_the_scratch() {
 }
 
 fn app_short_circuit_middleware() Middleware {
-	return fn (next Handler) Handler {
+	return middleware(fn (next Handler) Handler {
 		return fn (mut c Ctx) ! {
 			c.resp.text('short')
 		}
-	}
+	})
 }
 
 fn test_a_short_circuit_releases_the_concurrency_slot() {
@@ -670,12 +798,12 @@ fn test_a_405_carries_allow_without_committing_the_block() {
 	app := new(&TestApp{
 		db: &TestDB{}
 	})
-	app.use(fn (next Handler) Handler {
+	app.use(middleware(fn (next Handler) Handler {
 		return fn [next] (mut c Ctx) ! {
 			c.resp.append_header_custom('X-Mw', '1') or {}
 			next(mut c)!
 		}
-	})
+	}))
 	app.routes(fn (mut r Router) ! {
 		r.get('/x', app_ok_handler)!
 	})!
@@ -816,9 +944,9 @@ fn test_registration_after_run_is_refused() {
 	app.serving = 1
 	mut used := false
 	app_panics(&used, fn [app] () {
-		app.use(fn (next Handler) Handler {
+		app.use(middleware(fn (next Handler) Handler {
 			return next
-		})
+		}))
 	})
 	assert used, 'App.use while the server is running must panic'
 	mut configured := false

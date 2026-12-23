@@ -7,8 +7,8 @@ vix is designed around a few ideas:
 - **One context per request.** `Ctx` is the request to read (`c.param`, `c.header`,
   `c.body_str`) and the response to fill (`c.status`, `c.text`, `c.append_header`); a handler
   returns an error, not a response value.
-- **Composable core.** A handler is a function, a middleware wraps a handler, and the
-  middleware chain is composed once at registration, never per request.
+- **Composable core.** A handler is a function, a middleware factory builds a layer that wraps
+  a handler, and the middleware chain is composed once at registration, never per request.
 - **Data stays private.** `Ctx` borrows the adapter's request behind copying accessors; a
   borrowed slice never leaves the module.
 - **Typed routes.** A route enum gives compile-checked names and `url_for` without runtime
@@ -353,15 +353,15 @@ generator the middleware uses if you need ids of your own.
 when the client accepts gzip, sets `Content-Encoding: gzip`, and adds `Vary: Accept-Encoding`
 to a compressible response. A body under 256 bytes, a file or stream body, and a response that
 already carries `Content-Encoding` are left alone. The middleware honours q-values, so
-`gzip;q=0` refuses compression and `*` grants it. `gzip.new` registers a reusable compressor
-per request slot through `App.scratch`, so it takes `mut app`; `level:` selects the DEFLATE
-level from 0 to 9 and defaults to 6:
+`gzip;q=0` refuses compression and `*` grants it. The framework passes the application to the
+middleware factory at registration, and `gzip.new()` registers a reusable compressor per request
+slot through `App.scratch`; `level:` selects the DEFLATE level from 0 to 9 and defaults to 6:
 
 ```v
 import vix.middleware.gzip
 
-mut app := vix.new(&State{})
-app.use(gzip.new(mut app))
+app := vix.new(&State{})
+app.use(gzip.new())
 ```
 
 ## Sessions

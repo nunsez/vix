@@ -12,12 +12,12 @@ import vix
 // rather than of the handler's attempt: an error render replaces the response the
 // failed handler wrote and keeps a committed header.
 pub fn tag(name string) vix.Middleware {
-	return fn [name] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [name] (next vix.Handler) vix.Handler {
 		return fn [name, next] (mut c vix.Ctx) ! {
 			c.resp.keep_header_custom('X-Trace', name) or {}
 			next(mut c)!
 		}
-	}
+	})
 }
 
 // Counter counts the requests that pass through its middleware. A middleware with
@@ -45,10 +45,10 @@ pub fn (counter &Counter) count() u64 {
 // middleware returns the middleware that increments the counter. The count lives on
 // the struct, so it outlives the request and a handler reports it.
 pub fn (counter &Counter) middleware() vix.Middleware {
-	return fn [counter] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [counter] (next vix.Handler) vix.Handler {
 		return fn [counter, next] (mut c vix.Ctx) ! {
 			stdatomic.add_u64(&counter.seen, 1)
 			next(mut c)!
 		}
-	}
+	})
 }

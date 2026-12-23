@@ -282,10 +282,12 @@ fn slow_app(state &ServerState, started chan bool, released chan bool) !&App {
 
 // panicking_middleware is the middleware that proves the panic guard covers the chain and not
 // only the handler.
-fn panicking_middleware(_ Handler) Handler {
-	return fn (mut c Ctx) ! {
-		panic('middleware boom')
-	}
+fn panicking_middleware() Middleware {
+	return middleware(fn (_ Handler) Handler {
+		return fn (mut c Ctx) ! {
+			panic('middleware boom')
+		}
+	})
 }
 
 fn test_stop_refuses_a_new_request() {
@@ -513,7 +515,7 @@ fn test_panic_in_a_middleware_becomes_500() {
 	app.routes(fn (mut r Router) ! {
 		r.get('/boom', fn (mut c Ctx) ! {
 			c.resp.text('unreachable')
-		}, middleware: [panicking_middleware])!
+		}, middleware: [panicking_middleware()])!
 	})!
 	resp := app.serve(server_request('GET', '/boom'))
 	assert resp.status == 500, 'expected 500, got ${resp.status}'

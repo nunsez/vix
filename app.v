@@ -20,7 +20,7 @@ pub struct App {
 mut:
 	router         Router
 	chain          Handler = unsafe { nil }
-	global         []Middleware
+	global         []Layer
 	user_state_ptr voidptr
 	keepalive      fn () = unsafe { nil }
 	opts           Options
@@ -101,6 +101,7 @@ pub fn new[A](app &A) &App {
 			write_fd: -1
 		}
 	}
+	a.router.app = a
 	a.compose_chain()
 	return a
 }
@@ -159,14 +160,16 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 
 // use adds `mw` to the global chain, which wraps the whole dispatch: every request
 // enters it, including a 404, a 405, the automatic `OPTIONS`, a limit rejection and
-// a request refused during shutdown. The chain is composed once per call, so the
+// a request refused during shutdown. The middleware factory is called once with
+// this application, and the resulting layer is stored; later `use` calls recompose
+// the chain from the stored layers without calling their factories again. The
 // order of the calls is the nesting order: the first is the outermost.
 //
 // A `Router` alone has no dispatcher, so global middleware is registered on the
 // `App` and not on a `Router`.
 pub fn (mut a App) use(mw Middleware) {
 	a.check_open('App.use')
-	a.global << mw
+	a.global << mw(a)
 	a.compose_chain()
 }
 
@@ -175,10 +178,10 @@ pub fn (mut a App) use(mw Middleware) {
 // the limits and dispatches. It runs when the `App` is created and on every `use`,
 // never per request.
 fn (mut a App) compose_chain() {
-	mut chain := []Middleware{cap: a.global.len + 1}
+	mut chain := []Layer{cap: a.global.len + 1}
 	chain << a.core_setup()
 	chain << a.global
-	a.chain = compose(chain, a.serve_terminal)
+	a.chain = compose_layers(chain, a.serve_terminal)
 }
 
 // path_for returns the absolute path of a named route, with every `{param}` and
@@ -719,7 +722,7 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 // The slot and the lease are returned in a `defer`, so a short-circuit or an unwind
 // still releases them. A request that finds every slot taken is a 503 returned here,
 // before user middleware: the load shedder must not run the work it is shedding.
-fn (a &App) core_setup() Middleware {
+fn (a &App) core_setup() Layer {
 	return fn [a] (next Handler) Handler {
 		return fn [a, next] (mut c Ctx) ! {
 			limits := a.limits

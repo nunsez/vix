@@ -87,12 +87,12 @@ fn middleware_handler(mut c vix.Ctx) ! {
 // through the context and calls the next handler. The header name is captured
 // once, when the middleware is created.
 fn stamp(name string) vix.Middleware {
-	return fn [name] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [name] (next vix.Handler) vix.Handler {
 		return fn [name, next] (mut c vix.Ctx) ! {
 			c.resp.append_header_custom(name, '1')!
 			next(mut c)!!
 		}
-	}
+	})
 }
 
 fn build() !&vix.App {

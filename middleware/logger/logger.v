@@ -106,7 +106,7 @@ pub fn new(opts LogOpts) vix.Middleware {
 	emit := opts.sink
 	header := opts.request_id_header
 	mut out := opts.out
-	return fn [emit, header, mut out] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [emit, header, mut out] (next vix.Handler) vix.Handler {
 		return fn [emit, header, mut out, next] (mut c vix.Ctx) ! {
 			start := time.sys_mono_now()
 			mut entry := LogEntry{
@@ -140,7 +140,7 @@ pub fn new(opts LogOpts) vix.Middleware {
 			log_finish(mut entry, c, header, start)
 			emit(&entry, mut out)
 		}
-	}
+	})
 }
 
 // log_status is the status the renderer will give the error: an `HttpError` carries

@@ -136,14 +136,14 @@ fn bench_end_to_end(label string, mw vix.Middleware) ! {
 // a frame around the handler that does nothing but install `recover`, so the row
 // prices the frame alone.
 fn empty_recover_middleware() vix.Middleware {
-	return fn (next vix.Handler) vix.Handler {
+	return vix.middleware(fn (next vix.Handler) vix.Handler {
 		return fn [next] (mut c vix.Ctx) ! {
 			defer {
 				if _ := recover() {}
 			}
 			next(mut c)!
 		}
-	}
+	})
 }
 
 // bench_all runs every row once. The test runs it twice and the second pass is the

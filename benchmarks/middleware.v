@@ -17,7 +17,7 @@ fn handler(mut c vix.Ctx) ! {
 }
 
 // gate is one middleware layer with a captured value, like real middleware.
-fn gate(enabled bool) vix.Middleware {
+fn gate(enabled bool) vix.Layer {
 	return fn [enabled] (next vix.Handler) vix.Handler {
 		return fn [enabled, next] (mut c vix.Ctx) ! {
 			if enabled {
@@ -46,8 +46,8 @@ fn bench_direct(mut c vix.Ctx) (i64, i64) {
 }
 
 // bench_once calls a chain that was composed before the loop.
-fn bench_once(mut c vix.Ctx, chain []vix.Middleware) (i64, i64) {
-	h := vix.compose(chain, handler)
+fn bench_once(mut c vix.Ctx, chain []vix.Layer) (i64, i64) {
+	h := vix.compose_layers(chain, handler)
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
@@ -58,11 +58,11 @@ fn bench_once(mut c vix.Ctx, chain []vix.Middleware) (i64, i64) {
 }
 
 // bench_per_request is the rejected shape: the chain is rebuilt on every call.
-fn bench_per_request(mut c vix.Ctx, chain []vix.Middleware) (i64, i64) {
+fn bench_per_request(mut c vix.Ctx, chain []vix.Layer) (i64, i64) {
 	mut sink := 0
 	sw := time.new_stopwatch()
 	for _ in 0 .. iters {
-		f := vix.compose(chain, handler)
+		f := vix.compose_layers(chain, handler)
 		f(mut c) or { continue }
 		sink += c.resp.status
 	}

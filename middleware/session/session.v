@@ -72,7 +72,7 @@ pub fn new(store Store, opts Opts) vix.Middleware {
 		http_only: opts.http_only
 		same_site: opts.same_site
 	}
-	return fn [store, opts, cookie] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [store, opts, cookie] (next vix.Handler) vix.Handler {
 		return fn [store, opts, cookie, next] (mut c vix.Ctx) ! {
 			raw := c.req.cookie(opts.name)
 			mut previous := raw
@@ -104,7 +104,7 @@ pub fn new(store Store, opts Opts) vix.Middleware {
 				c.resp.append_header(.vary, 'Cookie') or {}
 			}
 		}
-	}
+	})
 }
 
 // current returns the session of the request. It is an error when the middleware is

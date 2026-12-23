@@ -11,10 +11,19 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Added
 
-- **`vix.middleware.gzip` reuses its compressor.** `gzip.new(mut app, level: 6)` registers a
-  per-request compressor slot through `App.scratch`, accepts a DEFLATE level from 0 to 9, and
-  writes the compressed body into the response's reusable buffer. The middleware signature
-  changes from `gzip.new()` to `gzip.new(mut app)`.
+- **Middleware factories receive the application.** `vix.Middleware` is now a factory
+  `fn (app &App) Layer` called once at registration by `App.use`, `Group.use`, `Router.pipeline`
+  and route middleware. `vix.Layer` is the handler wrapper `fn (next Handler) Handler`;
+  `vix.middleware(layer)` wraps a stateless layer, `vix.before` returns a `Middleware`,
+  `vix.compose(chain, app, handler)` resolves factories once, and
+  `vix.compose_layers(chain, handler)` composes already resolved layers without an application.
+  Existing raw middleware functions must be wrapped with `vix.middleware(...)`, and `compose`
+  takes the application. A standalone `new_router()` has no application: stateless layers work
+  there, while app-aware factories such as gzip require an `App`-owned router.
+- **`vix.middleware.gzip` reuses its compressor.** `gzip.new(level: 6)` registers a per-request
+  compressor slot through `App.scratch` inside its middleware factory, accepts a DEFLATE level
+  from 0 to 9, and writes the compressed body into the response's reusable buffer. The call is
+  `app.use(gzip.new())`; the app is supplied by the framework at registration.
 - **`Request.body_i64`.** Parses the request body strictly as a signed 64-bit integer,
   ignoring surrounding ASCII whitespace; a malformed or overflowing body is a `400
   invalid_body`. A buffered body is parsed in place and a streamed one is scanned under the

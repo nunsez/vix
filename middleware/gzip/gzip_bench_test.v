@@ -24,7 +24,7 @@ fn test_gzip_text_body_bench() {
 	}
 	body := raw.bytestr()
 	mut app := vix.new(&GzipBenchState{})
-	app.use(new(mut app))
+	app.use(new())
 	app.routes(fn [body] (mut r vix.Router) ! {
 		r.get('/large', fn [body] (mut c vix.Ctx) ! {
 			c.resp.text(body)
@@ -76,7 +76,7 @@ fn test_gzip_levels_bench() {
 	iters := 2_000
 	for level in [1, 6, 9] {
 		mut app := vix.new(&GzipBenchState{})
-		app.use(new(mut app, level: level))
+		app.use(new(level: level))
 		app.routes(fn [body] (mut r vix.Router) ! {
 			r.get('/large', fn [body] (mut c vix.Ctx) ! {
 				c.resp.text(body)

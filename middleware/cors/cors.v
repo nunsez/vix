@@ -91,7 +91,7 @@ pub fn new(opts CorsOpts) vix.Middleware {
 		credentials:    opts.credentials
 		max_age:        opts.max_age
 	}
-	return fn [cfg] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [cfg] (next vix.Handler) vix.Handler {
 		return fn [cfg, next] (mut c vix.Ctx) ! {
 			// `raw_header` borrows the adapter's block, so a granted request pays
 			// no header materialization to read one name; the slices are used
@@ -112,7 +112,7 @@ pub fn new(opts CorsOpts) vix.Middleware {
 			cfg.grant(mut c, origin)!
 			next(mut c)!
 		}
-	}
+	})
 }
 
 // validate rejects a configuration that would produce an invalid or misleading

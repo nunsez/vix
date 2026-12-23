@@ -17,6 +17,13 @@ fn (mut l GroupLog) add(entry string) {
 	l.entries << entry
 }
 
+@[heap]
+struct GroupApp {}
+
+fn group_app() &App {
+	return new(&GroupApp{})
+}
+
 fn group_ok_handler(mut c Ctx) ! {
 	c.resp.text('ok')
 }
@@ -25,22 +32,22 @@ fn group_ok_handler(mut c Ctx) ! {
 // pointer is captured by value: a `[mut log]` capture would hold the address of a
 // stack local that is gone by the time the handler runs.
 fn group_tracing_middleware(log &GroupLog, name string) Middleware {
-	return fn [log, name] (next Handler) Handler {
+	return middleware(fn [log, name] (next Handler) Handler {
 		return fn [log, name, next] (mut c Ctx) ! {
 			log.add('${name}-in')
 			next(mut c)!
 			log.add('${name}-out')
 		}
-	}
+	})
 }
 
 // group_counting_middleware counts how many times its factory ran. A chain composed
 // once increments it once, whatever the number of requests.
 fn group_counting_middleware(log &GroupLog) Middleware {
-	return fn [log] (next Handler) Handler {
+	return middleware(fn [log] (next Handler) Handler {
 		log.add('composed')
 		return next
-	}
+	})
 }
 
 fn test_three_level_nesting_produces_the_joined_path() {
@@ -143,7 +150,7 @@ fn test_middleware_order_is_global_pipeline_group_route_handler() {
 		})!
 	})!
 
-	h := compose(global_layer, r.routes[0].handler)
+	h := compose(global_layer, group_app(), r.routes[0].handler)
 	h(mut Ctx{})!
 	expected := [
 		'global-in',
@@ -174,7 +181,7 @@ fn test_the_chain_is_composed_once_for_many_requests() {
 		g.get('/x', group_ok_handler, middleware: [group_counting_middleware(log)])!
 	})!
 	assert log.entries.len == 3, 'expected 3 route-chain factories, got ${log.entries.len}'
-	h := compose(global_layer, r.routes[0].handler)
+	h := compose(global_layer, group_app(), r.routes[0].handler)
 	assert log.entries.len == 4, 'expected the global factory, got ${log.entries.len}'
 	for _ in 0 .. 1000 {
 		h(mut Ctx{})!
@@ -243,7 +250,7 @@ fn test_a_global_middleware_wraps_a_route() {
 	mut r := new_router()
 	global_layer := [group_tracing_middleware(log, 'global')]
 	r.get('/x', group_ok_handler)!
-	h := compose(global_layer, r.routes[0].handler)
+	h := compose(global_layer, group_app(), r.routes[0].handler)
 	h(mut Ctx{})!
 	assert log.entries.len == 2, 'a global middleware must wrap the route, got ${log.entries}'
 }

@@ -11,8 +11,7 @@ import vix.internal.http as ihttp
 const min_size = 256
 
 // GzipOpts configures the gzip middleware. Every field has a default, so
-// `new(mut app)` is the common call and a caller names only the fields it
-// changes.
+// `new()` is the common call and a caller names only the fields it changes.
 @[params]
 pub struct GzipOpts {
 pub:
@@ -42,10 +41,11 @@ fn (mut s CompressorScratch) reset() {
 // request and keeps no copy, so a cached body is never served in place of the
 // current one.
 //
-// `app` registers the middleware's per-request scratch: the compressor tables
-// are reused across requests, one slot per concurrent request. The returned
-// middleware belongs to that application and must be installed on it. `level`
-// selects the DEFLATE compression level from 0 to 9 and defaults to 6.
+// The framework passes the application to the middleware factory at
+// registration, and the factory registers the per-request compressor scratch
+// there: the DEFLATE tables are reused across requests, one slot per concurrent
+// request. `level` selects the DEFLATE compression level from 0 to 9 and defaults
+// to 6.
 //
 // A body shorter than 256 bytes is not compressed, because gzip would make it
 // larger. Only a compressible content type (`text/*`, JSON, JavaScript, XML,
@@ -58,35 +58,40 @@ fn (mut s CompressorScratch) reset() {
 // Installed with `App.use`, the middleware covers every request; installed on a
 // group, only the group's matched routes.
 //
-//	mut app := vix.new(&State{})
-//	app.use(gzip.new(mut app))
+//	app := vix.new(&State{})
+//	app.use(gzip.new())
 //	app.group('/json', fn (mut g vix.Group) ! {
-//		g.use(gzip.new(mut app))
+//		g.use(gzip.new())
 //		g.get('/{count}', json_route(state))!
 //	})!
-pub fn new(mut app vix.App, opts GzipOpts) vix.Middleware {
+pub fn new(opts GzipOpts) vix.Middleware {
 	level := opts.level
 	if level < 0 || level > 9 {
 		panic('vix.middleware.gzip: GzipOpts.level must be in 0..9, got ${level}')
 	}
-	key := app.scratch[CompressorScratch](
-		factory: fn [level] () vix.Resettable {
-			return &CompressorScratch{
-				compressor: deflate.new_compressor(level) or {
-					panic('vix.middleware.gzip: cannot create a compressor: ${err.msg()}')
-				}
-			}
-		}
-	)
 	xfl := match level {
 		9 { u8(2) }
 		1 { u8(4) }
 		else { u8(0) }
 	}
-	return fn [key, xfl] (next vix.Handler) vix.Handler {
-		return fn [key, xfl, next] (mut c vix.Ctx) ! {
-			next(mut c)!
-			compress_response(mut c, key, xfl)!
+	return fn [level, xfl] (app &vix.App) vix.Layer {
+		if isnil(app) {
+			panic('vix.middleware.gzip: install the middleware on an App, not a standalone Router')
+		}
+		key := app.scratch[CompressorScratch](
+			factory: fn [level] () vix.Resettable {
+				return &CompressorScratch{
+					compressor: deflate.new_compressor(level) or {
+						panic('vix.middleware.gzip: cannot create a compressor: ${err.msg()}')
+					}
+				}
+			}
+		)
+		return fn [key, xfl] (next vix.Handler) vix.Handler {
+			return fn [key, xfl, next] (mut c vix.Ctx) ! {
+				next(mut c)!
+				compress_response(mut c, key, xfl)!
+			}
 		}
 	}
 }

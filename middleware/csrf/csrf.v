@@ -49,7 +49,7 @@ pub:
 pub fn new(opts Opts) vix.Middleware {
 	check_name(opts.header)
 	check_name(opts.field)
-	return fn [opts] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [opts] (next vix.Handler) vix.Handler {
 		return fn [opts, next] (mut c vix.Ctx) ! {
 			if is_safe(c.req.method()) {
 				next(mut c)!
@@ -82,7 +82,7 @@ pub fn new(opts Opts) vix.Middleware {
 			}
 			next(mut c)!
 		}
-	}
+	})
 }
 
 // token returns the token of the request's session, creating it when the session has

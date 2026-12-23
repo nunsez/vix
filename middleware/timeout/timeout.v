@@ -37,10 +37,10 @@ pub fn new(opts TimeoutOpts) vix.Middleware {
 		panic('vix.middleware.timeout: TimeoutOpts.duration must be positive, got ${opts.duration}')
 	}
 	duration := opts.duration
-	return fn [duration] (next vix.Handler) vix.Handler {
+	return vix.middleware(fn [duration] (next vix.Handler) vix.Handler {
 		return fn [duration, next] (mut c vix.Ctx) ! {
 			c.req.shorten_deadline(duration)
 			next(mut c)!
 		}
-	}
+	})
 }

@@ -62,7 +62,7 @@ pub fn id(c &vix.Ctx) ?string {
 //		return db.find_user(id)!
 //	}))
 pub fn new[T](loader fn (id string) !&T) vix.Middleware {
-	return fn [loader] [T](next vix.Handler) vix.Handler {
+	return vix.middleware(fn [loader] [T](next vix.Handler) vix.Handler {
 		return fn [loader, next] [T](mut c vix.Ctx) ! {
 			if user_id := id(c) {
 				user := loader(user_id) or {
@@ -74,7 +74,7 @@ pub fn new[T](loader fn (id string) !&T) vix.Middleware {
 			}
 			next(mut c)!
 		}
-	}
+	})
 }
 
 // require returns a middleware that answers a 401 `unauthorized` when the request has
@@ -85,7 +85,7 @@ pub fn new[T](loader fn (id string) !&T) vix.Middleware {
 //		g.get('/users', users.index)!
 //	})!
 pub fn require[T]() vix.Middleware {
-	return fn (next vix.Handler) vix.Handler {
+	return vix.middleware(fn (next vix.Handler) vix.Handler {
 		return fn [next] (mut c vix.Ctx) ! {
 			if _ := user[T](c) {
 				next(mut c)!
@@ -93,7 +93,7 @@ pub fn require[T]() vix.Middleware {
 			}
 			return vix.fail(status: 401, code: 'unauthorized', message: 'this route needs a login')
 		}
-	}
+	})
 }
 
 // user returns the user the middleware loaded, or `none` for an anonymous request. A

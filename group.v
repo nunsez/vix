@@ -25,7 +25,7 @@ pub struct Group {
 mut:
 	router     &Router = unsafe { nil }
 	prefix     string
-	middleware []Middleware
+	middleware []Layer
 	pipes      []string
 }
 
@@ -34,7 +34,7 @@ mut:
 // pipelines the group asked for. The zero value is a top-level route.
 struct RouteChain {
 	prefix     string
-	middleware []Middleware
+	middleware []Layer
 	pipes      []string
 }
 
@@ -64,10 +64,12 @@ pub fn (mut g Group) group(prefix string, f fn (mut g Group) !) !void {
 }
 
 // use adds `mw` to every route registered in this group and in the groups nested
-// inside it. The chain is composed at registration, so a middleware added after a
-// route was registered does not reach that route: add middleware before routes.
+// inside it. The middleware factory is called once with the group's application,
+// and its layer is stored for later registrations. The chain is composed at
+// registration, so a middleware added after a route was registered does not reach
+// that route: add middleware before routes.
 pub fn (mut g Group) use(mw Middleware) {
-	g.middleware << mw
+	g.middleware << mw(g.router.app)
 }
 
 // pipe attaches the named pipeline to every route registered in this group and in

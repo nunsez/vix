@@ -26,7 +26,7 @@ const gzip_vary_cases = [
 // an existing Vary header.
 fn gzip_app() !&vix.App {
 	mut app := vix.new(&GzipState{})
-	app.use(new(mut app))
+	app.use(new())
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/large', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
@@ -287,7 +287,7 @@ fn test_gzip_does_not_copy_a_text_body() {
 	}
 	body := raw.bytestr()
 	mut app := vix.new(&GzipState{})
-	app.use(new(mut app))
+	app.use(new())
 	app.routes(fn [body] (mut r vix.Router) ! {
 		r.get('/large', fn [body] (mut c vix.Ctx) ! {
 			c.resp.text(body)
@@ -338,7 +338,7 @@ fn test_gzip_compresses_a_bytes_body() {
 
 fn test_gzip_reuses_scratch_across_requests() {
 	mut app := vix.new(&GzipState{})
-	app.use(new(mut app, level: 1))
+	app.use(new(level: 1))
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/short', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
@@ -363,16 +363,28 @@ fn test_gzip_reuses_scratch_across_requests() {
 fn test_gzip_rejects_an_invalid_level() {
 	mut panicked := false
 	panics(&panicked, fn () {
-		mut app := vix.new(&GzipState{})
-		_ := new(mut app, level: 10)
+		_ := new(level: 10)
 	})
 	assert panicked, 'expected a panic for a level above 9'
 	mut negative := false
 	panics(&negative, fn () {
-		mut app := vix.new(&GzipState{})
-		_ := new(mut app, level: -1)
+		_ := new(level: -1)
 	})
 	assert negative, 'expected a panic for a negative level'
+}
+
+fn test_gzip_requires_an_app_owned_router() {
+	mut panicked := false
+	panics(&panicked, fn () {
+		mut r := vix.new_router()
+		r.group('/api', fn (mut g vix.Group) ! {
+			g.use(new())
+			g.get('/x', fn (mut c vix.Ctx) ! {
+				c.resp.text('ok')
+			})!
+		})!
+	})
+	assert panicked, 'gzip on a standalone Router without an App must panic'
 }
 
 // panics reports whether `f` panicked. `recover()` must be called directly in a
