@@ -130,6 +130,114 @@ fn test_body_str_reads_a_stream() {
 	assert c.req.body_str()! == 'hello world'
 }
 
+fn test_body_i64_parses_both_sources() {
+	mut buffered := body_fixture(Buffered{
+		data: '  -42\r\n'.bytes()
+	})
+	assert buffered.req.body_i64()! == -42
+	mut max_buffered := body_fixture(Buffered{
+		data: '+9223372036854775807'.bytes()
+	})
+	assert max_buffered.req.body_i64()! == i64(9223372036854775807)
+	mut min_buffered := body_fixture(Buffered{
+		data: '-9223372036854775808'.bytes()
+	})
+	assert min_buffered.req.body_i64()! == i64(-9223372036854775807) - 1
+
+	mut streamed := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: '  -42\r\n'.bytes()
+			size: 1
+		}
+		length: -1
+	})
+	assert streamed.req.body_i64()! == -42
+	mut max_streamed := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: '9223372036854775807'.bytes()
+			size: 3
+		}
+		length: 19
+	})
+	assert max_streamed.req.body_i64()! == i64(9223372036854775807)
+	mut min_streamed := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: '-9223372036854775808'.bytes()
+			size: 4
+		}
+		length: 20
+	})
+	assert min_streamed.req.body_i64()! == i64(-9223372036854775807) - 1
+}
+
+fn test_body_i64_rejects_malformed_values() {
+	for text in ['', '   ', '+', '-', '12abc', '1_0', '9223372036854775808', '-9223372036854775809',
+		'--1', '1 2'] {
+		mut buffered := body_fixture(Buffered{
+			data: text.bytes()
+		})
+		mut failed := false
+		buffered.req.body_i64() or {
+			failed = true
+			assert err is HttpError
+			assert err.status == 400
+			assert err.code == 'invalid_body'
+		}
+		assert failed, '${text}: buffered body_i64 must be rejected'
+
+		mut streamed := body_fixture(Streaming{
+			reader: &ChunkReader{
+				data: text.bytes()
+				size: 1
+			}
+			length: -1
+		})
+		failed = false
+		streamed.req.body_i64() or {
+			failed = true
+			assert err is HttpError
+			assert err.status == 400
+			assert err.code == 'invalid_body'
+		}
+		assert failed, '${text}: streamed body_i64 must be rejected'
+	}
+}
+
+fn test_body_i64_consumes_and_honours_the_limit() {
+	mut buffered := body_fixture(Buffered{
+		data: '7'.bytes()
+	})
+	assert buffered.req.body_i64()! == 7
+	assert body_status_of(fn [mut buffered] () ! {
+		buffered.req.body_str()!
+	}) == 500
+
+	mut streamed := body_fixture(Streaming{
+		reader: &ChunkReader{
+			data: '7'.bytes()
+			size: 1
+		}
+		length: 1
+	})
+	assert streamed.req.body_i64()! == 7
+	assert body_status_of(fn [mut streamed] () ! {
+		streamed.req.body_i64()!
+	}) == 500
+
+	app := body_app(2, fn (mut c Ctx) ! {
+		n := c.req.body_i64()!
+		c.resp.text('${n}')
+	})!
+	resp := app.serve(&RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Buffered{
+			data: '123'.bytes()
+		}
+	})
+	assert resp.status == 413, 'expected 413, got ${resp.status}'
+}
+
 fn test_body_str_reads_a_stream_of_unknown_length() {
 	mut c := body_fixture(Streaming{
 		reader: &ChunkReader{

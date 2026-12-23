@@ -197,6 +197,145 @@ pub fn (mut c Request) body_str() !string {
 	return c.cached_body
 }
 
+// body_i64 parses the request body strictly as a 64-bit signed integer.
+// Surrounding ASCII whitespace is ignored; a missing, empty, malformed or
+// overflowing body is a `400 invalid_body`. It consumes the body like body_str;
+// a buffered body is parsed in place and a streamed one is scanned through a
+// stack word, so neither path copies the body.
+pub fn (mut c Request) body_i64() !i64 {
+	c.check_alive('body_i64')
+	if isnil(c.raw) {
+		return body_i64_error('the request body is empty')
+	}
+	if c.raw.body_taken {
+		return body_consumed_error()
+	}
+	match c.raw.source {
+		Buffered {
+			if err := c.body_limit_error(i64(c.raw.source.data.len)) {
+				return err
+			}
+			c.raw.body_taken = true
+			data := c.raw.source.data
+			mut start := 0
+			mut end := data.len
+			for start < end && body_ascii_space(data[start]) {
+				start++
+			}
+			for end > start && body_ascii_space(data[end - 1]) {
+				end--
+			}
+			if start == end {
+				return body_i64_error('the request body is empty')
+			}
+			ptr := unsafe { &data[start] }
+			return parse_int_bytes(ptr, end - start, 64, false, false) or {
+				return body_i64_error('the request body is not an integer')
+			}
+		}
+		Streaming {
+			c.raw.body_taken = true
+			mut lim := LimitReader{
+				stream: c.raw.source.reader
+				limits: c.resolved_limits()
+				raw:    c.raw
+			}
+			cutoff := u64(1) << 63
+			mut limit := cutoff - 1
+			mut neg := false
+			mut started := false
+			mut digits := 0
+			mut mag := u64(0)
+			mut state := 0 // 0 leading space, 1 token, 2 trailing space
+			mut invalid := false
+			mut overflow := false
+			for {
+				mut word := u64(0)
+				mut buf := unsafe { (&u8(&word)).vbytes(8) }
+				n := lim.read(mut buf) or {
+					if err is io.Eof {
+						break
+					}
+					return err
+				}
+				if n == 0 {
+					break
+				}
+				bytes := unsafe { (&u8(&word)).vbytes(n) }
+				for i in 0 .. n {
+					b := bytes[i]
+					if state == 0 {
+						if body_ascii_space(b) {
+							continue
+						}
+						state = 1
+					}
+					if state == 1 {
+						if body_ascii_space(b) {
+							state = 2
+							continue
+						}
+						if !started {
+							started = true
+							if b == `+` {
+								continue
+							}
+							if b == `-` {
+								neg = true
+								limit = cutoff
+								continue
+							}
+						}
+						if b < `0` || b > `9` {
+							invalid = true
+							continue
+						}
+						d := u64(b - `0`)
+						if mag > limit / 10 || (mag == limit / 10 && d > limit % 10) {
+							overflow = true
+							continue
+						}
+						mag = mag * 10 + d
+						digits++
+						continue
+					}
+					if !body_ascii_space(b) {
+						invalid = true
+					}
+				}
+			}
+			if invalid || overflow {
+				return body_i64_error('the request body is not an integer')
+			}
+			if !started {
+				return body_i64_error('the request body is empty')
+			}
+			if digits == 0 {
+				return body_i64_error('the request body is not an integer')
+			}
+			if neg {
+				if mag == cutoff {
+					return -i64(mag - 1) - 1
+				}
+				return -i64(mag)
+			}
+			return i64(mag)
+		}
+	}
+}
+
+// body_ascii_space reports whether b is an ASCII whitespace byte, matching the
+// edges trim_space() removes from a body.
+fn body_ascii_space(b u8) bool {
+	return b == ` ` || (b >= 9 && b <= 13)
+}
+
+// body_i64_error is the `400` a body that is not a strict 64-bit integer is
+// answered with.
+fn body_i64_error(message string) IError {
+	return fail(status: 400, code: 'invalid_body', message: message)
+}
+
 // json decodes the request body as JSON into `T`. It is the accessor a JSON API
 // handler uses instead of `json2.decode[T](c.req.body_str()!)`: a buffered body
 // is decoded from a view of the adapter's slice, so its bytes are not copied
