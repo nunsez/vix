@@ -7,6 +7,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
+## [Unreleased]
+
+### Added
+
+- **`Request.body_i64`.** Parses the request body strictly as a signed 64-bit integer,
+  ignoring surrounding ASCII whitespace; a malformed or overflowing body is a `400
+  invalid_body`. A buffered body is parsed in place and a streamed one is scanned under the
+  body limit.
+- **Fixed-width typed accessors and `form_str`.** `query_i32`, `query_i64`, `query_u32`,
+  `query_u64`, `query_f32`, `query_f64`, `param_i32`, `param_i64`, `param_u32`, `param_u64`,
+  `param_f32`, `param_f64`, `form_i32`, `form_i64`, `form_u32`, `form_u64`, `form_f32` and
+  `form_f64` return an `HttpError` (`invalid_query`, `invalid_path`, `invalid_form`) instead
+  of a plain error that rendered as a 500. `Request.form_str` is the permissive single-field
+  read, while `form_value` keeps an absent field (`none`) apart from an empty one (`some('')`).
+
 ## [0.3.1] - 2026-12-19
 
 ### Fixed
@@ -132,15 +147,12 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   pre-router `serve` middleware and `StaticOpts.prefix` are removed; `assets.serve_file`
   is unchanged. `StaticOpts.scan` is a `ScanMode`: `auto` indexes a `mount` and keeps a
   `handler` live, while `on` and `off` are explicit.
-- **`Request.form_value`, `form_str` and typed form accessors.** The single-field fast path scans a buffered
+- **`Request.form_value` and `form_int`.** The single-field fast path scans a buffered
   urlencoded body in place and copies only the matched value; `FormValue` keeps an absent
   field (`none`) apart from an empty one (`some('')`). `form()` stays the bulk accessor.
-- **Typed accessors answer a client typo with a 400.** `query_i32`, `query_i64`,
-  `query_u32`, `query_u64`, `query_f32`, `query_f64`, `param_i32`, `param_i64`,
-  `param_u32`, `param_u64`, `param_f32`, `param_f64`, `form_i32`, `form_i64`,
-  `form_u32`, `form_u64`, `form_f32` and `form_f64` return an `HttpError`
-  (`invalid_query`, `invalid_path`, `invalid_form`) instead of a plain error that
-  rendered as a 500.
+- **Typed accessors answer a client typo with a 400.** `query_int`, `param_int`,
+  `param_i64` and `form_int` return an `HttpError` (`invalid_query`, `invalid_path`,
+  `invalid_form`) instead of a plain error that rendered as a 500.
 
 ### Fixed
 
