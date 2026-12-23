@@ -87,18 +87,37 @@ fn check_header_name(name string) {
 }
 
 // inbound_id returns the id the request carries when it is acceptable, and `''`
-// when the middleware has to generate one. The value is copied once, after its
-// length is known, so a hostile header is refused before it is duplicated.
+// when the middleware has to generate one. The value is a temporary view of the
+// request header; the caller passes it to `keep_header_custom`, which validates
+// and copies it into the response header block, so no copy is made here and the
+// view never outlives the call.
 fn inbound_id(raw []u8) string {
 	// Two bytes of slack for the spaces or tabs a parser may leave around a value.
 	if raw.len == 0 || raw.len > max_id_len + 2 {
 		return ''
 	}
-	id := raw.bytestr().trim_space()
+	mut start := 0
+	mut end := raw.len
+	for start < end && is_trim_space(raw[start]) {
+		start++
+	}
+	for end > start && is_trim_space(raw[end - 1]) {
+		end--
+	}
+	if start >= end {
+		return ''
+	}
+	id := unsafe { reuse_data_as_string(raw[start..end]) }
 	if !valid_id(id) {
 		return ''
 	}
 	return id
+}
+
+// is_trim_space matches the bytes V's `trim_space` strips from a string.
+@[inline]
+fn is_trim_space(c u8) bool {
+	return c == ` ` || (c >= `\t` && c <= `\r`)
 }
 
 // valid_id accepts 1 to 128 printable ASCII bytes. A space would make the
