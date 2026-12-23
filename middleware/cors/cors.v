@@ -174,13 +174,23 @@ fn (cfg &CorsConfig) allows_origin(origin []u8) bool {
 
 // origin_value is the value of `Access-Control-Allow-Origin`: `*` when the grant is
 // unconditional, and the request origin when the answer depends on it, which is the
-// form credentials require. The echo is the one copy the middleware makes of a
-// request header.
+// form credentials require. The echo is a temporary view of the request header; the
+// caller passes it straight to `append_header`, which validates and copies it, so
+// the view never outlives the call.
 fn (cfg &CorsConfig) origin_value(origin []u8) string {
 	if cfg.wildcard {
 		return '*'
 	}
-	return origin.bytestr()
+	return borrowed_value(origin)
+}
+
+// borrowed_value returns raw as a temporary string view. A caller must pass it to
+// an API that copies it before returning, never retain it.
+fn borrowed_value(raw []u8) string {
+	if raw.len == 0 {
+		return ''
+	}
+	return unsafe { reuse_data_as_string(raw) }
 }
 
 // bytes_eq_string compares raw header bytes with a configured string without
@@ -258,11 +268,12 @@ fn (cfg &CorsConfig) allows_method(method []u8) bool {
 
 // allow_headers_for returns the value of `Access-Control-Allow-Headers` for a
 // request that asked for `requested`, and `none` when one of the asked headers is
-// not configured. An empty `CorsOpts.headers` echoes the request value, which is the
-// one case where the middleware copies it; the configured list is pre-joined.
+// not configured. An empty `CorsOpts.headers` echoes the request value as a
+// temporary view, which `answer_preflight` copies through `append_header`; the
+// configured list is pre-joined.
 fn (cfg &CorsConfig) allow_headers_for(requested []u8) ?string {
 	if cfg.headers.len == 0 {
-		return requested.bytestr()
+		return borrowed_value(requested)
 	}
 	mut i := 0
 	for i < requested.len {
