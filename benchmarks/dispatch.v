@@ -1,5 +1,6 @@
 module main
 
+import io
 import time
 import vix
 
@@ -75,8 +76,8 @@ fn baseline_app() !&vix.App {
 	app := vix.new(&State{})
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/baseline11', fn (mut c vix.Ctx) ! {
-			a := i64(c.req.query_i32('a') or { 0 })
-			b := i64(c.req.query_i32('b') or { 0 })
+			a := c.req.query_i64('a') or { 0 }
+			b := c.req.query_i64('b') or { 0 }
 			c.resp.body_buf.clear()
 			append_i64(mut c.resp.body_buf, a + b)
 			c.resp.body = vix.Bytes{}
@@ -84,6 +85,45 @@ fn baseline_app() !&vix.App {
 		})!
 	})!
 	return app
+}
+
+// baseline_post_app is the POST /baseline11 shape: the body integer is parsed
+// by body_i64() and the answer is written into the reusable buffer.
+fn baseline_post_app() !&vix.App {
+	app := vix.new(&State{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.post('/baseline11', fn (mut c vix.Ctx) ! {
+			n := c.req.body_i64() or {
+				c.resp.status(400)
+				c.resp.text('the body is not an integer')
+				return
+			}
+			a := c.req.query_i64('a') or { 0 }
+			b := c.req.query_i64('b') or { 0 }
+			c.resp.body_buf.clear()
+			append_i64(mut c.resp.body_buf, a + b + n)
+			c.resp.body = vix.Bytes{}
+			c.resp.content_type = 'text/plain; charset=utf-8'
+		})!
+	})!
+	return app
+}
+
+// StreamReader feeds a streamed body in pieces; its position is reset between
+// requests so the benchmark can reuse one RawRequest.
+struct StreamReader {
+mut:
+	data []u8
+	pos  int
+}
+
+fn (mut r StreamReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
 }
 
 // plain_app builds an app whose route reads nothing, so the row it serves is the
@@ -117,6 +157,26 @@ fn bench_ns(app &vix.App, raw &vix.RawRequest, mut ctx vix.Ctx) {
 		}
 	}
 	println('best                      ${best:4d} ns/op')
+}
+
+// bench_bytes_stream is the streamed twin of bench_bytes: the reader position is
+// reset before every request, so the row prices the body_i64 stream path alone.
+fn bench_bytes_stream(label string, app &vix.App, mut reader StreamReader, raw &vix.RawRequest, mut ctx vix.Ctx) {
+	if gc_heap_usage().total_bytes == 0 {
+		println('${label:-28s} skipped: the heap is not accounted in this build')
+		return
+	}
+	for _ in 0 .. 20_000 {
+		reader.pos = 0
+		app.serve_into(mut ctx, raw)
+	}
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. iters {
+		reader.pos = 0
+		app.serve_into(mut ctx, raw)
+	}
+	after := gc_heap_usage().total_bytes
+	println('${label:-28s} ${f64(after - before) / iters:4.0f} B/op')
 }
 
 // bench_bytes prints the bytes one request allocates. `gc_heap_usage().total_bytes`
@@ -249,7 +309,34 @@ fn main() {
 		query:  'a=13&b=42'.bytes()
 	}
 	mut baseline_ctx := vix.Ctx{}
-	bench_bytes('GET /baseline11 (query_i32)', baseline, baseline_raw, mut baseline_ctx)
+	bench_bytes('GET /baseline11 (query_i64)', baseline, baseline_raw, mut baseline_ctx)
+
+	post := baseline_post_app()!
+	post_raw := &vix.RawRequest{
+		method: 'POST'.bytes()
+		path:   '/baseline11'.bytes()
+		query:  'a=13&b=42'.bytes()
+		source: vix.BodySource(vix.Buffered{
+			data: '20'.bytes()
+		})
+	}
+	mut post_ctx := vix.Ctx{}
+	bench_bytes('POST /baseline11 (body_i64)', post, post_raw, mut post_ctx)
+
+	mut stream_reader := StreamReader{
+		data: '20'.bytes()
+	}
+	stream_raw := &vix.RawRequest{
+		method: 'POST'.bytes()
+		path:   '/baseline11'.bytes()
+		query:  'a=13&b=42'.bytes()
+		source: vix.BodySource(vix.Streaming{
+			reader: &stream_reader
+			length: -1
+		})
+	}
+	mut stream_ctx := vix.Ctx{}
+	bench_bytes_stream('POST /baseline11 (stream)', post, mut stream_reader, stream_raw, mut stream_ctx)
 
 	read := read_app(state)!
 	read_raw := &vix.RawRequest{

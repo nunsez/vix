@@ -118,8 +118,8 @@ fn append_i64(mut out []u8, n i64) {
 // answer is written into the response's reusable buffer and the content type
 // is explicit so the serializer does not fall back to octet-stream for Bytes.
 fn baseline(mut c vix.Ctx) ! {
-	a := i64(c.req.query_i32('a') or { 0 })
-	b := i64(c.req.query_i32('b') or { 0 })
+	a := c.req.query_i64('a') or { 0 }
+	b := c.req.query_i64('b') or { 0 }
 	c.resp.body_buf.clear()
 	append_i64(mut c.resp.body_buf, a + b)
 	c.resp.body = vix.Bytes{}
@@ -137,14 +137,13 @@ fn pipeline(mut c vix.Ctx) ! {
 // it was sent with `Content-Length` or chunked, so the two templates share this
 // handler.
 fn baseline_post(mut c vix.Ctx) ! {
-	body := c.req.body_str() or { '' }
-	n := strconv.parse_int(body.trim_space(), 10, 64) or {
+	n := c.req.body_i64() or {
 		c.resp.status(400)
 		c.resp.text('the body is not an integer')
 		return
 	}
-	a := i64(c.req.query_i32('a') or { 0 })
-	b := i64(c.req.query_i32('b') or { 0 })
+	a := c.req.query_i64('a') or { 0 }
+	b := c.req.query_i64('b') or { 0 }
 	c.resp.body_buf.clear()
 	append_i64(mut c.resp.body_buf, a + b + n)
 	c.resp.body = vix.Bytes{}
@@ -182,7 +181,7 @@ fn (s &State) json_items(count int, m i64) DatasetResp {
 fn json_route(state &State) vix.Handler {
 	return fn [state] (mut c vix.Ctx) ! {
 		n := int(c.req.param_i32('count') or { 0 })
-		mut m := i64(c.req.query_i32('m') or { 0 })
+		mut m := c.req.query_i64('m') or { 0 }
 		if m == 0 {
 			m = 1
 		}
