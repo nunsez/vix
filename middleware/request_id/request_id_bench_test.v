@@ -41,8 +41,14 @@ fn bench_request(label string, mw vix.Middleware, inbound string) ! {
 	before := gc_heap_usage().total_bytes
 	start := time.sys_mono_now()
 	mut sink := 0
-	for _ in 0 .. id_bench_iters {
-		sink += client.get('/users/42').text().len
+	if inbound != '' {
+		for _ in 0 .. id_bench_iters {
+			sink += client.header_custom('X-Request-Id', inbound).get('/users/42').text().len
+		}
+	} else {
+		for _ in 0 .. id_bench_iters {
+			sink += client.get('/users/42').text().len
+		}
 	}
 	elapsed := time.sys_mono_now() - start
 	after := gc_heap_usage().total_bytes
