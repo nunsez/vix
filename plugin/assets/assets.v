@@ -4,6 +4,7 @@ import os
 import strconv
 import time
 import vix
+import vix.internal.bytes as vbytes
 import vix.url
 
 // compress_min_size is the smallest file worth compressing. Below it the framing of a
@@ -825,10 +826,10 @@ fn encoding_quality(header string, start int, end int) f32 {
 fn accept_trim(s string, start int, end int) (int, int) {
 	mut first := start
 	mut last := end
-	for first < last && (s[first] == ` ` || (s[first] >= `\t` && s[first] <= `\r`)) {
+	for first < last && vbytes.is_trim_space(s[first]) {
 		first++
 	}
-	for last > first && (s[last - 1] == ` ` || (s[last - 1] >= `\t` && s[last - 1] <= `\r`)) {
+	for last > first && vbytes.is_trim_space(s[last - 1]) {
 		last--
 	}
 	return first, last
@@ -844,21 +845,11 @@ fn accept_token_is(s string, start int, end int, name string) bool {
 	for i in 0 .. name.len {
 		a := s[start + i]
 		b := name[i]
-		if a != b && accept_lower(a) != accept_lower(b) {
+		if a != b && vbytes.lower(a) != vbytes.lower(b) {
 			return false
 		}
 	}
 	return true
-}
-
-// accept_lower folds one ASCII byte to lower case and leaves every other byte alone, so a
-// token that is not ASCII still compares byte for byte.
-@[inline]
-fn accept_lower(b u8) u8 {
-	if b >= `A` && b <= `Z` {
-		return b + 32
-	}
-	return b
 }
 
 // static_compressible reports whether a media type is worth compressing. A media

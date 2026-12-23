@@ -1,6 +1,7 @@
 module cors
 
 import vix
+import vix.internal.bytes as vbytes
 
 // CorsOpts configures the CORS middleware. Every field has a default, so `new()` is
 // the common call and a caller names only the fields it changes.
@@ -165,7 +166,7 @@ fn (cfg &CorsConfig) allows_origin(origin []u8) bool {
 		return true
 	}
 	for allowed in cfg.origins {
-		if bytes_eq_string(origin, allowed) {
+		if vbytes.equal(origin, allowed) {
 			return true
 		}
 	}
@@ -191,20 +192,6 @@ fn borrowed_value(raw []u8) string {
 		return ''
 	}
 	return unsafe { reuse_data_as_string(raw) }
-}
-
-// bytes_eq_string compares raw header bytes with a configured string without
-// allocating. Header values are ASCII, so a byte comparison is exact.
-fn bytes_eq_string(raw []u8, s string) bool {
-	if raw.len != s.len {
-		return false
-	}
-	for i in 0 .. raw.len {
-		if raw[i] != s[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // grant writes the headers of an actual, non-preflight request. The block is
@@ -259,7 +246,7 @@ fn (cfg &CorsConfig) answer_preflight(mut c vix.Ctx, origin []u8, requested_meth
 // case-sensitive tokens, so the comparison is exact.
 fn (cfg &CorsConfig) allows_method(method []u8) bool {
 	for allowed in cfg.methods {
-		if bytes_eq_string(method, allowed) {
+		if vbytes.equal(method, allowed) {
 			return true
 		}
 	}
@@ -281,15 +268,8 @@ fn (cfg &CorsConfig) allow_headers_for(requested []u8) ?string {
 		for end < requested.len && requested[end] != `,` {
 			end++
 		}
-		mut start := i
-		for start < end && (requested[start] == ` ` || requested[start] == `\t`) {
-			start++
-		}
-		mut stop := end
-		for stop > start && (requested[stop - 1] == ` ` || requested[stop - 1] == `\t`) {
-			stop--
-		}
-		if stop > start && !cfg.allows_header(requested[start..stop]) {
+		token := vbytes.trim_ows(requested[i..end])
+		if token.len > 0 && !cfg.allows_header(token) {
 			return none
 		}
 		i = end + 1
@@ -301,25 +281,8 @@ fn (cfg &CorsConfig) allow_headers_for(requested []u8) ?string {
 // header name is not case-sensitive and a client may ask for `content-type`.
 fn (cfg &CorsConfig) allows_header(name []u8) bool {
 	for allowed in cfg.headers {
-		if allowed.len == name.len {
-			mut same := true
-			for i in 0 .. allowed.len {
-				mut a := allowed[i]
-				mut b := name[i]
-				if a >= `A` && a <= `Z` {
-					a += 32
-				}
-				if b >= `A` && b <= `Z` {
-					b += 32
-				}
-				if a != b {
-					same = false
-					break
-				}
-			}
-			if same {
-				return true
-			}
+		if vbytes.equal_fold(name, allowed) {
+			return true
 		}
 	}
 	return false

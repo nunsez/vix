@@ -11,6 +11,7 @@ import sync
 import sync.stdatomic
 import time
 import vix
+import vix.internal.bytes as vbytes
 import vix.adapter.kit
 import vix.internal.heap as vheap
 
@@ -181,7 +182,7 @@ fn (mut w StreamWriter) write(chunk []u8) !int {
 		return 0
 	}
 	w.buf.clear()
-	put_hex(mut w.buf, chunk.len)
+	vbytes.append_hex_lower(mut w.buf, chunk.len)
 	w.buf << `\r`
 	w.buf << `\n`
 	unsafe { w.buf.push_many(chunk.data, chunk.len) }
@@ -191,25 +192,6 @@ fn (mut w StreamWriter) write(chunk []u8) !int {
 		return error('viper: the client is gone')
 	}
 	return chunk.len
-}
-
-// put_hex appends the lowercase hexadecimal spelling of `n` without leading
-// zeros, which is the chunk-size field of chunked framing.
-fn put_hex(mut out []u8, n int) {
-	mut digits := [16]u8{}
-	mut i := digits.len
-	mut value := n
-	for value > 0 {
-		i--
-		digit := u8(value & 0xf)
-		digits[i] = if digit < 10 { digit + `0` } else { digit + (`a` - 10) }
-		value >>= 4
-	}
-	if i == digits.len {
-		out << `0`
-		return
-	}
-	unsafe { out.push_many(&digits[i], digits.len - i) }
 }
 
 // write_all writes every byte of `data` to a descriptor, and reports whether it

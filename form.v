@@ -1,6 +1,7 @@
 module vix
 
 import strconv
+import vix.internal.http as ihttp
 import vix.url
 
 // FormField is one plain field of a parsed form: the name the client sent and its
@@ -87,7 +88,7 @@ pub fn (mut c Request) form_value(name string) !FormValue {
 		return FormValue{}
 	}
 	kind := c.header(.content_type)
-	if form_media_is(kind, 'application/x-www-form-urlencoded') {
+	if ihttp.media_is(kind, 'application/x-www-form-urlencoded') {
 		if c.body_ready {
 			return FormValue{
 				value: find_form_value(c.cached_body, name)
@@ -120,7 +121,7 @@ pub fn (mut c Request) form_value(name string) !FormValue {
 			}
 		}
 	}
-	if form_media_is(kind, 'multipart/form-data') {
+	if ihttp.media_is(kind, 'multipart/form-data') {
 		form := c.form()!
 		return FormValue{
 			value: form.value(name)
@@ -222,9 +223,9 @@ pub fn (mut c Request) form() !Form {
 	mut form := &Form{}
 	if !isnil(c.raw) {
 		kind := c.header(.content_type)
-		if form_media_is(kind, 'multipart/form-data') {
+		if ihttp.media_is(kind, 'multipart/form-data') {
 			form = form_from_multipart(c.multipart()!)
-		} else if form_media_is(kind, 'application/x-www-form-urlencoded') {
+		} else if ihttp.media_is(kind, 'application/x-www-form-urlencoded') {
 			form = form_from_urlencoded(c.body_str()!)
 		} else if c.raw.body_length() != 0 {
 			return fail(
@@ -236,24 +237,6 @@ pub fn (mut c Request) form() !Form {
 	}
 	c.form_ptr = form
 	return *form
-}
-
-// form_media_is compares the media type of a `Content-Type` value without
-// allocating: the comparison stops at `;` and ignores ASCII case, the same way
-// `multipart_boundary` reads the header.
-fn form_media_is(content_type string, media string) bool {
-	mut end := content_type.len
-	semi := content_type.index_u8(`;`)
-	if semi >= 0 {
-		end = semi
-	}
-	for end > 0 && is_ows(content_type[end - 1]) {
-		end--
-	}
-	if end != media.len {
-		return false
-	}
-	return fold_eq(unsafe { content_type.str.vbytes(end) }, media)
 }
 
 // form_from_urlencoded parses an `application/x-www-form-urlencoded` body. A `+`

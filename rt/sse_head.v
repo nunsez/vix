@@ -2,6 +2,7 @@ module rt
 
 import strings
 import vix
+import vix.internal.bytes as vbytes
 
 // sse_head_owned returns the header the head writes itself that `name` spells,
 // or `none` when a caller may supply it. The framing and the type of a stream are
@@ -85,27 +86,16 @@ fn sse_head_line(mut out []u8, name string, value string) ! {
 	if name == '' {
 		return error('rt: sse_head header name must not be empty')
 	}
-	if has_line_break(name) {
+	if vbytes.has_line_break(name) {
 		return error('rt: sse_head header name carries a line break')
 	}
-	if has_line_break(value) {
+	if vbytes.has_line_break(value) {
 		return error("rt: sse_head header '${name}' carries a line break")
 	}
 	out << name.bytes()
 	out << ': '.bytes()
 	out << value.bytes()
 	out << '\r\n'.bytes()
-}
-
-// has_line_break reports whether a header name or value would end its line
-// early. `\r` and `\n` are the two bytes a head is split on.
-fn has_line_break(s string) bool {
-	for i in 0 .. s.len {
-		if s[i] == `\r` || s[i] == `\n` {
-			return true
-		}
-	}
-	return false
 }
 
 // status_phrase returns the reason phrase of a status code. The phrase is

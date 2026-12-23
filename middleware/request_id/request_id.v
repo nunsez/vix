@@ -1,6 +1,8 @@
 module request_id
 
 import vix
+import vix.internal.bytes as vbytes
+import vix.internal.http as ihttp
 import vix.uuidv7
 
 // RequestIdOpts configures the request id middleware. Every field has a default,
@@ -71,7 +73,7 @@ pub fn new(opts RequestIdOpts) vix.Middleware {
 // misconfiguration is not a response that silently carries no id. The probe
 // writes into a throwaway response, so the check costs nothing per request.
 fn check_header_name(name string) {
-	if !valid_header_name(name) {
+	if !ihttp.is_token(name) {
 		panic('vix.middleware.request_id: RequestIdOpts.header "${name}" is not an HTTP header name')
 	}
 	mut probe := vix.Response{}
@@ -96,28 +98,15 @@ fn inbound_id(raw []u8) string {
 	if raw.len == 0 || raw.len > max_id_len + 2 {
 		return ''
 	}
-	mut start := 0
-	mut end := raw.len
-	for start < end && is_trim_space(raw[start]) {
-		start++
-	}
-	for end > start && is_trim_space(raw[end - 1]) {
-		end--
-	}
-	if start >= end {
+	trimmed := vbytes.trim_space(raw)
+	if trimmed.len == 0 {
 		return ''
 	}
-	id := unsafe { reuse_data_as_string(raw[start..end]) }
+	id := unsafe { reuse_data_as_string(trimmed) }
 	if !valid_id(id) {
 		return ''
 	}
 	return id
-}
-
-// is_trim_space matches the bytes V's `trim_space` strips from a string.
-@[inline]
-fn is_trim_space(c u8) bool {
-	return c == ` ` || (c >= `\t` && c <= `\r`)
 }
 
 // valid_id accepts 1 to 128 printable ASCII bytes. A space would make the
@@ -133,27 +122,4 @@ fn valid_id(id string) bool {
 		}
 	}
 	return true
-}
-
-// valid_header_name accepts the token characters of RFC 9110, so a misconfigured
-// name cannot corrupt the response header block.
-fn valid_header_name(name string) bool {
-	if name == '' {
-		return false
-	}
-	for ch in name {
-		if !is_token_char(ch) {
-			return false
-		}
-	}
-	return true
-}
-
-// is_token_char reports whether `ch` may appear in an HTTP field name.
-@[inline]
-fn is_token_char(ch u8) bool {
-	return (ch >= `0` && ch <= `9`) || (ch >= `A` && ch <= `Z`)
-		|| (ch >= `a` && ch <= `z`) || ch == 33 || ch == 35 || ch == 36 || ch == 37
-		|| ch == 38 || ch == 39 || ch == 42 || ch == 43 || ch == 45 || ch == 46
-		|| ch == 94 || ch == 95 || ch == 96 || ch == 124 || ch == 126
 }

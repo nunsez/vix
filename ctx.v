@@ -3,6 +3,7 @@ module vix
 import strconv
 import strings
 import time
+import vix.internal.bytes as vbytes
 import vix.internal.heap as vheap
 
 // RawRequest is the adapter-owned request data borrowed for one request. The
@@ -486,13 +487,5 @@ fn is_trusted(addr NetAddr, trusted []TrustedNet) bool {
 // trim_ows copies a header value without the optional whitespace around it, which
 // a comma-separated list carries after every comma.
 fn trim_ows(raw []u8) string {
-	mut start := 0
-	mut end := raw.len
-	for start < end && (raw[start] == ` ` || raw[start] == `\t`) {
-		start++
-	}
-	for end > start && (raw[end - 1] == ` ` || raw[end - 1] == `\t`) {
-		end--
-	}
-	return raw[start..end].bytestr()
+	return vbytes.trim_ows(raw).bytestr()
 }

@@ -3,8 +3,8 @@ module csrf
 import crypto.rand
 import crypto.subtle
 import encoding.base64
-import strings
 import vix
+import vix.internal.http as ihttp
 import vix.middleware.session
 
 // session_key is the session entry the token is stored under. It is namespaced, so
@@ -141,21 +141,8 @@ fn is_safe(method vix.Method) bool {
 // media type up to `;`, ignoring ASCII case and trailing whitespace, the same way
 // the form parser does.
 fn is_form(content_type string) bool {
-	mut end := content_type.len
-	semi := content_type.index_u8(`;`)
-	if semi >= 0 {
-		end = semi
-	}
-	for end > 0 && (content_type[end - 1] == ` ` || content_type[end - 1] == `\t`) {
-		end--
-	}
-	value := content_type[..end]
-	return media_is(value, 'application/x-www-form-urlencoded')
-		|| media_is(value, 'multipart/form-data')
-}
-
-fn media_is(value string, media string) bool {
-	return value.len == media.len && strings.equal_fold(value, media)
+	return ihttp.media_is(content_type, 'application/x-www-form-urlencoded')
+		|| ihttp.media_is(content_type, 'multipart/form-data')
 }
 
 // new_token returns a fresh token. A token that cannot be generated is a panic, not a

@@ -1,6 +1,7 @@
 module kit
 
 import vix
+import vix.internal.http as ihttp
 
 const chunked_header = '${vix.HeaderName.transfer_encoding.str()}: chunked\r\n'
 const close_header = '${vix.HeaderName.connection.str()}: close\r\n'
@@ -267,33 +268,7 @@ pub fn resolve_content_type(headers []u8, preferred string, fallback string) str
 // has_header reports whether the raw block carries `name`, compared
 // case-insensitively.
 pub fn has_header(headers []u8, name string) bool {
-	mut at := 0
-	for at < headers.len {
-		mut end := at
-		for end + 1 < headers.len {
-			if headers[end] == `\r` && headers[end + 1] == `\n` {
-				break
-			}
-			end++
-		}
-		if end - at > name.len && headers[at + name.len] == `:` {
-			mut ok := true
-			for i in 0 .. name.len {
-				c := headers[at + i]
-				lowered := if c >= `A` && c <= `Z` { c + 32 } else { c }
-				n := if name[i] >= `A` && name[i] <= `Z` { name[i] + 32 } else { name[i] }
-				if lowered != n {
-					ok = false
-					break
-				}
-			}
-			if ok {
-				return true
-			}
-		}
-		at = end + 2
-	}
-	return false
+	return ihttp.has_header(headers, name)
 }
 
 // status_line returns the whole status line of a code the serializer knows as one

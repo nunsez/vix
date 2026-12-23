@@ -1,6 +1,8 @@
 module vix
 
 import strings
+import vix.internal.bytes as vbytes
+import vix.internal.http as ihttp
 
 // The response header block is a byte buffer of "Name: value\r\n" lines owned by
 // the adapter and reused across requests. A handler writes it through `c.resp`, and
@@ -82,8 +84,8 @@ pub fn (mut c Response) delete_header_custom(name string) {
 	mut at := 0
 	mut committed := 0
 	for at < c.headers.len {
-		end := header_line_end(c.headers, at)
-		if !header_name_matches(c.headers, at, end, name) {
+		end := ihttp.header_line_end(c.headers, at)
+		if !ihttp.header_name_matches(c.headers, at, end, name) {
 			line_len := end + 2 - at
 			if write != at {
 				unsafe {
@@ -137,15 +139,8 @@ pub fn (c &Response) header_values(name HeaderName) []string {
 // the bytes `Response.headers` holds, or `''`. A test reads a finished response
 // through this or through `TestResponse.header`.
 pub fn header_value(block []u8, name string) string {
-	mut at := 0
-	for at < block.len {
-		end := header_line_end(block, at)
-		if header_name_matches(block, at, end, name) {
-			return block[at + name.len + 1..end].bytestr().trim_space()
-		}
-		at = end + 2
-	}
-	return ''
+	value := ihttp.header_value(block, name) or { return '' }
+	return value.bytestr()
 }
 
 // header_values returns every value of `name` in a raw response header block, in
@@ -154,9 +149,9 @@ pub fn header_values(block []u8, name string) []string {
 	mut out := []string{}
 	mut at := 0
 	for at < block.len {
-		end := header_line_end(block, at)
-		if header_name_matches(block, at, end, name) {
-			out << block[at + name.len + 1..end].bytestr().trim_space()
+		end := ihttp.header_line_end(block, at)
+		if ihttp.header_name_matches(block, at, end, name) {
+			out << vbytes.trim_space(block[at + name.len + 1..end]).bytestr()
 		}
 		at = end + 2
 	}
@@ -178,7 +173,7 @@ fn (mut c Response) write_named_header(name HeaderName, value string, replace bo
 		return
 	}
 	raw := name.str()
-	if !valid_header_value(value) {
+	if vbytes.has_line_break(value) {
 		return error('response header "${raw}" contains a line break')
 	}
 	if name == .content_type {
@@ -194,7 +189,7 @@ fn (mut c Response) append_header_raw(name string, value string, replace bool) !
 	if name == '' {
 		return error('response header name is empty')
 	}
-	if !valid_response_header(name, value) {
+	if vbytes.has_line_break(name) || vbytes.has_line_break(value) {
 		return error('response header "${name}" contains a line break')
 	}
 	if transport_header(name) {
@@ -228,8 +223,8 @@ fn (mut c Response) replace_header(name string, value string) {
 	mut insert_at := 0
 	mut replace_committed := false
 	for at < c.headers.len {
-		end := header_line_end(c.headers, at)
-		if header_name_matches(c.headers, at, end, name) {
+		end := ihttp.header_line_end(c.headers, at)
+		if ihttp.header_name_matches(c.headers, at, end, name) {
 			if !found {
 				found = true
 				insert_at = write
@@ -300,51 +295,6 @@ fn write_header_line(mut out []u8, name string, value string) {
 		out.push_many(value.str, value.len)
 		out.push_many(c'\r\n', 2)
 	}
-}
-
-// header_line_end returns the offset of the CR of the line that starts at `at`.
-// The block is built by `write_header_line`, so a line always ends with CRLF; a
-// hand-written block that does not is read to its end.
-fn header_line_end(buf []u8, at int) int {
-	mut e := at
-	for e + 1 < buf.len {
-		if buf[e] == `\r` && buf[e + 1] == `\n` {
-			return e
-		}
-		e++
-	}
-	return buf.len
-}
-
-// header_name_matches reports whether the line `buf[at..end]` names `name`,
-// compared case-insensitively. The colon is what separates the name from the
-// value, so it is part of the check.
-fn header_name_matches(buf []u8, at int, end int, name string) bool {
-	if end - at < name.len + 1 || buf[at + name.len] != `:` {
-		return false
-	}
-	for i in 0 .. name.len {
-		c := buf[at + i]
-		lowered := if c >= `A` && c <= `Z` { c + 32 } else { c }
-		n := if name[i] >= `A` && name[i] <= `Z` { name[i] + 32 } else { name[i] }
-		if lowered != n {
-			return false
-		}
-	}
-	return true
-}
-
-// valid_response_header rejects a name or a value that contains a line break. A
-// `\r\n` in either one is response splitting, and this is the only place that
-// sees a header before it reaches the socket.
-fn valid_response_header(name string, value string) bool {
-	return !name.contains('\r') && !name.contains('\n') && valid_header_value(value)
-}
-
-// valid_header_value rejects a value that contains a line break. A header name
-// from `HeaderName` is a compile-time constant, so only the value needs the scan.
-fn valid_header_value(value string) bool {
-	return !value.contains('\r') && !value.contains('\n')
 }
 
 // transport_header reports whether the adapter owns the header, so a value a

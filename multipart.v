@@ -4,6 +4,7 @@ import io
 import os
 import strings
 import time
+import vix.internal.bytes as vbytes
 
 // Multipart is the parsed body of a `multipart/form-data` request, with the
 // parts in wire order. A handler reads it through `Request.multipart`:
@@ -237,7 +238,7 @@ fn multipart_boundary(content_type []u8) !string {
 		return multipart_error('the request has no Content-Type')
 	}
 	mut i := 0
-	for i < content_type.len && is_ows(content_type[i]) {
+	for i < content_type.len && vbytes.is_ows(content_type[i]) {
 		i++
 	}
 	media_start := i
@@ -245,7 +246,7 @@ fn multipart_boundary(content_type []u8) !string {
 		i++
 	}
 	mut media_end := i
-	for media_end > media_start && is_ows(content_type[media_end - 1]) {
+	for media_end > media_start && vbytes.is_ows(content_type[media_end - 1]) {
 		media_end--
 	}
 	if !fold_eq(unsafe { content_type[media_start..media_end] }, 'multipart/form-data') {
@@ -253,7 +254,7 @@ fn multipart_boundary(content_type []u8) !string {
 	}
 	for i < content_type.len {
 		i++ // the ';' that ends the previous entry
-		for i < content_type.len && is_ows(content_type[i]) {
+		for i < content_type.len && vbytes.is_ows(content_type[i]) {
 			i++
 		}
 		name_start := i
@@ -261,14 +262,14 @@ fn multipart_boundary(content_type []u8) !string {
 			i++
 		}
 		mut name_end := i
-		for name_end > name_start && is_ows(content_type[name_end - 1]) {
+		for name_end > name_start && vbytes.is_ows(content_type[name_end - 1]) {
 			name_end--
 		}
 		if i >= content_type.len || content_type[i] != `=` {
 			continue
 		}
 		i++
-		for i < content_type.len && is_ows(content_type[i]) {
+		for i < content_type.len && vbytes.is_ows(content_type[i]) {
 			i++
 		}
 		mut value_start := i
@@ -289,7 +290,7 @@ fn multipart_boundary(content_type []u8) !string {
 				i++
 			}
 			value_end = i
-			for value_end > value_start && is_ows(content_type[value_end - 1]) {
+			for value_end > value_start && vbytes.is_ows(content_type[value_end - 1]) {
 				value_end--
 			}
 		}
@@ -308,11 +309,6 @@ fn multipart_boundary(content_type []u8) !string {
 		return boundary
 	}
 	return multipart_error('the Content-Type has no boundary')
-}
-
-// is_ows reports whether `b` is optional whitespace in a header value.
-fn is_ows(b u8) bool {
-	return b == ` ` || b == `\t`
 }
 
 // MultipartParser walks a `multipart/form-data` body once and returns its parts
@@ -747,10 +743,10 @@ fn multipart_part_headers(raw []u8) !Part {
 		} else if fold_eq(key, 'content-type') {
 			mut value_start := line.value_start
 			mut value_end := line.value_end
-			for value_start < value_end && is_ows(raw[value_start]) {
+			for value_start < value_end && vbytes.is_ows(raw[value_start]) {
 				value_start++
 			}
-			for value_end > value_start && is_ows(raw[value_end - 1]) {
+			for value_end > value_start && vbytes.is_ows(raw[value_end - 1]) {
 				value_end--
 			}
 			content_type = unsafe { raw[value_start..value_end] }.bytestr()
@@ -784,11 +780,11 @@ fn multipart_disposition(value []u8) !Disposition {
 		i++
 	}
 	mut media_start := 0
-	for media_start < i && is_ows(value[media_start]) {
+	for media_start < i && vbytes.is_ows(value[media_start]) {
 		media_start++
 	}
 	mut media_end := i
-	for media_end > media_start && is_ows(value[media_end - 1]) {
+	for media_end > media_start && vbytes.is_ows(value[media_end - 1]) {
 		media_end--
 	}
 	if !fold_eq(unsafe { value[media_start..media_end] }, 'form-data') {
@@ -797,7 +793,7 @@ fn multipart_disposition(value []u8) !Disposition {
 	mut disposition := Disposition{}
 	for i < value.len {
 		i++ // the ';' that ends the previous entry
-		for i < value.len && is_ows(value[i]) {
+		for i < value.len && vbytes.is_ows(value[i]) {
 			i++
 		}
 		name_start := i
@@ -805,14 +801,14 @@ fn multipart_disposition(value []u8) !Disposition {
 			i++
 		}
 		mut name_end := i
-		for name_end > name_start && is_ows(value[name_end - 1]) {
+		for name_end > name_start && vbytes.is_ows(value[name_end - 1]) {
 			name_end--
 		}
 		if i >= value.len || value[i] != `=` {
 			continue
 		}
 		i++
-		for i < value.len && is_ows(value[i]) {
+		for i < value.len && vbytes.is_ows(value[i]) {
 			i++
 		}
 		mut param := ''
@@ -844,7 +840,7 @@ fn multipart_disposition(value []u8) !Disposition {
 				i++
 			}
 			mut param_end := i
-			for param_end > param_start && is_ows(value[param_end - 1]) {
+			for param_end > param_start && vbytes.is_ows(value[param_end - 1]) {
 				param_end--
 			}
 			param = unsafe { value[param_start..param_end] }.bytestr()

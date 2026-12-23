@@ -1,6 +1,7 @@
 module session
 
 import vix
+import vix.internal.http as ihttp
 
 // state_key is the request-state key the session is stored under. It is namespaced,
 // so a middleware of an application cannot collide with it by accident.
@@ -198,13 +199,7 @@ fn check_name(name string) {
 	if name == '' {
 		panic('vix.middleware.session: Opts.name must not be empty')
 	}
-	for b in name {
-		if (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`) {
-			continue
-		}
-		if "!#$%&'*+-.^_`|~".contains_u8(b) {
-			continue
-		}
+	if !ihttp.is_token(name) {
 		panic('vix.middleware.session: Opts.name "${name}" is not an HTTP cookie name')
 	}
 }

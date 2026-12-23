@@ -2,6 +2,8 @@ module gzip
 
 import compress.gzip as std_gzip
 import vix
+import vix.internal.bytes as vbytes
+import vix.internal.http as ihttp
 
 // min_size is the smallest body the middleware compresses. Gzip framing and the
 // header cost more than a small body saves, so a short answer is left as it is.
@@ -49,8 +51,10 @@ fn compress_response(mut c vix.Ctx) ! {
 	if status < 200 || status == 204 || status == 205 || status == 304 {
 		return
 	}
-	if has_nonempty_header(c.resp.headers, vix.HeaderName.content_encoding.str()) {
-		return
+	if value := ihttp.header_value(c.resp.headers, vix.HeaderName.content_encoding.str()) {
+		if value.len > 0 {
+			return
+		}
 	}
 	body_len := match c.resp.body {
 		vix.Text { c.resp.body.value.len }
@@ -79,7 +83,7 @@ fn compress_response(mut c vix.Ctx) ! {
 // adapter will write is worth compressing. An explicit header wins over the
 // builder's default, and both are inspected in place without copying.
 fn response_content_type_is_compressible(c &vix.Ctx) bool {
-	if value := header_value_bytes(c.resp.headers, vix.HeaderName.content_type.str()) {
+	if value := ihttp.header_value(c.resp.headers, vix.HeaderName.content_type.str()) {
 		if value.len > 0 {
 			return compressible(value)
 		}
@@ -94,50 +98,10 @@ fn response_content_type_is_compressible(c &vix.Ctx) bool {
 // compressible reports whether a media type is worth compressing. A binary or
 // already compressed type would grow, and gzip would spend CPU for nothing.
 fn compressible(content_type []u8) bool {
-	return has_prefix_ci(content_type, 'text/')
-		|| contains_ci(content_type, 'json') || contains_ci(content_type, 'javascript')
-		|| contains_ci(content_type, 'xml') || contains_ci(content_type, 'svg')
-}
-
-// has_prefix_ci compares a byte slice prefix ignoring ASCII case without allocating.
-fn has_prefix_ci(s []u8, lower_prefix string) bool {
-	if s.len < lower_prefix.len {
-		return false
-	}
-	for i in 0 .. lower_prefix.len {
-		if lower_byte(s[i]) != lower_prefix[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// contains_ci searches a byte slice for an ASCII-case-insensitive lowercase literal.
-fn contains_ci(s []u8, lower_lit string) bool {
-	if lower_lit.len > s.len {
-		return false
-	}
-	for i in 0 .. s.len - lower_lit.len + 1 {
-		mut ok := true
-		for k in 0 .. lower_lit.len {
-			if lower_byte(s[i + k]) != lower_lit[k] {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return true
-		}
-	}
-	return false
-}
-
-@[inline]
-fn lower_byte(ch u8) u8 {
-	if ch >= `A` && ch <= `Z` {
-		return ch + 32
-	}
-	return ch
+	return vbytes.has_prefix_fold(content_type, 'text/')
+		|| vbytes.contains_fold(content_type, 'json')
+		|| vbytes.contains_fold(content_type, 'javascript')
+		|| vbytes.contains_fold(content_type, 'xml') || vbytes.contains_fold(content_type, 'svg')
 }
 
 // add_vary adds `Accept-Encoding` to `Vary` unless the response already names
@@ -158,8 +122,8 @@ fn vary_allows_encoding(headers []u8) bool {
 	name := vix.HeaderName.vary.str()
 	mut at := 0
 	for at < headers.len {
-		end := header_line_end(headers, at)
-		if header_name_matches(headers, at, end, name) {
+		end := ihttp.header_line_end(headers, at)
+		if ihttp.header_name_matches(headers, at, end, name) {
 			value := headers[at + name.len + 1..end]
 			mut i := 0
 			for {
@@ -167,12 +131,11 @@ fn vary_allows_encoding(headers []u8) bool {
 				for stop < value.len && value[stop] != `,` {
 					stop++
 				}
-				token := trim_space_bytes(value[i..stop])
+				token := vbytes.trim_space(value[i..stop])
 				if token.len == 1 && token[0] == `*` {
 					return true
 				}
-				if token.len == 'accept-encoding'.len
-					&& bytes_equal_ci(token, 0, 'accept-encoding') {
+				if vbytes.equal_fold(token, 'accept-encoding') {
 					return true
 				}
 				if stop >= value.len {
@@ -184,74 +147,6 @@ fn vary_allows_encoding(headers []u8) bool {
 		at = end + 2
 	}
 	return false
-}
-
-// has_nonempty_header reports whether a response header exists with a non-empty
-// trimmed value, matching `Response.header(name) != ''` without allocating.
-fn has_nonempty_header(headers []u8, name string) bool {
-	value := header_value_bytes(headers, name) or { return false }
-	return value.len > 0
-}
-
-// header_value_bytes returns the first value of `name` in a raw response header
-// block, trimmed, as a slice into the block.
-fn header_value_bytes(headers []u8, name string) ?[]u8 {
-	mut at := 0
-	for at < headers.len {
-		end := header_line_end(headers, at)
-		if header_name_matches(headers, at, end, name) {
-			return trim_space_bytes(headers[at + name.len + 1..end])
-		}
-		at = end + 2
-	}
-	return none
-}
-
-// header_line_end returns the offset of the CR that ends the header line at `at`.
-fn header_line_end(headers []u8, at int) int {
-	mut end := at
-	for end + 1 < headers.len {
-		if headers[end] == `\r` && headers[end + 1] == `\n` {
-			return end
-		}
-		end++
-	}
-	return headers.len
-}
-
-// header_name_matches reports whether headers[at..end] names `name`,
-// case-insensitively and followed by a colon.
-fn header_name_matches(headers []u8, at int, end int, name string) bool {
-	if end - at < name.len + 1 || headers[at + name.len] != `:` {
-		return false
-	}
-	for i in 0 .. name.len {
-		c := headers[at + i]
-		lowered := if c >= `A` && c <= `Z` { c + 32 } else { c }
-		n := if name[i] >= `A` && name[i] <= `Z` { name[i] + 32 } else { name[i] }
-		if lowered != n {
-			return false
-		}
-	}
-	return true
-}
-
-// trim_space_bytes strips the bytes V's `trim_space` strips, as a slice.
-fn trim_space_bytes(raw []u8) []u8 {
-	mut start := 0
-	mut end := raw.len
-	for start < end && is_trim_space(raw[start]) {
-		start++
-	}
-	for end > start && is_trim_space(raw[end - 1]) {
-		end--
-	}
-	return raw[start..end]
-}
-
-@[inline]
-fn is_trim_space(c u8) bool {
-	return c == ` ` || (c >= `\t` && c <= `\r`)
 }
 
 // accepts_gzip reports whether an `Accept-Encoding` header allows gzip. It
@@ -310,8 +205,8 @@ fn accepts_gzip(header []u8) bool {
 			}
 			i++
 		}
-		if (end - start == 4 && bytes_equal_ci(header, start, 'gzip'))
-			|| (end - start == 6 && bytes_equal_ci(header, start, 'x-gzip')) {
+		if (end - start == 4 && vbytes.equal_fold(header[start..end], 'gzip'))
+			|| (end - start == 6 && vbytes.equal_fold(header[start..end], 'x-gzip')) {
 			return !q_zero
 		}
 		if end - start == 1 && header[start] == `*` {
@@ -319,20 +214,6 @@ fn accepts_gzip(header []u8) bool {
 		}
 	}
 	return star
-}
-
-// bytes_equal_ci compares header[start..start + lower_lit.len] with a lowercase
-// literal, ignoring ASCII case.
-fn bytes_equal_ci(header []u8, start int, lower_lit string) bool {
-	if start + lower_lit.len > header.len {
-		return false
-	}
-	for k in 0 .. lower_lit.len {
-		if lower_byte(header[start + k]) != lower_lit[k] {
-			return false
-		}
-	}
-	return true
 }
 
 // is_q_zero matches "0", "0.", "0.0", "0.00" and "0.000": only an exact zero

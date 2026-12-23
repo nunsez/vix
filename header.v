@@ -1,5 +1,7 @@
 module vix
 
+import vix.internal.bytes as vbytes
+
 // Header parsing primitives: they work on raw bytes and know nothing about
 // `Ctx`, so they can be tested without building a request. The file also owns
 // `HeaderName`, the naming table of the header API.
@@ -155,23 +157,7 @@ fn next_header_line(raw []u8, start int) ?HeaderLine {
 // fold_eq compares raw ASCII header-name bytes with a name case-insensitively,
 // allocating nothing. Only `A`–`Z` are folded; header names are ASCII tokens.
 fn fold_eq(raw []u8, name string) bool {
-	if raw.len != name.len {
-		return false
-	}
-	for i in 0 .. raw.len {
-		mut b := raw[i]
-		if b >= `A` && b <= `Z` {
-			b += 32
-		}
-		mut n := name[i]
-		if n >= `A` && n <= `Z` {
-			n += 32
-		}
-		if b != n {
-			return false
-		}
-	}
-	return true
+	return vbytes.equal_fold(raw, name)
 }
 
 // split_headers appends one `HeaderKV` per `Name: value` line of a raw header
