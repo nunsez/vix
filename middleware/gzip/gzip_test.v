@@ -8,6 +8,19 @@ import vix.test
 // GzipState is the application struct the middleware tests hand to `vix.new`.
 struct GzipState {}
 
+// GzipVaryCase is one existing Vary value that already covers gzip, so the
+// middleware must leave it as the only value.
+struct GzipVaryCase {
+	path  string
+	value string
+}
+
+const gzip_vary_cases = [
+	GzipVaryCase{'/vary-whitespace', 'Origin ,\tAccept-Encoding'},
+	GzipVaryCase{'/vary-star-list', 'Origin, *'},
+	GzipVaryCase{'/vary-empty-token', 'Origin,,Accept-Encoding'},
+]
+
 // gzip_app builds an application with the middleware installed globally and
 // routes for a large body, a small body, an already encoded body, a stream and
 // an existing Vary header.
@@ -46,6 +59,39 @@ fn gzip_app() !&vix.App {
 		r.get('/vary-star', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
 			c.resp.set_header(.vary, '*')!
+		})!
+		r.get('/vary-list', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.vary, 'Origin, accept-encoding')!
+		})!
+		r.get('/vary-multi', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.append_header(.vary, 'Origin')!
+			c.resp.append_header(.vary, 'Accept-Encoding')!
+		})!
+		r.get('/vary-whitespace', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.vary, 'Origin ,\tAccept-Encoding')!
+		})!
+		r.get('/vary-star-list', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.vary, 'Origin, *')!
+		})!
+		r.get('/vary-empty-token', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.vary, 'Origin,,Accept-Encoding')!
+		})!
+		r.get('/json-case', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.content_type, 'APPLICATION/JSON')!
+		})!
+		r.get('/json-padded', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.content_type, '  APPLICATION/JSON  ')!
+		})!
+		r.get('/encoded-empty', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+			c.resp.set_header(.content_encoding, '')!
 		})!
 		r.get('/binary', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
@@ -184,6 +230,54 @@ fn test_gzip_does_not_add_vary_after_a_star() {
 	values := r.header_values(.vary)
 	assert values.len == 1, 'expected one Vary value, got ${values}'
 	assert values[0] == '*'
+}
+
+fn test_gzip_finds_accept_encoding_in_a_vary_list() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/vary-list')
+	values := r.header_values(.vary)
+	assert values.len == 1, 'expected one Vary value, got ${values}'
+	assert values[0] == 'Origin, accept-encoding'
+}
+
+fn test_gzip_finds_accept_encoding_in_a_repeated_vary_header() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/vary-multi')
+	values := r.header_values(.vary)
+	assert values.len == 2, 'expected two Vary values, got ${values}'
+	assert values[0] == 'Origin'
+	assert values[1] == 'Accept-Encoding'
+}
+
+fn test_gzip_checks_an_explicit_content_type_case_insensitively() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/json-case')
+	assert r.header(.content_encoding) == 'gzip'
+	padded := client.header(.accept_encoding, 'gzip').get('/json-padded')
+	assert padded.header(.content_encoding) == 'gzip'
+}
+
+@[assert_continues]
+fn test_gzip_keeps_vary_lists_that_already_allow_encoding() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	for c in gzip_vary_cases {
+		r := client.header(.accept_encoding, 'gzip').get(c.path)
+		values := r.header_values(.vary)
+		assert values.len == 1, '${c.path}: expected one Vary value, got ${values}'
+		assert values[0] == c.value, '${c.path}: expected "${c.value}", got "${values[0]}"'
+	}
+}
+
+fn test_gzip_compresses_when_content_encoding_is_empty() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	r := client.header(.accept_encoding, 'gzip').get('/encoded-empty')
+	assert r.header(.content_encoding) == 'gzip'
+	assert r.header(.vary).contains('Accept-Encoding')
 }
 
 fn test_gzip_does_not_copy_a_text_body() {

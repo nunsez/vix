@@ -29,20 +29,35 @@ fn test_gzip_text_body_bench() {
 		r.get('/large', fn [body] (mut c vix.Ctx) ! {
 			c.resp.text(body)
 		})!
+		r.get('/large-vary', fn [body] (mut c vix.Ctx) ! {
+			c.resp.text(body)
+			c.resp.set_header(.content_type, 'text/plain; charset=utf-8')!
+			c.resp.set_header(.vary, 'Origin')!
+		})!
 	})!
 	mut client := test.new(app)
 	client.header(.accept_encoding, 'gzip').get('/large')
+	client.get('/large-vary')
 	for pass in 1 .. 3 {
-		before := gc_heap_usage().total_bytes
-		start := time.sys_mono_now()
+		mut before := gc_heap_usage().total_bytes
+		mut start := time.sys_mono_now()
 		mut sink := 0
 		for _ in 0 .. gzip_bench_iters {
 			sink += client.header(.accept_encoding, 'gzip').get('/large').text().len
 		}
-		elapsed := time.sys_mono_now() - start
-		after := gc_heap_usage().total_bytes
+		mut elapsed := time.sys_mono_now() - start
+		mut after := gc_heap_usage().total_bytes
 		per_op := f64(elapsed) / gzip_bench_iters
 		bytes := f64(after - before) / gzip_bench_iters
 		println('pass ${pass}: gzip text ${per_op:.0f} ns/op, ${bytes:.0f} B/op (sink ${sink})')
+		before = gc_heap_usage().total_bytes
+		start = time.sys_mono_now()
+		mut vary_sink := 0
+		for _ in 0 .. gzip_bench_iters {
+			vary_sink += client.get('/large-vary').text().len
+		}
+		elapsed = time.sys_mono_now() - start
+		after = gc_heap_usage().total_bytes
+		println('pass ${pass}: gzip vary+content-type ${f64(elapsed) / gzip_bench_iters:.0f} ns/op, ${f64(after - before) / gzip_bench_iters:.0f} B/op (sink ${vary_sink})')
 	}
 }
