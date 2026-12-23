@@ -174,8 +174,8 @@ A benchmark lives in one of three places, and which one is decided by what it ne
 - **A manual harness** — a directory under `benchmarks/` with its own runner, README and, when it
   has one, its own check. It measures against an external driver or another host, so it is not a
   program `v make.vsh bench` can run and not a row it should fail on: `bench_programs` lists the
-  programs explicitly and a directory is never part of it. `benchmarks/http_arena/` is the one
-  that exists.
+  programs explicitly and a directory is never part of it. The HttpArena harness lives in the
+  HttpArena repository, not here.
 
 A benchmark measures its table twice and reports the second pass: the first pass pays for the
 CPU frequency ramp, which is worth 2x on a row that costs nanoseconds (E93).
