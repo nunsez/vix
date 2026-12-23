@@ -3,8 +3,8 @@ module main
 // The `json` profile's document work, measured without a socket: reads a
 // directory of `.raw` requests (HttpArena's corpus), runs every body through the
 // same parse, reorder and encode the route uses, and prints the throughput of
-// each phase. Without a directory argument it measures the dataset body instead,
-// so `v make.vsh bench` can run it without the corpus.
+// each phase. Without a directory argument it measures a built-in sample body
+// instead, so `v make.vsh bench` can run it without the corpus.
 //
 // It exists because the profile's number on the board is a mix of this and the
 // transport, and a change to the parser needs a number of its own. Best of
@@ -17,6 +17,10 @@ import vix.jsondoc
 
 // bench_rounds is how many times each phase runs; the fastest round is reported.
 const bench_rounds = 15
+
+// default_body is a small JSON document with nested objects, arrays and mixed
+// scalar values, used when no corpus directory is given.
+const default_body = '[{"id":1,"name":"Alpha Widget","category":"electronics","price":328,"quantity":15,"active":true,"tags":["sale","heavy-duty","popular"],"rating":{"score":48,"count":53}},{"id":2,"name":"Pro Valve","category":"tools","price":347,"quantity":95,"active":false,"tags":["fast","new"],"rating":{"score":15,"count":259}}]'
 
 fn main() {
 	bodies, total := bench_bodies(os.args) or {
@@ -42,8 +46,7 @@ fn bench_bodies(args []string) !([][]u8, int) {
 	if args.len > 1 {
 		return bench_corpus(args[1])!
 	}
-	raw := os.read_file('benchmarks/http_arena/data/dataset.json')!
-	body := raw.bytes()
+	body := default_body.bytes()
 	mut bodies := [][]u8{}
 	bodies << body
 	return bodies, body.len
