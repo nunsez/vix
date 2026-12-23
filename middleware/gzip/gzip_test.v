@@ -25,8 +25,8 @@ const gzip_vary_cases = [
 // routes for a large body, a small body, an already encoded body, a stream and
 // an existing Vary header.
 fn gzip_app() !&vix.App {
-	app := vix.new(&GzipState{})
-	app.use(new())
+	mut app := vix.new(&GzipState{})
+	app.use(new(mut app))
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/large', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
@@ -286,8 +286,8 @@ fn test_gzip_does_not_copy_a_text_body() {
 		raw[i] = u8((i * 73 + 41) % 256)
 	}
 	body := raw.bytestr()
-	app := vix.new(&GzipState{})
-	app.use(new())
+	mut app := vix.new(&GzipState{})
+	app.use(new(mut app))
 	app.routes(fn [body] (mut r vix.Router) ! {
 		r.get('/large', fn [body] (mut c vix.Ctx) ! {
 			c.resp.text(body)
@@ -317,7 +317,11 @@ fn test_gzip_does_not_copy_a_text_body() {
 	after_bytes := gc_heap_usage().total_bytes
 	text_alloc := after_text - before
 	bytes_alloc := after_bytes - after_text
-	assert text_alloc <= bytes_alloc, 'the text body allocated more than a bytes body: text ${text_alloc} B vs bytes ${bytes_alloc} B'
+	// The two paths differ by the response buffer capacity and the allocator's
+	// growth steps, which is a small per-request noise next to the 1024 B body a
+	// copy would add. A quarter of the body per request still catches that copy.
+	noise := 100 * (raw.len / 4)
+	assert text_alloc <= bytes_alloc + noise, 'the text body allocated more than a bytes body: text ${text_alloc} B vs bytes ${bytes_alloc} B'
 }
 
 fn test_gzip_compresses_a_bytes_body() {
@@ -330,4 +334,57 @@ fn test_gzip_compresses_a_bytes_body() {
 	assert r.raw().body is vix.Text, 'snapshot materializes the bytes body'
 	plain := std_gzip.decompress(r.body()) or { panic(err.msg()) }
 	assert plain.bytestr() == 'a'.repeat(400)
+}
+
+fn test_gzip_reuses_scratch_across_requests() {
+	mut app := vix.new(&GzipState{})
+	app.use(new(mut app, level: 1))
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/short', fn (mut c vix.Ctx) ! {
+			c.resp.text('a'.repeat(400))
+		})!
+		r.get('/long', fn (mut c vix.Ctx) ! {
+			c.resp.text('b'.repeat(2000))
+		})!
+	})!
+	mut client := test.new(app)
+	cases := [GzipVaryCase{'/short', 'a'.repeat(400)}, GzipVaryCase{'/long', 'b'.repeat(2000)}]
+	for _ in 0 .. 3 {
+		for c in cases {
+			r := client.header(.accept_encoding, 'gzip').get(c.path)
+			assert r.status() == 200, '${c.path}: expected 200, got ${r.status()}'
+			assert r.header(.content_encoding) == 'gzip', '${c.path}: expected gzip, got "${r.header(.content_encoding)}"'
+			plain := std_gzip.decompress(r.body()) or { panic(err.msg()) }
+			assert plain.bytestr() == c.value, '${c.path}: the decompressed body does not match'
+		}
+	}
+}
+
+fn test_gzip_rejects_an_invalid_level() {
+	mut panicked := false
+	panics(&panicked, fn () {
+		mut app := vix.new(&GzipState{})
+		_ := new(mut app, level: 10)
+	})
+	assert panicked, 'expected a panic for a level above 9'
+	mut negative := false
+	panics(&negative, fn () {
+		mut app := vix.new(&GzipState{})
+		_ := new(mut app, level: -1)
+	})
+	assert negative, 'expected a panic for a negative level'
+}
+
+// panics reports whether `f` panicked. `recover()` must be called directly in a
+// defer block, and a function that recovers returns the zero value of its result
+// type, so the answer travels through a pointer.
+fn panics(out &bool, f fn ()) {
+	defer {
+		if _ := recover() {
+			unsafe {
+				*out = true
+			}
+		}
+	}
+	f()
 }

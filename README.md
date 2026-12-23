@@ -353,12 +353,15 @@ generator the middleware uses if you need ids of your own.
 when the client accepts gzip, sets `Content-Encoding: gzip`, and adds `Vary: Accept-Encoding`
 to a compressible response. A body under 256 bytes, a file or stream body, and a response that
 already carries `Content-Encoding` are left alone. The middleware honours q-values, so
-`gzip;q=0` refuses compression and `*` grants it:
+`gzip;q=0` refuses compression and `*` grants it. `gzip.new` registers a reusable compressor
+per request slot through `App.scratch`, so it takes `mut app`; `level:` selects the DEFLATE
+level from 0 to 9 and defaults to 6:
 
 ```v
 import vix.middleware.gzip
 
-app.use(gzip.new())
+mut app := vix.new(&State{})
+app.use(gzip.new(mut app))
 ```
 
 ## Sessions

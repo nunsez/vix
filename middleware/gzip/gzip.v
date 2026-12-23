@@ -1,6 +1,7 @@
 module gzip
 
-import compress.gzip as std_gzip
+import compress.deflate
+import hash.crc32
 import vix
 import vix.internal.bytes as vbytes
 import vix.internal.http as ihttp
@@ -8,6 +9,28 @@ import vix.internal.http as ihttp
 // min_size is the smallest body the middleware compresses. Gzip framing and the
 // header cost more than a small body saves, so a short answer is left as it is.
 const min_size = 256
+
+// GzipOpts configures the gzip middleware. Every field has a default, so
+// `new(mut app)` is the common call and a caller names only the fields it
+// changes.
+@[params]
+pub struct GzipOpts {
+pub:
+	// level is the DEFLATE compression level from 0 (stored, no compression) to
+	// 9 (most effort), with the same meaning as zlib's. Six is the default.
+	level int = 6
+}
+
+// CompressorScratch is one request slot's reusable compressor. The DEFLATE
+// tables survive from one request to the next; compress_raw resets the stream
+// state itself, so reset only has to satisfy the scratch contract.
+struct CompressorScratch {
+mut:
+	compressor &deflate.Compressor = unsafe { nil }
+}
+
+fn (mut s CompressorScratch) reset() {
+}
 
 // new returns a middleware that compresses a text response with gzip when the
 // client accepts gzip, and leaves the response alone otherwise.
@@ -18,6 +41,11 @@ const min_size = 256
 // `Content-Encoding: gzip`. It compresses every eligible response on every
 // request and keeps no copy, so a cached body is never served in place of the
 // current one.
+//
+// `app` registers the middleware's per-request scratch: the compressor tables
+// are reused across requests, one slot per concurrent request. The returned
+// middleware belongs to that application and must be installed on it. `level`
+// selects the DEFLATE compression level from 0 to 9 and defaults to 6.
 //
 // A body shorter than 256 bytes is not compressed, because gzip would make it
 // larger. Only a compressible content type (`text/*`, JSON, JavaScript, XML,
@@ -30,23 +58,41 @@ const min_size = 256
 // Installed with `App.use`, the middleware covers every request; installed on a
 // group, only the group's matched routes.
 //
-//	app := vix.new(&State{})
-//	app.use(gzip.new())
+//	mut app := vix.new(&State{})
+//	app.use(gzip.new(mut app))
 //	app.group('/json', fn (mut g vix.Group) ! {
-//		g.use(gzip.new())
+//		g.use(gzip.new(mut app))
 //		g.get('/{count}', json_route(state))!
 //	})!
-pub fn new() vix.Middleware {
-	return fn (next vix.Handler) vix.Handler {
-		return fn [next] (mut c vix.Ctx) ! {
+pub fn new(mut app vix.App, opts GzipOpts) vix.Middleware {
+	level := opts.level
+	if level < 0 || level > 9 {
+		panic('vix.middleware.gzip: GzipOpts.level must be in 0..9, got ${level}')
+	}
+	key := app.scratch[CompressorScratch](
+		factory: fn [level] () vix.Resettable {
+			return &CompressorScratch{
+				compressor: deflate.new_compressor(level) or {
+					panic('vix.middleware.gzip: cannot create a compressor: ${err.msg()}')
+				}
+			}
+		}
+	)
+	xfl := match level {
+		9 { u8(2) }
+		1 { u8(4) }
+		else { u8(0) }
+	}
+	return fn [key, xfl] (next vix.Handler) vix.Handler {
+		return fn [key, xfl, next] (mut c vix.Ctx) ! {
 			next(mut c)!
-			compress_response(mut c)!
+			compress_response(mut c, key, xfl)!
 		}
 	}
 }
 
 // compress_response applies the middleware's rules to the finished response.
-fn compress_response(mut c vix.Ctx) ! {
+fn compress_response(mut c vix.Ctx, key vix.ScratchKey, xfl u8) ! {
 	status := c.resp.status
 	if status < 200 || status == 204 || status == 205 || status == 304 {
 		return
@@ -73,10 +119,42 @@ fn compress_response(mut c vix.Ctx) ! {
 		vix.Bytes { c.resp.body_buf }
 		else { return }
 	}
-	compressed := std_gzip.compress(raw) or { return }
-	c.resp.body_buf = compressed
+	mut scratch := c.scratch[CompressorScratch](key)
+	payload := scratch.compressor.compress_raw(raw) or { return }
+	// The trailer covers the uncompressed bytes, and for a Bytes body `raw` is
+	// a view into body_buf, which is cleared below to hold the compressed answer.
+	crc := crc32.sum(raw)
+	plain_len := u32(raw.len)
+	c.resp.body_buf.clear()
+	append_gzip_header(mut c.resp.body_buf, xfl)
+	c.resp.body_buf << payload
+	append_u32_le(mut c.resp.body_buf, crc)
+	append_u32_le(mut c.resp.body_buf, plain_len)
 	c.resp.body = vix.Bytes{}
 	c.resp.set_header(.content_encoding, 'gzip')!
+}
+
+// append_gzip_header writes the 10-byte RFC 1952 header with no optional
+// fields. XFL is 2 for level 9 and 4 for level 1, as zlib writes it.
+fn append_gzip_header(mut out []u8, xfl u8) {
+	out << u8(0x1f)
+	out << u8(0x8b)
+	out << u8(0x08)
+	out << u8(0x00)
+	out << u8(0x00)
+	out << u8(0x00)
+	out << u8(0x00)
+	out << u8(0x00)
+	out << xfl
+	out << u8(0xff)
+}
+
+// append_u32_le appends v in little-endian order.
+fn append_u32_le(mut out []u8, v u32) {
+	out << u8(v & 0xff)
+	out << u8((v >> 8) & 0xff)
+	out << u8((v >> 16) & 0xff)
+	out << u8((v >> 24) & 0xff)
 }
 
 // response_content_type_is_compressible reports whether the content type the

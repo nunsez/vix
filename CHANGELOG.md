@@ -11,6 +11,10 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Added
 
+- **`vix.middleware.gzip` reuses its compressor.** `gzip.new(mut app, level: 6)` registers a
+  per-request compressor slot through `App.scratch`, accepts a DEFLATE level from 0 to 9, and
+  writes the compressed body into the response's reusable buffer. The middleware signature
+  changes from `gzip.new()` to `gzip.new(mut app)`.
 - **`Request.body_i64`.** Parses the request body strictly as a signed 64-bit integer,
   ignoring surrounding ASCII whitespace; a malformed or overflowing body is a `400
   invalid_body`. A buffered body is parsed in place and a streamed one is scanned under the
