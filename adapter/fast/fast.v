@@ -2,11 +2,12 @@ module fast
 
 import fasthttp
 import net
-import strconv
 import sync
 import time
 import vix
 import vix.adapter.kit
+import vix.internal.addr as vaddr
+import vix.internal.bytes as vbytes
 import vix.url
 
 const err_prefix = 'vix/fast: '
@@ -158,22 +159,7 @@ fn peer_addr(fd int) string {
 		return ''
 	}
 	addr := net.peer_addr_from_socket_handle(fd) or { return '' }
-	rendered := addr.str()
-	if rendered.starts_with('[') {
-		end := rendered.index_u8(`]`)
-		if end < 0 {
-			return ''
-		}
-		bracketed := rendered[1..end]
-		zone := bracketed.index_u8(`%`)
-		return if zone > 0 { bracketed[..zone] } else { bracketed }
-	}
-	// The port is always last, so the last colon separates it from the literal.
-	colon := rendered.last_index_u8(`:`)
-	if colon < 0 {
-		return ''
-	}
-	return rendered[..colon]
+	return vaddr.bare_peer_host(addr.str())
 }
 
 // run builds the fasthttp server from the resolved options and blocks until it
@@ -452,7 +438,7 @@ fn chunked_request(headers []u8) bool {
 	for at < headers.len {
 		end := line_end(headers, at)
 		colon := index_byte(headers[at..end], `:`)
-		if colon > 0 && ci_eq(headers[at..at + colon], 'transfer-encoding') {
+		if colon > 0 && vbytes.equal_fold(headers[at..at + colon], 'transfer-encoding') {
 			return true
 		}
 		at = end + 1
@@ -538,22 +524,6 @@ fn line_end(raw []u8, from int) int {
 	return raw.len
 }
 
-// ci_eq compares ASCII bytes with a name case-insensitively, without allocating
-// the string a lower-cased comparison would need.
-fn ci_eq(raw []u8, name string) bool {
-	if raw.len != name.len {
-		return false
-	}
-	for i in 0 .. raw.len {
-		c := raw[i]
-		lowered := if c >= `A` && c <= `Z` { c + 32 } else { c }
-		if lowered != name[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // index_byte returns the offset of `b` in `raw`, or -1 when it is absent. The
 // loop is by index: an element-wise `for b in raw` over `[]u8` is an order of
 // magnitude slower on V 0.5.3.
@@ -584,30 +554,8 @@ fn parse_addr(addr string) !(string, int) {
 	if addr == '' {
 		return error('${err_prefix}no listen address; call App.listen or set VIX_ADDR')
 	}
-	mut host := ''
-	mut port_text := ''
-	if addr.starts_with('[') {
-		end := addr.index(']') or {
-			return error('${err_prefix}cannot parse listen address "${addr}"')
-		}
-		host = addr[1..end]
-		rest := addr[end + 1..]
-		if !rest.starts_with(':') {
-			return error('${err_prefix}cannot parse listen address "${addr}"')
-		}
-		port_text = rest[1..]
-	} else {
-		at := addr.last_index(':') or {
-			return error('${err_prefix}cannot parse listen address "${addr}"')
-		}
-		host = addr[..at]
-		port_text = addr[at + 1..]
-	}
-	port := strconv.parse_int(port_text, 10, 32) or {
-		return error('${err_prefix}cannot parse the port of "${addr}"')
-	}
-	if port <= 0 || port > 65535 {
-		return error('${err_prefix}the port of "${addr}" is out of range')
+	host, port := vaddr.split_listen_addr(addr) or {
+		return error('${err_prefix}${err.msg()}')
 	}
 	return host, port
 }

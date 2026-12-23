@@ -3,12 +3,12 @@ module viper
 import hub
 import net
 import runtime
-import strconv
 import sync
 import sync.stdatomic
 import time
 import vix
 import vix.adapter.kit
+import vix.internal.addr as vaddr
 
 const err_prefix = 'vix/viper: '
 
@@ -284,30 +284,8 @@ fn listen(addr string) !&net.TcpListener {
 // last, so the last colon separates it; a bracketed host is an IPv6 literal and
 // its brackets are dropped.
 fn split_addr(addr string) !(string, int) {
-	mut host := ''
-	mut port_text := ''
-	if addr.starts_with('[') {
-		end := addr.index(']') or {
-			return error('${err_prefix}cannot parse listen address "${addr}"')
-		}
-		host = addr[1..end]
-		rest := addr[end + 1..]
-		if !rest.starts_with(':') {
-			return error('${err_prefix}cannot parse listen address "${addr}"')
-		}
-		port_text = rest[1..]
-	} else {
-		at := addr.last_index(':') or {
-			return error('${err_prefix}cannot parse listen address "${addr}"')
-		}
-		host = addr[..at]
-		port_text = addr[at + 1..]
-	}
-	port := strconv.parse_int(port_text, 10, 32) or {
-		return error('${err_prefix}cannot parse the port of "${addr}"')
-	}
-	if port <= 0 || port > 65535 {
-		return error('${err_prefix}the port of "${addr}" is out of range')
+	host, port := vaddr.split_listen_addr(addr) or {
+		return error('${err_prefix}${err.msg()}')
 	}
 	return host, port
 }

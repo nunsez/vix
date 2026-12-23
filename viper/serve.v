@@ -3,6 +3,7 @@ module viper
 import net
 import vix
 import vix.adapter.kit
+import vix.internal.addr as vaddr
 
 // ConnState is the request a connection fills. It lives on the heap because the
 // context keeps a pointer to it for the duration of the handler call.
@@ -34,19 +35,5 @@ fn write_error(mut out []u8, err vix.HttpError, date string) {
 // it: a proxy is named by a routable address.
 fn peer_addr(conn &net.TcpConn) string {
 	addr := conn.peer_addr() or { return '' }
-	rendered := addr.str()
-	if rendered.starts_with('[') {
-		end := rendered.index_u8(`]`)
-		if end < 0 {
-			return ''
-		}
-		bracketed := rendered[1..end]
-		zone := bracketed.index_u8(`%`)
-		return if zone > 0 { bracketed[..zone] } else { bracketed }
-	}
-	colon := rendered.last_index_u8(`:`)
-	if colon < 0 {
-		return ''
-	}
-	return rendered[..colon]
+	return vaddr.bare_peer_host(addr.str())
 }
