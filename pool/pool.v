@@ -1,8 +1,8 @@
 module pool
 
-import runtime
 import sync.stdatomic
 import time
+import vix.internal.cpu
 
 // err_prefix is the prefix of every message the package writes, so a log line names
 // where it came from.
@@ -53,7 +53,7 @@ mut:
 //		mailer.send_welcome(user)!
 //	})!
 pub fn new(opts PoolOpts) !&Pool {
-	workers := if opts.workers == 0 { runtime.nr_cpus() } else { opts.workers }
+	workers := if opts.workers == 0 { cpu.available_cpus() } else { opts.workers }
 	if workers < 0 {
 		return error('${err_prefix}PoolOpts.workers must not be negative, got ${opts.workers}')
 	}

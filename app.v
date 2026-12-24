@@ -4,6 +4,7 @@ import os
 import sync
 import sync.stdatomic
 import time
+import vix.internal.cpu
 import vix.pool
 
 // drain_poll_interval is how often a shutdown wait asks whether the last request
@@ -435,6 +436,7 @@ pub fn (mut a App) run(server Server) ! {
 	a.opts.multipart = a.multipart
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
 	a.opts.body_buffer_max = a.opts.body_buffer_limit()
+	a.opts.workers = if a.opts.workers == 0 { cpu.available_cpus() } else { a.opts.workers }
 	a.env = a.opts.env or { Env.dev }
 	if !isnil(a.hub_loop) && a.hub_auto && !isnil(a.hub_resize) {
 		a.hub_resize(a.hub_loop, a.opts.workers) or { return err }

@@ -40,6 +40,13 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   of a plain error that rendered as a 500. `Request.form_str` is the permissive single-field
   read, while `form_value` keeps an absent field (`none`) apart from an empty one (`some('')`).
 
+### Fixed
+
+- **Default worker count respects the process affinity mask.** On Linux a zero worker count
+  now resolves from `sched_getaffinity`, so `taskset` and a container cpuset do not
+  oversubscribe the allowed CPUs; `App.run` resolves the count once for the hub pool and the
+  adapter.
+
 ## [0.3.1] - 2026-12-19
 
 ### Fixed

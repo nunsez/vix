@@ -1,8 +1,8 @@
 module hub
 
-import runtime
 import sync.stdatomic
 import time
+import vix.internal.cpu
 
 // Pool is a set of independent hub loops in one process. A connection is
 // assigned to one loop and stays there; the loops share no backend, wake pipe,
@@ -19,7 +19,7 @@ mut:
 }
 
 // new_pool creates a pool with `opts.workers` independent loops. A worker count
-// of zero resolves to one loop per CPU and a negative count is an error. Each
+// of zero resolves to one loop per available CPU and a negative count is an error. Each
 // loop is created with the same options, including the clock and connection
 // limits.
 pub fn new_pool(opts HubOpts) !&Pool {
@@ -33,12 +33,12 @@ pub fn new_pool(opts HubOpts) !&Pool {
 }
 
 // resize replaces the pool's loops with `workers` loops. It is only valid before
-// `run` starts the pool; a zero count resolves to one loop per CPU. A running
+// `run` starts the pool; a zero count resolves to one loop per available CPU. A running
 // pool refuses the change, because connections already own their loop and their
 // registration ids.
 pub fn (mut p Pool) resize(workers int) ! {
 	count := if workers == 0 {
-		runtime.nr_cpus()
+		cpu.available_cpus()
 	} else {
 		workers
 	}

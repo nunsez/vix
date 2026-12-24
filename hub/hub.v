@@ -42,8 +42,9 @@ pub mut:
 	// handle after close.
 	on_conn_close fn (conn Conn) = unsafe { nil }
 	// workers is the number of event loops a pool created with `new_pool` starts.
-	// Zero resolves to one loop per CPU. A single `Hub` created with `new` always
-	// has one loop and ignores this field.
+	// Zero resolves to one loop per available CPU; on Linux that is the process
+	// affinity mask, so a container cpuset is respected. A single `Hub` created
+	// with `new` always has one loop and ignores this field.
 	workers int
 }
 

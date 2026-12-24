@@ -297,7 +297,7 @@ The hub's numbers: 10 000 connections on one loop deliver 20 000 events/s at 66 
 with a publish p99 of 235 µs (E163), and 1 000 SSE subscribers cost 20.5 µs at p99 to enqueue
 one event (E168). At those counts a thread per connection is a resident stack per connection and
 a thread the collector stops for every collection. `app.hub()` creates a pool with one loop per
-CPU by default and resizes it to the configured worker count when the app runs; pass
+available CPU by default and resizes it to the configured worker count when the app runs; pass
 `app.hub(hub.HubOpts{workers: 1})` to keep a single loop. With `viper` the pool's loops are the
 HTTP workers too, so WebSockets share the same event loops as requests instead of adding a
 second set of threads. `ws.new(on_message: ...)` keeps a connection on the worker that served

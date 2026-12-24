@@ -35,7 +35,7 @@ fn hub_resize(handle voidptr, workers int) ! {
 // one the first call made and ignores its options, because the first options are
 // the ones the pool was built with. The pool starts with `run`, not here, so an
 // application that never runs can still create it. A zero worker count starts
-// one loop per CPU; pass `workers: 1` for a single loop.
+// one loop per available CPU; pass `workers: 1` for a single loop.
 pub fn (mut a App) hub(opts hub.HubOpts) !&hub.Pool {
 	if !isnil(a.hub_loop) {
 		return unsafe { &hub.Pool(a.hub_loop) }

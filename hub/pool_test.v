@@ -2,8 +2,8 @@ module hub
 
 import net
 import os
-import runtime
 import time
+import vix.internal.cpu
 
 // PoolConn is the minimal hub.Conn a pool test attaches: it owns one accepted
 // descriptor and closes it when the hub finishes the connection.
@@ -161,5 +161,5 @@ fn test_resize_replaces_loops_before_run() ! {
 		return error('loop_at past the end must return none')
 	}
 	pool.resize(0)!
-	assert pool.workers() == runtime.nr_cpus()
+	assert pool.workers() == cpu.available_cpus()
 }

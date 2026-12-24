@@ -2,13 +2,13 @@ module viper
 
 import hub
 import net
-import runtime
 import sync
 import sync.stdatomic
 import time
 import vix
 import vix.adapter.kit
 import vix.internal.addr as vaddr
+import vix.internal.cpu
 
 const err_prefix = 'vix/viper: '
 
@@ -175,7 +175,7 @@ fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 	count := if shared {
 		pool.workers()
 	} else if opts.workers == 0 {
-		runtime.nr_cpus()
+		cpu.available_cpus()
 	} else {
 		opts.workers
 	}
