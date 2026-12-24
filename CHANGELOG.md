@@ -42,9 +42,10 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Changed
 
-- **`Limits.max_concurrent` is removed.** The transport worker pool is the concurrency bound;
-  an application that needs load shedding adds middleware. Shutdown in-flight accounting uses a
-  cache-line-sharded counter, so the request path has no global atomic.
+- **`Limits.max_concurrent` is removed.** For `viper` the worker pool is the concurrency bound;
+  `adapter/fast` and in-process `serve` have no core limit, so an application that needs load
+  shedding adds middleware. Shutdown in-flight accounting uses a cache-line-sharded counter, so
+  the request path has no global atomic.
 
 ### Fixed
 
