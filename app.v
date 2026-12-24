@@ -437,6 +437,9 @@ pub fn (mut a App) run(server Server) ! {
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
 	a.opts.body_buffer_max = a.opts.body_buffer_limit()
 	a.opts.workers = if a.opts.workers == 0 { cpu.available_cpus() } else { a.opts.workers }
+	if a.opts.workers > max_workers {
+		return vix_error('Options.workers must not exceed ${max_workers}, got ${a.opts.workers}')
+	}
 	a.inflight.init()
 	a.env = a.opts.env or { Env.dev }
 	if !isnil(a.hub_loop) && a.hub_auto && !isnil(a.hub_resize) {
