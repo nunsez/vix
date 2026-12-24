@@ -35,8 +35,8 @@ fn test_detach_drops_what_the_scope_owned() {
 	c.req.params = []vix.ParamKV{cap: 2}
 	c.req.state = []vix.StateKV{cap: 2}
 	w.detach(mut c)
-	assert c.resp.headers.data == unsafe { nil } && c.resp.headers.cap == 0, 'expected the header block dropped'
-	assert c.req.headers.data == unsafe { nil } && c.req.headers.cap == 0, 'expected the request headers dropped'
-	assert c.req.params.data == unsafe { nil } && c.req.params.cap == 0, 'expected the params dropped'
-	assert c.req.state.data == unsafe { nil } && c.req.state.cap == 0, 'expected the state dropped'
+	assert isnil(c.resp.headers.data) && c.resp.headers.cap == 0, 'expected the header block dropped'
+	assert isnil(c.req.headers.data) && c.req.headers.cap == 0, 'expected the request headers dropped'
+	assert isnil(c.req.params.data) && c.req.params.cap == 0, 'expected the params dropped'
+	assert isnil(c.req.state.data) && c.req.state.cap == 0, 'expected the state dropped'
 }

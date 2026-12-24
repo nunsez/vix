@@ -151,7 +151,7 @@ fn render_html_builder(mut sb strings.Builder, spec PageSpec) {
 // when the reused buffer already has the capacity.
 @[inline]
 fn append_bytes(mut out []u8, ptr &u8, len int) {
-	if len <= 0 || ptr == unsafe { nil } {
+	if len <= 0 || isnil(ptr) {
 		return
 	}
 	if len <= out.cap - out.len {

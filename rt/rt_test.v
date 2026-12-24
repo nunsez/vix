@@ -63,7 +63,7 @@ fn (mut c FakeConn) write(data []u8) !int {
 }
 
 fn (mut c FakeConn) close() ! {
-	if c.on_close != unsafe { nil } {
+	if !isnil(c.on_close) {
 		c.on_close()
 	}
 	stdatomic.add_u64(&c.closes, 1)
