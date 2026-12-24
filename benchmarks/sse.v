@@ -187,7 +187,9 @@ fn main() {
 		servers << server
 	}
 	listener.close() or {}
-	mut stream_loop := hub.new() or {
+	mut stream_loop := hub.new_pool(hub.HubOpts{
+		workers: 1
+	}) or {
 		eprintln('sse: ${err.msg()}')
 		exit(1)
 	}
