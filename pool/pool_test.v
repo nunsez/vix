@@ -17,9 +17,9 @@ fn wait_for(ch chan int) bool {
 	return received
 }
 
-fn test_zero_workers_means_one_per_core() {
+fn test_zero_workers_means_one_per_available_cpu() {
 	mut p := new(workers: 0)!
-	assert p.opts.workers > 0, 'zero workers must resolve to the core count'
+	assert p.opts.workers > 0, 'zero workers must resolve to the available CPU count'
 	p.close()
 }
 

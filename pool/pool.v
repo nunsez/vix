@@ -22,9 +22,9 @@ pub type Job = fn () !
 @[params]
 pub struct PoolOpts {
 pub:
-	// workers is how many jobs run at once. Zero means one per core, because only
-	// the application knows whether its blocking call is CPU- or I/O-bound; a value
-	// over `max_workers` is an error and not a clamp.
+	// workers is how many jobs run at once. Zero means one per available CPU,
+	// because only the application knows whether its blocking call is CPU- or
+	// I/O-bound; a value over `max_workers` is an error and not a clamp.
 	workers int
 	// queue is how many jobs wait before `submit` refuses one. It must be at least
 	// one: `submit` never waits, and an unbuffered handoff would make it fail
