@@ -291,9 +291,16 @@ Three runtimes can keep a connection open, and the choice is a cost decision:
 The hub's numbers: 10 000 connections on one loop deliver 20 000 events/s at 66 % of one core
 with a publish p99 of 235 µs (E163), and 1 000 SSE subscribers cost 20.5 µs at p99 to enqueue
 one event (E168). At those counts a thread per connection is a resident stack per connection and
-a thread the collector stops for every collection. `app.hub()` starts a pool with one loop per
-CPU by default and spreads new connections round-robin across the loops; pass
-`app.hub(hub.HubOpts{workers: 1})` to keep a single loop.
+a thread the collector stops for every collection. `app.hub()` creates a pool with one loop per
+CPU by default and resizes it to the configured worker count when the app runs; pass
+`app.hub(hub.HubOpts{workers: 1})` to keep a single loop. With `viper` the pool's loops are the
+HTTP workers too, so WebSockets share the same event loops as requests instead of adding a
+second set of threads. `ws.new(on_message: ...)` keeps a connection on the worker that served
+its upgrade; `ws.new_on(loop, on_message: ...)` is the explicit form for `adapter/fast`, which
+has no event loop of its own. Both take the fields of `ws.WsHandler` as named arguments.
+`ws.broadcast(loop, topic, text)` fans out to every loop in the pool.
+`plugin/ws` bounds each message by the handler's `max_message` and bounds the fragments held by
+one route on a loop to 64 MiB, closing a connection with 1013 when the shared budget is exceeded.
 
 `examples/echo` and `examples/binary` are two protocols on `hub.attach` with no plugin: a line
 protocol and a length-prefixed binary one. Both take the connection, write the switch head
