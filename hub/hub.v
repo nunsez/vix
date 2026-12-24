@@ -15,7 +15,7 @@ fn C.read(fd i32, buf voidptr, count u32) int
 // HubOpts configures a hub.
 @[params]
 pub struct HubOpts {
-pub:
+pub mut:
 	// now is the clock a timer deadline is compared against, in milliseconds
 	// since the Unix epoch. A test injects a clock it advances itself, so a
 	// timer fires without a real sleep. The default is the system clock.
@@ -94,31 +94,38 @@ pub struct Hub {
 mut:
 	// pool is the pool this loop belongs to, or nil for a standalone hub. A
 	// publish from a pooled loop fans out to every loop in the pool.
-	pool          &Pool = unsafe { nil }
-	backend       Backend
-	wake_read     int = -1
-	wake_write    int = -1
-	watches       map[int]Watch
-	ids           map[u64]int
-	user_data     voidptr
-	timers        TimerHeap
-	events        []Event
-	stopped       u64
-	conns         map[u64]&Client
-	free_bufs     [][]u8
-	next_id       u64 = 1
-	wake_lock     sync.Mutex
-	wake_ids      []u64
-	wake_taken    []u64
-	sub_lock      sync.Mutex
-	topics        map[string][]u64
-	publish_ids   []u64
-	publishes     []Publish
-	publish_taken []Publish
-	post_lock     sync.Mutex
-	posts         []Post
-	post_taken    []Post
-	has_posts     u64
+	pool &Pool = unsafe { nil }
+	// transport is the state a transport keeps for callbacks that receive only
+	// the loop; transport_close is its hook for releasing a detached connection
+	// after the loop closes its descriptor.
+	transport        voidptr
+	transport_close  fn (conn Conn) = unsafe { nil }
+	backend          Backend
+	wake_read        int = -1
+	wake_write       int = -1
+	watches          map[int]Watch
+	ids              map[u64]int
+	user_data        voidptr
+	timers           TimerHeap
+	events           []Event
+	stopped          u64
+	conns            map[u64]&Client
+	free_bufs        [][]u8
+	next_id          u64 = 1
+	wake_lock        sync.Mutex
+	wake_ids         []u64
+	wake_taken       []u64
+	sub_lock         sync.Mutex
+	topics           map[string][]u64
+	publish_ids      []u64
+	publishes        []Publish
+	publish_taken    []Publish
+	post_lock        sync.Mutex
+	posts            []Post
+	post_taken       []Post
+	has_posts        u64
+	loop_dirty       []u64
+	loop_dirty_taken []u64
 }
 
 // new creates a hub with its backend and the self-pipe a stop writes to. The
@@ -221,16 +228,33 @@ struct Post {
 // a closure built before the detach is the arena's and the loop runs it with
 // whatever the next request on that thread captured.
 pub fn (mut h Hub) post(cb fn (mut h Hub)) {
-	if cb == unsafe { nil } {
+	if isnil(cb) {
 		return
 	}
 	h.post_lock.lock()
+	grow_heap(mut h.posts, h.posts.len + 1)
 	h.posts << Post{
 		cb: cb
 	}
 	stdatomic.store_u64(&h.has_posts, 1)
 	h.post_lock.unlock()
 	h.wake_loop()
+}
+
+// post_from_loop queues `cb` on the loop thread without waking the loop. It is
+// only valid when called from a callback running on this loop; the next turn
+// drains the post before waiting for readiness.
+pub fn (mut h Hub) post_from_loop(cb fn (mut h Hub)) {
+	if isnil(cb) {
+		return
+	}
+	h.post_lock.lock()
+	grow_heap(mut h.posts, h.posts.len + 1)
+	h.posts << Post{
+		cb: cb
+	}
+	stdatomic.store_u64(&h.has_posts, 1)
+	h.post_lock.unlock()
 }
 
 // drain_posts runs every closure queued by `post` on the loop thread. A closure
@@ -251,7 +275,7 @@ fn (mut h Hub) drain_posts() {
 	stdatomic.store_u64(&h.has_posts, 0)
 	h.post_lock.unlock()
 	for p in h.post_taken {
-		if p.cb != unsafe { nil } {
+		if !isnil(p.cb) {
 			p.cb(mut h)
 		}
 	}
@@ -275,7 +299,7 @@ pub fn (mut h Hub) poll_once(timeout time.Duration) !int {
 		}
 		mut w := h.watches[ev.fd] or { continue }
 		if ev.readable && w.read {
-			if w.on_read != unsafe { nil } {
+			if !isnil(w.on_read) {
 				w.on_read(mut h, w.id)
 			}
 			handled++
@@ -284,13 +308,14 @@ pub fn (mut h Hub) poll_once(timeout time.Duration) !int {
 			w = h.watches[ev.fd] or { continue }
 		}
 		if ev.writable && w.write {
-			if w.on_write != unsafe { nil } {
+			if !isnil(w.on_write) {
 				w.on_write(mut h, w.id)
 			}
 			handled++
 		}
 	}
 	handled += h.fire_timers()
+	h.flush_loop_writes()
 	return handled
 }
 
@@ -411,7 +436,7 @@ fn (mut h Hub) fire_timers() int {
 		mut scope := heap_scope()
 		due := h.timers.pop()
 		scope.end()
-		if due.cb != unsafe { nil } {
+		if !isnil(due.cb) {
 			due.cb(mut h, due.id)
 		}
 		fired++
@@ -427,14 +452,46 @@ pub fn (h &Hub) user_data() voidptr {
 	return h.user_data
 }
 
+// set_transport stores the state a transport needs from callbacks that receive
+// only the loop, and the hook that releases a detached connection after close.
+pub fn (mut h Hub) set_transport(data voidptr, on_close fn (conn Conn)) {
+	h.transport = data
+	h.transport_close = on_close
+}
+
+// transport_data returns the state set with `set_transport`.
+pub fn (h &Hub) transport_data() voidptr {
+	return h.transport
+}
+
 // now returns the loop's clock in milliseconds, which is the clock a timer
 // deadline is compared against.
 pub fn (h &Hub) now() i64 {
 	clock := h.opts.now
-	if clock == unsafe { nil } {
+	if isnil(clock) {
 		return default_now()
 	}
 	return clock()
+}
+
+// flush_loop_writes flushes the connections whose output was appended by a
+// callback on this loop, without a wake pipe or an extra event-loop turn.
+fn (mut h Hub) flush_loop_writes() {
+	if h.loop_dirty.len == 0 {
+		return
+	}
+	h.loop_dirty_taken.clear()
+	mut scope := heap_scope()
+	h.loop_dirty_taken << h.loop_dirty
+	scope.end()
+	h.loop_dirty.clear()
+	for id in h.loop_dirty_taken {
+		mut c := h.conns[id] or { continue }
+		c.lock.lock()
+		c.loop_queued = false
+		c.lock.unlock()
+		h.flush(mut c)
+	}
 }
 
 // drain_wake consumes every wake-up byte, delivers the publishes the wake named
@@ -504,14 +561,16 @@ pub fn (mut h Hub) close() {
 	for id, _ in h.conns {
 		mut c := h.conns[id] or { continue }
 		h.call_shutdown(mut c)
-		c.lock.lock()
-		c.state = .closed
-		c.lock.unlock()
+		c.set_state(.closed)
 		h.call_close(mut c)
 		c.conn.close() or {}
-		if h.opts.on_conn_close != unsafe { nil } {
+		if !isnil(h.opts.on_conn_close) {
 			h.opts.on_conn_close(c.conn)
 		}
+		if !isnil(h.transport_close) {
+			h.transport_close(c.conn)
+		}
+		h.release_client(mut c)
 	}
 	mut scope := heap_scope()
 	h.conns.clear()
@@ -521,10 +580,33 @@ pub fn (mut h Hub) close() {
 	}
 	h.free_bufs.clear()
 	h.wake_lock.lock()
-	h.publishes.clear()
-	h.publish_taken.clear()
+	// Close the write end logically before dropping the lock: a publisher that
+	// runs after this point sees -1 and releases its reference instead of
+	// enqueuing into a loop that is already closing.
+	wake_write := h.wake_write
+	h.wake_write = -1
+	pending := h.publishes
+	h.publishes = []Publish{}
 	h.wake_lock.unlock()
+	for p in pending {
+		h.release_publish(p)
+	}
+	for p in h.publish_taken {
+		h.release_publish(p)
+	}
+	h.publish_taken.clear()
+	h.loop_dirty.clear()
+	h.loop_dirty_taken.clear()
 	h.sub_lock.lock()
+	topics := h.topics.keys()
+	for topic in topics {
+		if ids := h.topics[topic] {
+			free_heap(ids)
+		}
+		h.topics.delete(topic)
+		free_heap_string(topic)
+	}
+	free_heap(topics)
 	h.topics.clear()
 	h.sub_lock.unlock()
 	h.backend.close()
@@ -532,10 +614,7 @@ pub fn (mut h Hub) close() {
 		os.fd_close(h.wake_read)
 		h.wake_read = -1
 	}
-	h.wake_lock.lock()
-	if h.wake_write >= 0 {
-		os.fd_close(h.wake_write)
-		h.wake_write = -1
+	if wake_write >= 0 {
+		os.fd_close(wake_write)
 	}
-	h.wake_lock.unlock()
 }

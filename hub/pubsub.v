@@ -1,6 +1,7 @@
 module hub
 
 import os
+import sync.stdatomic
 import time
 
 // Handler is the protocol a connection is attached with. Every callback is
@@ -33,11 +34,35 @@ pub:
 	tick time.Duration
 }
 
+// PublishRef counts the loops that still own one shared publish message.
+struct PublishRef {
+mut:
+	refs u64
+}
+
 // Publish is one message waiting for the loop to fan it out. `publish` copies the
-// bytes, so the caller keeps its slice.
+// bytes once and every loop shares that copy; the last loop to finish releases
+// it.
 struct Publish {
 	topic string
 	data  []u8
+	ref   &PublishRef = unsafe { nil }
+}
+
+// release_publish drops one owner of a publish message and frees the shared copy
+// when no loop is left.
+fn (mut h Hub) release_publish(p Publish) {
+	if isnil(p.ref) {
+		return
+	}
+	if stdatomic.sub_u64(&p.ref.refs, 1) != 0 {
+		return
+	}
+	mut scope := heap_scope()
+	free_heap_string(p.topic)
+	free_heap(p.data)
+	free_heap_ptr(p.ref)
+	scope.end()
 }
 
 // attach takes ownership of a connection, attaches `handler` and returns its
@@ -70,8 +95,8 @@ pub fn (mut c Client) subscribe(topic string) ! {
 	// takes them, so a close cannot slip between the topic list and the map and
 	// leave a dead id behind.
 	c.lock.lock()
-	if c.state != .open {
-		state := c.state
+	if c.state() != .open {
+		state := c.state()
 		c.lock.unlock()
 		return error('hub: subscribe on a ${state.str()} connection')
 	}
@@ -103,10 +128,12 @@ pub fn (mut c Client) unsubscribe(topic string) {
 	c.lock.lock()
 	idx := c.topics.index(topic)
 	if idx >= 0 {
+		owned := c.topics[idx]
 		c.topics.delete(idx)
 		c.hub.sub_lock.lock()
-		c.hub.remove_subscriber_locked(topic, c.id)
+		c.hub.remove_subscriber_locked(owned, c.id)
 		c.hub.sub_lock.unlock()
+		free_heap_string(owned)
 	}
 	c.lock.unlock()
 }
@@ -120,21 +147,31 @@ pub fn (mut h Hub) publish(topic string, data []u8) {
 		h.pool.publish(topic, data)
 		return
 	}
-	h.publish_local(topic, data)
+	mut scope := heap_scope()
+	p := Publish{
+		topic: topic.clone()
+		data:  data.clone()
+		ref:   &PublishRef{
+			refs: 1
+		}
+	}
+	scope.end()
+	h.enqueue_publish(p)
 }
 
-// publish_local queues `data` for the subscribers on this loop only. The pool
-// calls it for every loop, and a standalone hub's publish calls it directly.
-fn (mut h Hub) publish_local(topic string, data []u8) {
+// enqueue_publish adds a publish message to this loop's queue and wakes it. The
+// caller already owns one reference in `p.ref`.
+fn (mut h Hub) enqueue_publish(p Publish) {
 	h.wake_lock.lock()
 	if h.wake_write < 0 {
 		h.wake_lock.unlock()
+		h.release_publish(p)
 		return
 	}
-	h.publishes << Publish{
-		topic: topic.clone()
-		data:  data.clone()
-	}
+	mut scope := heap_scope()
+	grow_heap(mut h.publishes, h.publishes.len + 1)
+	h.publishes << p
+	scope.end()
 	os.fd_write(h.wake_write, 'x')
 	h.wake_lock.unlock()
 }
@@ -154,9 +191,11 @@ fn (mut h Hub) flush_publishes() {
 		h.sub_lock.unlock()
 		for id in h.publish_ids {
 			mut c := h.conns[id] or { continue }
-			c.write(p.data) or {}
+			c.write_loop(p.data) or {}
 		}
+		h.release_publish(p)
 	}
+	h.publish_taken.clear()
 }
 
 // remove_subscriber_locked removes one id from a topic. The caller holds
@@ -191,13 +230,16 @@ fn (mut h Hub) unsubscribe_all(id u64, topics []string) {
 		h.remove_subscriber_locked(topic, id)
 	}
 	h.sub_lock.unlock()
+	for topic in topics {
+		free_heap_string(topic)
+	}
 }
 
 // arm_tick schedules the next on_tick for a connection that is still open.
 fn (mut h Hub) arm_tick(mut c Client) {
 	c.lock.lock()
 	tick := c.handler.tick
-	open := c.state == .open
+	open := c.state() == .open
 	c.lock.unlock()
 	if tick > 0 && open {
 		h.add_timer(c.id, h.now() + duration_ms(tick), conn_on_tick)
@@ -225,7 +267,7 @@ fn (mut h Hub) call_open(mut c Client) bool {
 			ok = false
 		}
 	}
-	if c.handler.on_open != unsafe { nil } {
+	if !isnil(c.handler.on_open) {
 		c.handler.on_open(mut c)
 	}
 	return ok
@@ -241,7 +283,7 @@ fn (mut h Hub) call_data(mut c Client, data []u8) bool {
 			ok = false
 		}
 	}
-	if c.handler.on_data != unsafe { nil } {
+	if !isnil(c.handler.on_data) {
 		c.handler.on_data(mut c, data)
 	}
 	return ok
@@ -256,7 +298,7 @@ fn (mut h Hub) call_tick(mut c Client) bool {
 			ok = false
 		}
 	}
-	if c.handler.on_tick != unsafe { nil } {
+	if !isnil(c.handler.on_tick) {
 		c.handler.on_tick(mut c)
 	}
 	return ok
@@ -277,7 +319,7 @@ fn (mut h Hub) call_shutdown(mut c Client) {
 			eprintln('hub: on_shutdown panicked: ${msg}')
 		}
 	}
-	if c.handler.on_shutdown != unsafe { nil } {
+	if !isnil(c.handler.on_shutdown) {
 		c.handler.on_shutdown(mut c)
 	}
 }
@@ -290,7 +332,7 @@ fn (mut h Hub) call_close(mut c Client) {
 			eprintln('hub: on_close panicked: ${msg}')
 		}
 	}
-	if c.handler.on_close != unsafe { nil } {
+	if !isnil(c.handler.on_close) {
 		c.handler.on_close(mut c)
 	}
 }

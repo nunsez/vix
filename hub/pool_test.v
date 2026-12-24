@@ -2,6 +2,7 @@ module hub
 
 import net
 import os
+import runtime
 import time
 
 // PoolConn is the minimal hub.Conn a pool test attaches: it owns one accepted
@@ -143,4 +144,22 @@ fn test_pool_poll_once_refuses_more_than_one_loop() ! {
 		return
 	}
 	assert false, 'poll_once on a multi-loop pool must fail'
+}
+
+fn test_resize_replaces_loops_before_run() ! {
+	mut pool := new_pool(HubOpts{ workers: 1 })!
+	defer {
+		pool.close()
+	}
+	assert pool.workers() == 1
+	first := pool.loop_at(0) or { return error('expected loop 0') }
+	pool.resize(3)!
+	assert pool.workers() == 3
+	second := pool.loop_at(2) or { return error('expected loop 2') }
+	assert second != first, 'resize must replace the old loops'
+	if _ := pool.loop_at(3) {
+		return error('loop_at past the end must return none')
+	}
+	pool.resize(0)!
+	assert pool.workers() == runtime.nr_cpus()
 }

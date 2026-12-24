@@ -10,11 +10,12 @@ import time
 // `publish` fans a message out to every loop, and `run`, `stop` and `close` apply
 // to the whole set.
 pub struct Pool {
-	opts HubOpts
 mut:
+	opts    HubOpts
 	loops   []&Hub
 	next    u64
 	next_id u64
+	started u64
 }
 
 // new_pool creates a pool with `opts.workers` independent loops. A worker count
@@ -22,38 +23,71 @@ mut:
 // loop is created with the same options, including the clock and connection
 // limits.
 pub fn new_pool(opts HubOpts) !&Pool {
-	count := if opts.workers == 0 {
-		runtime.nr_cpus()
-	} else {
-		opts.workers
-	}
-	if count < 1 {
-		return error('hub: HubOpts.workers must be positive, got ${opts.workers}')
-	}
 	mut scope := heap_scope()
 	mut p := &Pool{
 		opts: opts
 	}
 	scope.end()
+	p.resize(opts.workers)!
+	return p
+}
+
+// resize replaces the pool's loops with `workers` loops. It is only valid before
+// `run` starts the pool; a zero count resolves to one loop per CPU. A running
+// pool refuses the change, because connections already own their loop and their
+// registration ids.
+pub fn (mut p Pool) resize(workers int) ! {
+	count := if workers == 0 {
+		runtime.nr_cpus()
+	} else {
+		workers
+	}
+	if count < 1 {
+		return error('hub: HubOpts.workers must be positive, got ${workers}')
+	}
+	if stdatomic.load_u64(&p.started) != 0 {
+		return error('hub: cannot resize a running pool')
+	}
+	if p.loops.len == count {
+		p.opts.workers = count
+		return
+	}
+	for existing in p.loops {
+		mut loop := unsafe { &Hub(existing) }
+		loop.close()
+	}
+	p.loops.clear()
+	p.next = 0
 	for _ in 0 .. count {
-		mut loop := new(opts) or {
-			for existing in p.loops {
-				mut l := unsafe { &Hub(existing) }
+		mut loop := new(p.opts) or {
+			for created in p.loops {
+				mut l := unsafe { &Hub(created) }
 				l.close()
 			}
+			p.loops.clear()
 			return err
 		}
 		loop.pool = p
 		mut loop_scope := heap_scope()
+		grow_heap(mut p.loops, p.loops.len + 1)
 		p.loops << loop
 		loop_scope.end()
 	}
-	return p
+	p.opts.workers = count
 }
 
 // workers returns how many loops the pool owns.
 pub fn (p &Pool) workers() int {
 	return p.loops.len
+}
+
+// loop_at returns the loop at `index`, or none when the index is outside the
+// pool. A transport that shares the pool uses it to give each worker one loop.
+pub fn (p &Pool) loop_at(index int) ?&Hub {
+	if index < 0 || index >= p.loops.len {
+		return none
+	}
+	return p.loops[index]
 }
 
 // next_loop returns the next loop in round-robin order. A caller that assigns a
@@ -68,19 +102,31 @@ pub fn (mut p Pool) next_loop() &Hub {
 // The callback receives the loop it runs on, so it can attach a connection or
 // register a timer on that loop's state.
 pub fn (mut p Pool) post(cb fn (mut h Hub)) {
-	if cb == unsafe { nil } {
+	if isnil(cb) {
 		return
 	}
 	mut loop := p.next_loop()
 	loop.post(cb)
 }
 
-// publish fans `data` out to every loop in the pool. Each loop copies the bytes
-// for its own queue, so a subscriber on any loop receives the message.
+// publish fans `data` out to every loop in the pool. The topic and payload are
+// copied once and shared by all loops; the last loop to deliver releases them.
 pub fn (mut p Pool) publish(topic string, data []u8) {
+	if p.loops.len == 0 {
+		return
+	}
+	mut scope := heap_scope()
+	publish := Publish{
+		topic: topic.clone()
+		data:  data.clone()
+		ref:   &PublishRef{
+			refs: u64(p.loops.len)
+		}
+	}
+	scope.end()
 	for i in 0 .. p.loops.len {
 		mut loop := p.loops[i]
-		loop.publish_local(topic, data)
+		loop.enqueue_publish(publish)
 	}
 }
 
@@ -106,6 +152,7 @@ pub fn (p &Pool) user_data() voidptr {
 // caller's thread; the rest run on threads of their own. A failure in any loop
 // stops the whole pool and is returned after all loops have exited.
 pub fn (mut p Pool) run() ! {
+	stdatomic.store_u64(&p.started, 1)
 	if p.loops.len == 1 {
 		return p.loops[0].run()
 	}

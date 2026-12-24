@@ -18,3 +18,13 @@ fn free_heap[T](a []T) {
 fn free_heap_client(c &Client) {
 	vheap.release_ptr(c)
 }
+
+// free_heap_ptr releases one heap-allocated block.
+fn free_heap_ptr(ptr voidptr) {
+	vheap.release_ptr(ptr)
+}
+
+// free_heap_string releases a heap-owned string.
+fn free_heap_string(s string) {
+	vheap.release_string(s)
+}

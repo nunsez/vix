@@ -181,7 +181,7 @@ fn test_the_item_limit_closes_a_connection() ! {
 	mut refused := false
 	c.write('three'.bytes()) or { refused = true }
 	assert refused, 'expected the item limit to refuse a third queued write'
-	assert c.state == .closed, 'expected the over-limit connection to be marked closed'
+	assert c.state() == .closed, 'expected the over-limit connection to be marked closed'
 }
 
 fn test_close_handshake_waits_for_the_peer() ! {

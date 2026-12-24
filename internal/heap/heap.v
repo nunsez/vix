@@ -24,7 +24,7 @@ pub fn begin() HeapScope {
 @[inline]
 pub fn (mut s HeapScope) end() {
 	$if prealloc {
-		if s.token != unsafe { nil } {
+		if !isnil(s.token) {
 			unsafe { prealloc_heap_end(s.token) }
 			s.token = unsafe { nil }
 		}
@@ -42,7 +42,9 @@ pub fn grow[T](mut buf []T, needed int) {
 		old := buf
 		mut scope := begin()
 		buf.ensure_cap(needed)
-		unsafe { old.free() }
+		if !isnil(old.data) && old.cap > 0 {
+			unsafe { old.free() }
+		}
 		scope.end()
 	} $else {
 		buf.ensure_cap(needed)
@@ -51,7 +53,7 @@ pub fn grow[T](mut buf []T, needed int) {
 
 // release frees a heap-owned array under the same policy as `grow`.
 pub fn release[T](a []T) {
-	if a.data == unsafe { nil } {
+	if isnil(a.data) || a.cap == 0 {
 		return
 	}
 	mut owned := a
@@ -67,7 +69,7 @@ pub fn release[T](a []T) {
 // release_ptr frees a single heap-owned block. GC builds leave it to the
 // collector; a no-GC build returns it to the allocator.
 pub fn release_ptr(ptr voidptr) {
-	if ptr == unsafe { nil } {
+	if isnil(ptr) {
 		return
 	}
 	$if prealloc {

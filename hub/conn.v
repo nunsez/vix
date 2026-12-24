@@ -72,17 +72,40 @@ mut:
 	conn              Conn
 	handler           Handler
 	topics            []string
-	state             ConnState = .open
+	state_raw         u64
 	read_buf          []u8
 	lock              sync.Mutex
 	out               []u8
 	out_off           int
 	writes            []int
 	writes_off        int
+	ext_pending       u64
+	ext_items         u64
+	loop_out          []u8
+	loop_out_off      int
+	loop_writes       []int
+	loop_writes_off   int
+	loop_pending      u64
+	loop_items        u64
 	queued            bool
+	loop_queued       bool
 	shutdown_sent     bool
 	shutdown_notified bool
 	timer_armed       bool
+}
+
+// state reads the connection state atomically: the loop thread writes it in
+// callbacks and flushes, while another thread may close or write concurrently.
+fn (c &Client) state() ConnState {
+	return unsafe { ConnState(int(stdatomic.load_u64(&c.state_raw))) }
+}
+
+fn (c &Client) set_state(state ConnState) {
+	stdatomic.store_u64(&c.state_raw, u64(int(state)))
+}
+
+fn (c &Client) cas_state(from ConnState, to ConnState) bool {
+	return stdatomic.compare_and_swap_u64(&c.state_raw, u64(int(from)), u64(int(to)))
 }
 
 // write appends a copy of `data` to the connection's output queue and wakes the
@@ -118,6 +141,99 @@ pub fn (mut c Client) write_owned(data []u8) ! {
 	return c.enqueue(data)
 }
 
+// write_loop appends `data` from a callback running on the connection's loop.
+// It skips the wake pipe: the loop flushes the connection before returning from
+// its turn. Calling it from another thread is a programming error.
+pub fn (mut c Client) write_loop(data []u8) ! {
+	if data.len == 0 {
+		return
+	}
+	return c.write_loop_parts([]u8{}, data)
+}
+
+// write_loop_parts appends two byte slices from a callback running on the
+// connection's loop as one queued write, without waking the loop. It lets a
+// protocol write a frame header from a stack buffer and the payload in one
+// copy.
+pub fn (mut c Client) write_loop_parts(head []u8, payload []u8) ! {
+	total := head.len + payload.len
+	if total == 0 {
+		return
+	}
+	state := c.state()
+	if state != .open {
+		return error('hub: write on a ${state.str()} connection')
+	}
+	opts := c.hub.opts
+	pending := int(stdatomic.load_u64(&c.loop_pending) + stdatomic.load_u64(&c.ext_pending))
+	queued := int(stdatomic.load_u64(&c.loop_items) + stdatomic.load_u64(&c.ext_items))
+	if pending + total > opts.max_pending_bytes || queued >= opts.max_pending {
+		if c.cas_state(.open, .closed) {
+			c.hub.mark_loop_dirty(c.id)
+		}
+		return error('hub: connection ${c.id} exceeded its output limit')
+	}
+	if c.loop_out_off > 0 && c.loop_out.len + total > c.loop_out.cap {
+		tail := c.loop_out.len - c.loop_out_off
+		if tail > 0 {
+			unsafe { vmemmove(c.loop_out.data, &u8(c.loop_out.data) + c.loop_out_off, tail) }
+		}
+		c.loop_out.trim(tail)
+		c.loop_out_off = 0
+	}
+	grow_heap(mut c.loop_out, c.loop_out.len + total)
+	if head.len > 0 {
+		c.loop_out << head
+	}
+	if payload.len > 0 {
+		c.loop_out << payload
+	}
+	if c.loop_writes_off > 0 && c.loop_writes.len + 1 > c.loop_writes.cap {
+		tail := c.loop_writes.len - c.loop_writes_off
+		for i in 0 .. tail {
+			c.loop_writes[i] = c.loop_writes[c.loop_writes_off + i]
+		}
+		c.loop_writes.trim(tail)
+		c.loop_writes_off = 0
+	}
+	grow_heap(mut c.loop_writes, c.loop_writes.len + 1)
+	c.loop_writes << total
+	stdatomic.store_u64(&c.loop_pending, u64(int(stdatomic.load_u64(&c.loop_pending)) + total))
+	stdatomic.store_u64(&c.loop_items, u64(c.loop_writes.len - c.loop_writes_off))
+	mut dirty := false
+	if !c.loop_queued {
+		c.loop_queued = true
+		dirty = true
+	}
+	if dirty {
+		c.hub.mark_loop_dirty(c.id)
+	}
+}
+
+// close_loop starts the close handshake from a callback running on the
+// connection's loop. The loop flushes the queued output and performs the
+// shutdown in the same turn instead of waking itself through the pipe.
+pub fn (mut c Client) close_loop() {
+	if !c.cas_state(.open, .closing) {
+		return
+	}
+	mut dirty := false
+	if !c.loop_queued {
+		c.loop_queued = true
+		dirty = true
+	}
+	if dirty {
+		c.hub.mark_loop_dirty(c.id)
+	}
+}
+
+// mark_loop_dirty adds the connection to the loop's current-turn flush list. It
+// runs on the loop thread only.
+fn (mut h Hub) mark_loop_dirty(id u64) {
+	grow_heap(mut h.loop_dirty, h.loop_dirty.len + 1)
+	h.loop_dirty << id
+}
+
 // pending_limit returns how many bytes this connection may queue before a write
 // is refused. A caller that builds a message itself checks it before it hands the
 // bytes over, so one oversized message is an error and not a dead connection.
@@ -134,18 +250,21 @@ pub fn (c &Client) pending_limit() int {
 // once the buffer reaches the connection's working set.
 fn (mut c Client) enqueue(data []u8) ! {
 	c.lock.lock()
-	if c.state != .open {
-		state := c.state
+	if c.state() != .open {
+		state := c.state()
 		c.lock.unlock()
 		return error('hub: write on a ${state.str()} connection')
 	}
 	opts := c.hub.opts
-	pending := c.out.len - c.out_off
-	queued := c.writes.len - c.writes_off
+	pending := (c.out.len - c.out_off) + int(stdatomic.load_u64(&c.loop_pending))
+	queued := (c.writes.len - c.writes_off) + int(stdatomic.load_u64(&c.loop_items))
 	if pending + data.len > opts.max_pending_bytes || queued >= opts.max_pending {
-		c.state = .closed
-		c.lock.unlock()
-		c.wake()
+		if c.cas_state(.open, .closed) {
+			c.lock.unlock()
+			c.wake()
+		} else {
+			c.lock.unlock()
+		}
 		return error('hub: connection ${c.id} exceeded its output limit')
 	}
 	if c.out_off > 0 && c.out.len + data.len > c.out.cap {
@@ -168,6 +287,8 @@ fn (mut c Client) enqueue(data []u8) ! {
 	}
 	grow_heap(mut c.writes, c.writes.len + 1)
 	c.writes << data.len
+	stdatomic.store_u64(&c.ext_pending, u64(c.out.len - c.out_off))
+	stdatomic.store_u64(&c.ext_items, u64(c.writes.len - c.writes_off))
 	c.lock.unlock()
 	c.wake()
 }
@@ -192,14 +313,9 @@ fn (mut c Client) wake() {
 // idempotent and safe to call from another thread. A connection that does not
 // answer within the timeout is closed anyway.
 pub fn (mut c Client) close() {
-	c.lock.lock()
-	if c.state != .open {
-		c.lock.unlock()
-		return
+	if c.cas_state(.open, .closing) {
+		c.wake()
 	}
-	c.state = .closing
-	c.lock.unlock()
-	c.wake()
 }
 
 // fd returns the descriptor the loop watches.
@@ -350,8 +466,8 @@ fn conn_on_timeout(mut h Hub, id u64) {
 	mut c := h.conns[id] or { return }
 	c.lock.lock()
 	c.timer_armed = false
-	closing := c.state == .closing
 	c.lock.unlock()
+	closing := c.state() == .closing
 	if closing {
 		h.finish(mut c)
 	}
@@ -362,9 +478,7 @@ fn conn_on_timeout(mut h Hub, id u64) {
 // and the free list are the connection's. A zero read is the peer's close and
 // finishes the connection, whatever its state.
 fn (mut h Hub) read_conn(mut c Client) {
-	c.lock.lock()
-	state := c.state
-	c.lock.unlock()
+	state := c.state()
 	if state == .closed {
 		h.finish(mut c)
 		return
@@ -393,42 +507,84 @@ fn (mut h Hub) read_conn(mut c Client) {
 // connection in `closing` state with an empty queue shuts the writing side down
 // and arms the close-handshake timer.
 fn (mut h Hub) flush(mut c Client) {
-	c.lock.lock()
-	if c.state == .closed {
-		c.lock.unlock()
+	if c.state() == .closed {
 		h.finish(mut c)
 		return
 	}
 	fd := c.fd()
 	mut failed := false
-	for c.out.len > c.out_off {
-		head := unsafe { &u8(c.out.data) + c.out_off }
-		avail := c.out.len - c.out_off
-		sent := int(unsafe { C.send(fd, head, uint(avail), C.MSG_NOSIGNAL) })
-		if sent > 0 {
-			c.out_off += sent
-			c.consume_writes(sent)
-			if c.out_off == c.out.len {
-				c.out.clear()
-				c.out_off = 0
-			}
-			continue
-		}
-		if sent < 0 {
-			code := C.errno
-			if code == C.EINTR {
+	mut ext_pending := stdatomic.load_u64(&c.ext_pending)
+	if ext_pending > 0 {
+		c.lock.lock()
+		for c.out.len > c.out_off {
+			head := unsafe { &u8(c.out.data) + c.out_off }
+			avail := c.out.len - c.out_off
+			sent := int(unsafe { C.send(fd, head, uint(avail), C.MSG_NOSIGNAL) })
+			if sent > 0 {
+				c.out_off += sent
+				c.consume_writes(sent)
+				if c.out_off == c.out.len {
+					c.out.clear()
+					c.out_off = 0
+				}
+				stdatomic.store_u64(&c.ext_pending, u64(c.out.len - c.out_off))
+				stdatomic.store_u64(&c.ext_items, u64(c.writes.len - c.writes_off))
 				continue
 			}
-			if code == C.EAGAIN || code == C.EWOULDBLOCK {
-				break
+			if sent < 0 {
+				code := C.errno
+				if code == C.EINTR {
+					continue
+				}
+				if code == C.EAGAIN || code == C.EWOULDBLOCK {
+					break
+				}
 			}
+			failed = true
+			c.set_state(.closed)
+			break
 		}
-		failed = true
-		c.state = .closed
-		break
+		c.queued = false
+		ext_pending = u64(c.out.len - c.out_off)
+		stdatomic.store_u64(&c.ext_pending, ext_pending)
+		stdatomic.store_u64(&c.ext_items, u64(c.writes.len - c.writes_off))
+		c.lock.unlock()
 	}
-	empty := c.out.len == c.out_off
-	shutting_down := c.state == .closing && empty && !c.shutdown_sent
+	// Loop-owned writes are touched only by this thread. When the external queue
+	// is drained, the hot path sends them without taking the client lock.
+	if !failed && ext_pending == 0 {
+		for c.loop_out.len > c.loop_out_off {
+			head := unsafe { &u8(c.loop_out.data) + c.loop_out_off }
+			avail := c.loop_out.len - c.loop_out_off
+			sent := int(unsafe { C.send(fd, head, uint(avail), C.MSG_NOSIGNAL) })
+			if sent > 0 {
+				c.loop_out_off += sent
+				c.consume_loop_writes(sent)
+				if c.loop_out_off == c.loop_out.len {
+					c.loop_out.clear()
+					c.loop_out_off = 0
+				}
+				stdatomic.store_u64(&c.loop_pending, u64(c.loop_out.len - c.loop_out_off))
+				stdatomic.store_u64(&c.loop_items, u64(c.loop_writes.len - c.loop_writes_off))
+				continue
+			}
+			if sent < 0 {
+				code := C.errno
+				if code == C.EINTR {
+					continue
+				}
+				if code == C.EAGAIN || code == C.EWOULDBLOCK {
+					break
+				}
+			}
+			failed = true
+			c.set_state(.closed)
+			break
+		}
+	}
+	empty := stdatomic.load_u64(&c.ext_pending) == 0 && c.loop_out.len == c.loop_out_off
+	state := c.state()
+	shutting_down := state == .closing && empty && !c.shutdown_sent
 	arm := shutting_down && !c.timer_armed
 	if shutting_down {
 		c.shutdown_sent = true
@@ -436,8 +592,7 @@ fn (mut h Hub) flush(mut c Client) {
 	if arm {
 		c.timer_armed = true
 	}
-	c.queued = false
-	c.lock.unlock()
+	c.loop_queued = false
 	if failed {
 		h.finish(mut c)
 		return
@@ -472,12 +627,46 @@ fn (mut c Client) consume_writes(sent int) {
 	}
 }
 
+// consume_loop_writes drops the loop-owned write lengths covered by `sent`.
+fn (mut c Client) consume_loop_writes(sent int) {
+	mut left := sent
+	for left > 0 && c.loop_writes_off < c.loop_writes.len {
+		front := c.loop_writes[c.loop_writes_off]
+		if left >= front {
+			left -= front
+			c.loop_writes_off++
+		} else {
+			c.loop_writes[c.loop_writes_off] = front - left
+			left = 0
+		}
+	}
+	if c.loop_writes_off == c.loop_writes.len {
+		c.loop_writes.clear()
+		c.loop_writes_off = 0
+	}
+}
+
+// release_client frees the per-connection buffers and the Client itself. The
+// caller has already detached the client from the loop's maps and callbacks.
+fn (mut h Hub) release_client(mut c Client) {
+	h.release_buffer(c.read_buf)
+	free_heap(c.out)
+	free_heap(c.writes)
+	free_heap(c.loop_out)
+	free_heap(c.loop_writes)
+	for topic in c.topics {
+		free_heap_string(topic)
+	}
+	free_heap(c.topics)
+	free_heap_client(c)
+}
+
 // finish releases a connection: it leaves the loop, its adapter closes it and its
 // read buffer goes back to the free list. The lookup in `conns` is the guard, so a
 // second finish for the same connection does nothing.
 fn (mut h Hub) finish(mut c Client) {
+	c.set_state(.closed)
 	c.lock.lock()
-	c.state = .closed
 	topics := c.topics
 	c.topics = []string{}
 	c.lock.unlock()
@@ -492,14 +681,14 @@ fn (mut h Hub) finish(mut c Client) {
 	h.unsubscribe_all(c.id, topics)
 	h.call_close(mut c)
 	c.conn.close() or {}
-	if h.opts.on_conn_close != unsafe { nil } {
+	if !isnil(h.opts.on_conn_close) {
 		h.opts.on_conn_close(c.conn)
 	}
-	h.release_buffer(c.read_buf)
-	free_heap(c.out)
-	free_heap(c.writes)
+	if !isnil(h.transport_close) {
+		h.transport_close(c.conn)
+	}
 	free_heap(topics)
-	free_heap_client(c)
+	h.release_client(mut c)
 }
 
 // set_interest changes the directions the loop watches for a registration. A
