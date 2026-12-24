@@ -62,7 +62,6 @@ fn test_every_unset_limit_resolves_to_its_default() {
 	assert got.max_header_count == default_max_header_count, 'expected the default ${default_max_header_count}, got ${got.max_header_count}'
 	assert got.max_header_size == default_max_header_size, 'expected the default ${default_max_header_size}, got ${got.max_header_size}'
 	assert got.request_timeout == 0, 'expected no deadline by default, got ${got.request_timeout}'
-	assert got.max_concurrent == default_max_concurrent, 'expected the default ${default_max_concurrent}, got ${got.max_concurrent}'
 }
 
 fn test_setting_one_limit_keeps_the_others() {
@@ -182,29 +181,13 @@ fn test_a_handler_sees_the_remaining_budget() {
 	assert limit_text(r) == 'true', 'expected a positive budget, got ${limit_text(r)}'
 }
 
-fn test_a_full_server_is_a_503() {
-	state := &LimitState{}
-	app := limit_app(state, Limits{
-		max_concurrent: 1
-	})!
-	assert app.acquire(1), 'the first slot must be free'
-	r := app.serve(limit_request('/hit', '', ''))
-	assert r.status == 503, 'expected 503, got ${r.status}'
-	assert state.hits == 0, 'the chain must not run without a slot'
-	assert limit_text(r).contains('too_many_requests'), 'expected the code too_many_requests, got ${limit_text(r)}'
-	app.release()
-	r2 := app.serve(limit_request('/hit', '', ''))
-	assert r2.status == 200, 'expected 200 after the release, got ${r2.status}'
-	assert state.hits == 1
-}
-
-fn test_a_slot_is_returned_after_every_response() {
+fn test_inflight_is_returned_after_every_response() {
 	state := &LimitState{}
 	app := limit_app(state, Limits{})!
 	app.serve(limit_request('/hit', '', ''))
-	assert app.inflight == 0, 'a served request must return its slot'
+	assert app.inflight.value() == 0, 'a served request must return its in-flight count'
 	app.serve(limit_request('/missing', '', ''))
-	assert app.inflight == 0, 'a miss must return its slot too'
+	assert app.inflight.value() == 0, 'a miss must return its in-flight count too'
 	assert state.hits == 1
 }
 

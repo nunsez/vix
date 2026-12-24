@@ -40,6 +40,12 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   of a plain error that rendered as a 500. `Request.form_str` is the permissive single-field
   read, while `form_value` keeps an absent field (`none`) apart from an empty one (`some('')`).
 
+### Changed
+
+- **`Limits.max_concurrent` is removed.** The transport worker pool is the concurrency bound;
+  an application that needs load shedding adds middleware. Shutdown in-flight accounting uses a
+  cache-line-sharded counter, so the request path has no global atomic.
+
 ### Fixed
 
 - **Default worker count respects the process affinity mask.** On Linux a zero worker count

@@ -320,7 +320,7 @@ pub fn (mut c Response) redirect(url string) ! {
 // sse answers with a server-sent-events stream: `text/event-stream` and
 // `Cache-Control: no-cache`. The producer runs inside the handler, so the
 // connection holds one worker thread for the whole body: a long-lived stream is
-// bounded by the worker pool, not by `max_concurrent`.
+// bounded by the worker pool.
 //
 // The producer writes the bytes itself, one whole event per `write`. A producer
 // that writes events uses `sse_events` instead, so the framing is done for it:

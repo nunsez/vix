@@ -776,22 +776,23 @@ fn app_short_circuit_middleware() Middleware {
 	})
 }
 
-fn test_a_short_circuit_releases_the_concurrency_slot() {
-	app := new(&TestApp{
+fn test_a_short_circuit_answers_before_the_route() {
+	state := &TestApp{
 		db: &TestDB{}
-	})
-	app.configure(
-		limits: Limits{
-			max_concurrent: 1
-		}
-	)
+	}
+	app := new(state)
 	app.use(app_short_circuit_middleware())
 	app.routes(fn (mut r Router) ! {
-		r.get('/x', app_ok_handler)!
+		r.get('/x', fn (mut c Ctx) ! {
+			c.app[TestApp]().db.hit()
+			c.resp.text('route')
+		})!
 	})!
-	assert app.serve(raw_request('GET', '/x')).status == 200
 	resp := app.serve(raw_request('GET', '/x'))
-	assert resp.status == 200, 'the short-circuit must release the slot, got ${resp.status}'
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert app_body_text(resp) == 'short', 'expected the short-circuit body, got ${app_body_text(resp)}'
+	assert state.db.hits == 0, 'the short-circuit must not reach the route'
+	assert app.inflight.value() == 0, 'the short-circuit must return its in-flight count'
 }
 
 fn test_a_405_carries_allow_without_committing_the_block() {

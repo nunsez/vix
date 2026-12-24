@@ -8,21 +8,19 @@ import time
 const default_max_body_size = i64(4 << 20)
 const default_max_header_count = 100
 const default_max_header_size = 64 * 1024
-const default_max_concurrent = 1024
 
 // Limits is the per-request budget of an application: the largest body, the
-// number of header lines and the size of the raw header block, the deadline of a
-// request and how many requests it serves at once. A violation is an `HttpError`
-// the chain never runs for.
+// number of header lines, the size of the raw header block and the deadline of a
+// request. A violation is an `HttpError` the chain never runs for.
 //
-// The defaults are 4 MiB of body, 100 headers in a 64 KiB block and 1024 requests
-// at once. The request deadline is off by default: it is the only limit that costs
-// a clock read on every request, and it cannot interrupt a handler, so an
-// application that wants one sets it explicitly. `middleware.timeout` narrows it
-// per scope and works whether or not the application set one.
+// The defaults are 4 MiB of body, 100 headers in a 64 KiB block. The request
+// deadline is off by default: it costs a clock read on every request, and it
+// cannot interrupt a handler, so an application that wants one sets it explicitly.
+// `middleware.timeout` narrows it per scope and works whether or not the
+// application set one.
 //
-// A zero field means "the default" for every limit but the deadline, where a zero
-// means "no deadline". To change one limit, set only that field:
+// A zero field means "the default" for body and header limits; for the deadline a
+// zero means "off". To change one limit, set only that field:
 //
 //	app.configure(limits: Limits{max_body_size: 8 << 20})
 @[params]
@@ -32,7 +30,6 @@ pub mut:
 	max_header_count int // header lines
 	max_header_size  int // bytes of the raw header block
 	request_timeout  time.Duration
-	max_concurrent   int
 }
 
 // merged returns `l` with every field `other` set, and `l`'s field otherwise. A
@@ -52,14 +49,12 @@ fn (l Limits) merged(other Limits) Limits {
 	if other.request_timeout != 0 {
 		out.request_timeout = other.request_timeout
 	}
-	if other.max_concurrent != 0 {
-		out.max_concurrent = other.max_concurrent
-	}
 	return out
 }
 
-// resolved replaces every unset field with its default. A non-positive value is
-// not a setting either — there is no "unlimited" — so it resolves like a zero.
+// resolved replaces every unset field with its default. A non-positive body or
+// header limit is not a setting either — there is no "unlimited" — so it
+// resolves like a zero.
 fn (l Limits) resolved() Limits {
 	mut out := l
 	if out.max_body_size <= 0 {
@@ -70,9 +65,6 @@ fn (l Limits) resolved() Limits {
 	}
 	if out.max_header_size <= 0 {
 		out.max_header_size = default_max_header_size
-	}
-	if out.max_concurrent <= 0 {
-		out.max_concurrent = default_max_concurrent
 	}
 	return out
 }
@@ -140,16 +132,6 @@ fn (_ Limits) timeout_error() HttpError {
 		status:  504
 		code:    'request_timeout'
 		message: 'request deadline exceeded'
-	)
-}
-
-// busy_error is the failure of a request that arrived while every concurrency
-// slot was taken.
-fn (l Limits) busy_error() HttpError {
-	return fail(
-		status:  503
-		code:    'too_many_requests'
-		message: 'server is serving ${l.max_concurrent} requests, retry later'
 	)
 }
 

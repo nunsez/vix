@@ -40,9 +40,9 @@ mut:
 	// and `stop` closes it under the same deadline as the rest of the shutdown. It
 	// is nil until `App.pool` creates it.
 	worker_pool &pool.Pool = unsafe { nil }
-	inflight    u64 // concurrency slots in use, changed with atomics
-	stopping    u64 // 1 once a shutdown started; new requests are refused
-	signaled    u64 // 1 once a termination signal arrived
+	inflight    InflightCounter // requests in flight, sharded so shutdown accounting does not contend
+	stopping    u64             // 1 once a shutdown started; new requests are refused
+	signaled    u64             // 1 once a termination signal arrived
 	// signal_pipe wakes the watcher: the handler writes one byte into it and the
 	// watcher blocks on the read end, so an idle process wakes no timer. The
 	// watcher owns the read end and `restore_signals` closes the write end.
@@ -437,6 +437,7 @@ pub fn (mut a App) run(server Server) ! {
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
 	a.opts.body_buffer_max = a.opts.body_buffer_limit()
 	a.opts.workers = if a.opts.workers == 0 { cpu.available_cpus() } else { a.opts.workers }
+	a.inflight.init()
 	a.env = a.opts.env or { Env.dev }
 	if !isnil(a.hub_loop) && a.hub_auto && !isnil(a.hub_resize) {
 		a.hub_resize(a.hub_loop, a.opts.workers) or { return err }
@@ -705,7 +706,7 @@ fn watch_signals(app &App) {
 // process is about to exit either way, and an unbounded wait would hang it.
 fn (a &App) drain_until(deadline u64) ! {
 	for {
-		left := stdatomic.load_u64(&a.inflight)
+		left := a.inflight.value()
 		if left == 0 {
 			return
 		}
@@ -730,24 +731,23 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 	return c.resp.snapshot()
 }
 
-// core_setup is the per-request setup a middleware may depend on: the deadline, the
-// concurrency slot and the scratch lease. It runs after the recover frame and before
-// any user middleware, so a global middleware can read `remaining()` and
-// `scratch[T]()`, and so the concurrency limit bounds the whole chain, including a
-// middleware that answers without calling `next`.
+// core_setup is the per-request setup a middleware may depend on: the deadline and
+// the scratch lease. It runs after the recover frame and before any user
+// middleware, so a global middleware can read `remaining()` and `scratch[T]()`.
 //
-// The slot and the lease are returned in a `defer`, so a short-circuit or an unwind
-// still releases them. A request that finds every slot taken is a 503 returned here,
-// before user middleware: the load shedder must not run the work it is shedding.
+// The in-flight count and the lease are returned in two `defer`s, so a
+// short-circuit or an unwind still releases both. The in-flight defer is
+// registered first and runs last: the scratch lease is released before the
+// request stops counting as in flight.
 fn (a &App) core_setup() Layer {
 	return fn [a] (next Handler) Handler {
 		return fn [a, next] (mut c Ctx) ! {
 			limits := a.limits
-			if !a.acquire(limits.max_concurrent) {
-				return limits.busy_error()
-			}
+			raw := c.req.raw
+			inflight_key := if isnil(raw.loop) { u64(voidptr(raw)) } else { u64(raw.loop) }
+			inflight_slot := a.inflight.add(inflight_key)
 			defer {
-				a.release()
+				a.inflight.sub(inflight_slot)
 			}
 			// The deadline is the only per-request cost of the limits, and it is off
 			// unless the application set one: with no `request_timeout` nothing reads
@@ -759,9 +759,6 @@ fn (a &App) core_setup() Layer {
 				c.req.deadline = start + u64(limits.request_timeout)
 			}
 			mut scratch := &a.scratch_pool
-			// The release is registered before the lease, so a slot factory that panics
-			// still returns the slot the pool may have taken. A nil pointer is the no-key
-			// case.
 			defer {
 				scratch.release(c.req.scratch_ptr)
 				c.req.scratch_ptr = unsafe { nil }
@@ -783,10 +780,10 @@ fn (a &App) core_setup() Layer {
 //
 // The global chain wraps the terminal that enforces the limits and dispatches, so a
 // middleware installed with `App.use` sees every request: a 404, a 405, the
-// automatic `OPTIONS`, a limit rejection and a shutdown 503 included. The deadline,
-// the concurrency slot and the scratch lease are set up before the user middleware,
-// so a middleware can read `remaining()` and `scratch[T]()`. The route chain still
-// runs only on a match, and `on_status` runs after everything else.
+// automatic `OPTIONS`, a limit rejection and a shutdown 503 included. The deadline
+// and the scratch lease are set up before the user middleware, so a middleware can
+// read `remaining()` and `scratch[T]()`. The route chain still runs only on a match,
+// and `on_status` runs after everything else.
 //
 // A request whose method the router does not know still enters the chain: the
 // method becomes `Method.unknown` and the dispatcher answers 405, so a middleware
@@ -849,9 +846,8 @@ fn (a &App) finish(mut c Ctx) {
 }
 
 // serve_terminal is the end of the global chain: it refuses a request during a
-// shutdown, enforces the limits and dispatches. The concurrency slot, the deadline
-// and the scratch lease are already set up by `core_setup`, before the user
-// middleware.
+// shutdown, enforces the limits and dispatches. The deadline and the scratch lease
+// are already set up by `core_setup`, before the user middleware.
 fn (a &App) serve_terminal(mut c Ctx) ! {
 	if stdatomic.load_u64(&a.stopping) != 0 {
 		return fail(
@@ -992,25 +988,6 @@ fn (a &App) panic_guarded(mut c Ctx, msg string) {
 		}
 	}
 	a.panic_fn(mut c, msg)
-}
-
-// acquire takes one concurrency slot, or reports that every slot is busy. It is
-// two atomic operations instead of a lock and a queue, so a request that finds
-// the server full gets its 503 immediately instead of waiting behind the others;
-// the count may overshoot the limit for the moment the rejected request needs to
-// put its slot back, and no request is ever admitted past the limit.
-fn (a &App) acquire(max int) bool {
-	taken := stdatomic.add_u64(&a.inflight, 1) - 1
-	if taken >= u64(max) {
-		stdatomic.sub_u64(&a.inflight, 1)
-		return false
-	}
-	return true
-}
-
-// release returns the concurrency slot acquire took.
-fn (a &App) release() {
-	stdatomic.sub_u64(&a.inflight, 1)
 }
 
 // allow_value builds the `Allow` value of a 405 and of an automatic OPTIONS: the
