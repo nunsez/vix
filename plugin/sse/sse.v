@@ -138,7 +138,7 @@ mut:
 //	mut conn := c.detach()!
 //	mut events := sse.attach(loop, conn, topics: ['news'], heartbeat: 15 * time.second)!
 //	events.send(vix.SSEEvent{data: 'hello'})!
-pub fn attach(loop &hub.Hub, conn vix.Conn, opts Opts) !&Stream {
+pub fn attach(loop &hub.Pool, conn vix.Conn, opts Opts) !&Stream {
 	// The head is built before a byte is written, so a bad status or a header the
 	// head owns is refused with nothing sent. `writer` keeps the byte-stream
 	// contract: the `!is` check below narrows `conn` to the reactor's smaller one,

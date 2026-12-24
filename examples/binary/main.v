@@ -28,7 +28,7 @@ const max_frame = 65536
 @[heap]
 struct State {
 mut:
-	loop &hub.Hub = unsafe { nil }
+	loop &hub.Pool = unsafe { nil }
 }
 
 // FrameDecoder is one connection's state: the bytes of a frame that has not

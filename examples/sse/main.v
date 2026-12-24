@@ -30,7 +30,7 @@ events.onmessage = (e) => {
 @[heap]
 struct State {
 mut:
-	loop &hub.Hub = unsafe { nil }
+	loop &hub.Pool = unsafe { nil }
 }
 
 // build returns the application with its routes, and the state the handlers

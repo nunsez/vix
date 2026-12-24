@@ -54,7 +54,7 @@ mut:
 	env     Env // resolved run mode, read by the error renderer
 	server  Server
 	// hub_loop is the optional event loop of phase 9, opaque to the core: the
-	// platform glue in `app_hub_bsd.v`/`app_hub_linux.v` owns the `hub.Hub` and
+	// platform glue in `app_hub_bsd.v`/`app_hub_linux.v` owns the `hub.Pool` and
 	// fills the three calls. It is nil until `hub` creates it, and `run` starts it
 	// before the adapter accepts.
 	hub_loop  voidptr        = unsafe { nil }

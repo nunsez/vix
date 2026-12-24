@@ -131,8 +131,8 @@ struct State {
 mut:
 	// loop is the hub a connection is attached to. It is set once, before `run`
 	// starts serving, so a handler can never attach to a nil loop.
-	loop  &hub.Hub = unsafe { nil }
-	rooms &Rooms   = unsafe { nil }
+	loop  &hub.Pool = unsafe { nil }
+	rooms &Rooms    = unsafe { nil }
 }
 
 // broadcast serializes one event and publishes it to the room. `ws.broadcast`

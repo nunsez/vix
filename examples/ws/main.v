@@ -18,7 +18,7 @@ mut:
 	// before `run` starts serving, and every handler reads it from the state:
 	// a `Ctx` handler as `c.app[State]().loop`, a WebSocket callback through
 	// the state it captured.
-	loop &hub.Hub = unsafe { nil }
+	loop &hub.Pool = unsafe { nil }
 }
 
 // joined registers a connection and returns how many are online now.

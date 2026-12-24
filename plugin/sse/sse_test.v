@@ -206,11 +206,12 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 	mut clock := &Clock{
 		ms: 1000
 	}
-	mut h := hub.new(
-		now: fn [clock] () i64 {
+	mut h := hub.new_pool(hub.HubOpts{
+		workers: 1
+		now:     fn [clock] () i64 {
 			return clock.ms
 		}
-	)!
+	})!
 	defer {
 		h.close()
 	}
@@ -268,7 +269,7 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 }
 
 fn test_a_write_during_attach_does_not_overtake_pending() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -308,7 +309,7 @@ fn test_a_write_during_attach_does_not_overtake_pending() ! {
 }
 
 fn test_a_publish_reaches_a_subscribed_stream() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -332,7 +333,7 @@ fn test_a_publish_reaches_a_subscribed_stream() ! {
 }
 
 fn test_retry_is_the_first_field_of_the_stream() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -350,7 +351,7 @@ fn test_retry_is_the_first_field_of_the_stream() ! {
 }
 
 fn test_the_stream_stops_when_the_client_disconnects() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -378,7 +379,7 @@ fn test_the_stream_stops_when_the_client_disconnects() ! {
 }
 
 fn test_attach_refuses_a_head_it_cannot_build() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -399,7 +400,7 @@ fn test_attach_refuses_a_head_it_cannot_build() ! {
 }
 
 fn test_attach_refuses_a_header_the_head_owns() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -425,7 +426,7 @@ fn test_attach_refuses_a_header_the_head_owns() ! {
 }
 
 fn test_attach_refuses_a_negative_retry() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -446,7 +447,7 @@ fn test_attach_refuses_a_negative_retry() ! {
 }
 
 fn test_attach_refuses_a_connection_the_loop_cannot_watch() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -458,7 +459,7 @@ fn test_attach_refuses_a_connection_the_loop_cannot_watch() ! {
 }
 
 fn test_send_is_safe_from_two_threads() ! {
-	mut h := hub.new()!
+	mut h := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		h.close()
 	}
@@ -526,8 +527,8 @@ fn test_send_is_safe_from_two_threads() ! {
 @[heap]
 struct AppState {
 mut:
-	loop   &hub.Hub = unsafe { nil }
-	stream &Stream  = unsafe { nil }
+	loop   &hub.Pool = unsafe { nil }
+	stream &Stream   = unsafe { nil }
 }
 
 fn free_addr() !string {

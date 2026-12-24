@@ -26,7 +26,7 @@ const max_line = 4096
 @[heap]
 struct State {
 mut:
-	loop &hub.Hub = unsafe { nil }
+	loop &hub.Pool = unsafe { nil }
 }
 
 // LineDecoder is one connection's state: the bytes of a line that has not ended

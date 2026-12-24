@@ -41,6 +41,10 @@ pub:
 	// transport whose Conn owns a separate heap handle uses it to release that
 	// handle after close.
 	on_conn_close fn (conn Conn) = unsafe { nil }
+	// workers is the number of event loops a pool created with `new_pool` starts.
+	// Zero resolves to one loop per CPU. A single `Hub` created with `new` always
+	// has one loop and ignores this field.
+	workers int
 }
 
 // Event is one readiness notification a backend returns: the descriptor and the
@@ -67,8 +71,9 @@ pub type EventFn = fn (mut h Hub, id u64)
 //
 // A caller that drives its own connections — a transport, rather than the pub/sub
 // clients this package ships — builds a watch per descriptor and keeps the state
-// the callbacks read. The hub owns the backend, the timers and the wake pipe, so a
-// second loop in the same process would duplicate all three.
+// the callbacks read. The hub owns the backend, the timers and the wake pipe, so
+// a pool (`new_pool`) is the way to get several loops; a hand-rolled second loop
+// would duplicate all three.
 pub struct Watch {
 pub mut:
 	id       u64
@@ -82,10 +87,14 @@ pub mut:
 // Hub is one event loop: the backend descriptor, the descriptors it watches, a
 // self-pipe that wakes it from another thread and a heap of timers. It is
 // created with new and owned by the application that runs it; the zero value is
-// not usable.
+// not usable. A pool created with new_pool owns several independent hubs and
+// routes connections and publishes across them.
 pub struct Hub {
 	opts HubOpts
 mut:
+	// pool is the pool this loop belongs to, or nil for a standalone hub. A
+	// publish from a pooled loop fans out to every loop in the pool.
+	pool          &Pool = unsafe { nil }
 	backend       Backend
 	wake_read     int = -1
 	wake_write    int = -1

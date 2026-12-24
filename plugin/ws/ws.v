@@ -490,18 +490,16 @@ fn tick_for(idle time.Duration) time.Duration {
 // and no connection is taken. A successful one writes the `101` through the
 // detached connection, so the adapter sends nothing and does not close it, and
 // the hub owns the socket from then on.
-pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
+pub fn new(loop &hub.Pool, handler WsHandler) vix.Handler {
 	// One dispatcher per route, not one closure per connection: the closure
 	// runtime retains every closure created until it is explicitly released, and
 	// a server that accepts connections for hours must not grow with them.
-	// The queue and both closures are allocated on the ordinary heap, not in the
-	// caller's arena: the queue outlives route registration, and a GC build must
-	// see the queued connections and the `Ws` objects through it.
+	// The queue and its per-loop wake closures are allocated on the ordinary heap,
+	// not in the caller's arena: the queue outlives route registration, and a GC
+	// build must see the queued connections and the `Ws` objects through it.
 	mut scope := vheap.begin()
 	mut queue := &WsAttachQueue{}
-	queue.wake = fn [queue] (mut h hub.Hub) {
-		queue.drain(mut h)
-	}
+	scope.end()
 	route := fn [loop, handler, queue] (mut c vix.Ctx) ! {
 		hs := check_handshake(mut c.req, handler)
 		if !hs.ok {
@@ -541,7 +539,9 @@ pub fn new(loop &hub.Hub, handler WsHandler) vix.Handler {
 				ws_default_max_message
 			}
 			ws.last_active = time.sys_mono_now()
-			queue.enqueue(loop, hub_conn, ws)
+			mut pool := unsafe { &hub.Pool(loop) }
+			mut target := pool.next_loop()
+			queue.enqueue(target, hub_conn, ws)
 		} else {
 			conn.close() or {}
 		}
@@ -556,40 +556,77 @@ struct WsAttach {
 	ws   &Ws
 }
 
-// WsAttachQueue hands new connections to one loop without creating a closure per
-// connection. The route handler appends and posts the persistent `wake` closure;
-// the loop drains the queue on its own thread.
+// WsAttachQueue hands new connections to the pool's loops without creating a
+// closure per connection. The route handler picks the next loop, appends the
+// connection to that loop's queue and posts the persistent `wake` closure; the
+// loop drains only its own queue on its own thread.
 struct WsAttachQueue {
 mut:
+	lock   sync.Mutex
+	shards []&WsShardQueue
+}
+
+// WsShardQueue is the attach queue of one loop. It lives on the ordinary heap and
+// is created once per loop the route sees.
+struct WsShardQueue {
+mut:
+	loop  &hub.Hub = unsafe { nil }
 	lock  sync.Mutex
 	items []WsAttach
 	off   int
 	wake  fn (mut hub.Hub) = unsafe { nil }
 }
 
-fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
+// shard_queue returns the queue of `loop`, creating it and its wake closure on
+// first use.
+fn (mut q WsAttachQueue) shard_queue(loop &hub.Hub) &WsShardQueue {
 	q.lock.lock()
-	vheap.grow(mut q.items, q.items.len + 1)
-	q.items << WsAttach{
+	defer {
+		q.lock.unlock()
+	}
+	for sq in q.shards {
+		if sq.loop == loop {
+			return sq
+		}
+	}
+	mut scope := vheap.begin()
+	mut sq := &WsShardQueue{
+		loop: unsafe { loop }
+	}
+	sq.wake = fn [sq] (mut h hub.Hub) {
+		sq.drain(mut h)
+	}
+	vheap.grow(mut q.shards, q.shards.len + 1)
+	q.shards << sq
+	scope.end()
+	return sq
+}
+
+fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
+	mut sq := q.shard_queue(loop)
+	sq.lock.lock()
+	vheap.grow(mut sq.items, sq.items.len + 1)
+	sq.items << WsAttach{
 		conn: conn
 		ws:   unsafe { ws }
 	}
-	q.lock.unlock()
-	loop.post(q.wake)
+	sq.lock.unlock()
+	mut target := unsafe { &hub.Hub(loop) }
+	target.post(sq.wake)
 }
 
-fn (mut q WsAttachQueue) drain(mut h hub.Hub) {
+fn (mut sq WsShardQueue) drain(mut h hub.Hub) {
 	for {
-		q.lock.lock()
-		if q.off >= q.items.len {
-			q.items.clear()
-			q.off = 0
-			q.lock.unlock()
+		sq.lock.lock()
+		if sq.off >= sq.items.len {
+			sq.items.clear()
+			sq.off = 0
+			sq.lock.unlock()
 			break
 		}
-		item := q.items[q.off]
-		q.off++
-		q.lock.unlock()
+		item := sq.items[sq.off]
+		sq.off++
+		sq.lock.unlock()
 		attach_ws(mut h, item.conn, item.ws)
 	}
 }
@@ -682,6 +719,6 @@ fn attach_ws(mut h hub.Hub, conn hub.Conn, ws &Ws) {
 // copy per subscriber. Safe from any thread, like the publish it wraps.
 //
 //	ws.broadcast(loop, 'room', '{"event":"msg"}')
-pub fn broadcast(loop &hub.Hub, topic string, text string) {
+pub fn broadcast(loop &hub.Pool, topic string, text string) {
 	loop.publish(topic, frame_bytes(op_text, text.bytes()))
 }

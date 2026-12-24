@@ -38,7 +38,7 @@ fn (c &WsAttachFailConn) fd() int {
 }
 
 fn test_a_failed_hub_attach_closes_the_detached_connection() ! {
-	mut loop := hub.new()!
+	mut loop := hub.new_pool(hub.HubOpts{ workers: 1 })!
 	defer {
 		loop.close()
 	}
@@ -689,6 +689,39 @@ fn test_broadcast_frames_once_and_reaches_every_subscriber() {
 
 	first.close()!
 	second.close()!
+}
+
+fn test_broadcast_reaches_subscribers_on_every_pool_loop() {
+	app, addr, done := start_ws_opts(broadcast_handler(), hub.HubOpts{
+		workers: 4
+	})!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	mut conns := []net.TcpConn{cap: 4}
+	defer {
+		for mut conn in conns {
+			conn.close() or {}
+		}
+	}
+	for _ in 0 .. 4 {
+		mut conn := net.dial_tcp(addr)!
+		conn.set_read_timeout(2 * time.second)
+		conn.write_string(handshake_request('/ws', 'dGhlIHNhbXBsZSBub25jZQ==', '13', ''))!
+		_ := read_head(mut conn)!
+		op, payload := read_frame(mut conn)!
+		assert op == op_text, 'expected the ready frame, got opcode ${op}'
+		assert payload == 'ready'.bytes(), 'expected ready, got "${payload.bytestr()}"'
+		conns << conn
+	}
+	assert app.hub()!.workers() == 4, 'expected the pool to keep its worker count'
+	broadcast(app.hub()!, 'room', 'across loops')
+	for mut conn in conns {
+		op, payload := read_frame(mut conn)!
+		assert op == op_text, 'expected a text frame, got opcode ${op}'
+		assert payload == 'across loops'.bytes(), 'expected the broadcast, got "${payload.bytestr()}"'
+	}
 }
 
 // test_the_request_snapshot_survives_the_request_that_opened_it churns the

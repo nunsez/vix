@@ -116,6 +116,16 @@ pub fn (mut c Client) unsubscribe(topic string) {
 // by the loop, so a subscriber that cannot keep up is closed by its own limits
 // rather than blocking the publisher.
 pub fn (mut h Hub) publish(topic string, data []u8) {
+	if !isnil(h.pool) {
+		h.pool.publish(topic, data)
+		return
+	}
+	h.publish_local(topic, data)
+}
+
+// publish_local queues `data` for the subscribers on this loop only. The pool
+// calls it for every loop, and a standalone hub's publish calls it directly.
+fn (mut h Hub) publish_local(topic string, data []u8) {
 	h.wake_lock.lock()
 	if h.wake_write < 0 {
 		h.wake_lock.unlock()

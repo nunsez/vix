@@ -5,6 +5,7 @@ module hub
 
 import os
 import sync
+import sync.stdatomic
 import time
 
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
@@ -211,8 +212,15 @@ fn (c &Client) fd() int {
 fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 	fd := conn.fd()
 	set_nonblocking(fd)!
-	id := h.next_id
-	h.next_id++
+	// A pooled hub takes its ids from the pool, so a connection id is unique
+	// across every loop and an application map keyed by `Client.id` stays
+	// correct when connections are spread over several loops.
+	mut id := h.next_id
+	if isnil(h.pool) {
+		h.next_id++
+	} else {
+		id = stdatomic.add_u64(&h.pool.next_id, 1)
+	}
 	read_buf := h.take_buffer()
 	mut scope := heap_scope()
 	c := &Client{
