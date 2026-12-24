@@ -61,6 +61,16 @@ fn test_fragments_are_joined() {
 	assert b.kind == .message
 	assert b.opcode == op_text
 	assert b.payload == 'hello'.bytes()
+	assert d.fragment.len == 0, 'a delivered fragment buffer must not stay charged'
+}
+
+fn test_fragment_budget_rejects_overflow() {
+	mut b := WsBudget{}
+	assert b.acquire(ws_held_max), 'the full budget must be accepted'
+	assert !b.acquire(1), 'one byte over the budget must be refused'
+	b.release(ws_held_max)
+	assert b.acquire(1), 'released bytes must be available again'
+	b.release(1)
 }
 
 fn test_ping_is_a_control_frame() {

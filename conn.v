@@ -57,6 +57,16 @@ pub fn (c &Response) takeover_mode() Takeover {
 	return c.takeover
 }
 
+// serving_loop returns the opaque event loop of the transport that served the
+// request, or nil when the adapter has none or the request came from the
+// in-process client. It is the loop a detached connection can stay on.
+pub fn (c &Ctx) serving_loop() voidptr {
+	if isnil(c.req.raw) {
+		return unsafe { nil }
+	}
+	return c.req.raw.loop
+}
+
 // conn returns the connection of this request without taking it, or `none` when
 // the request has none: the in-process test client and an adapter without a
 // hijack path build no connection. A handler reads the raw bytes through it and

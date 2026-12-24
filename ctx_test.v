@@ -78,7 +78,7 @@ fn test_raw_request_size() {
 	// connection a handler may take away. `BodySource` is a sumtype, so it is
 	// 16-byte aligned inside the struct, and the `Conn` interface value costs 16
 	// bytes per worker.
-	assert sizeof(RawRequest) == 368
+	assert sizeof(RawRequest) == 376
 	assert sizeof(BodySource) == 56
 }
 

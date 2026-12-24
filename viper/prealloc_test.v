@@ -37,8 +37,8 @@ fn big_body() string {
 
 fn pre_app() !&vix.App {
 	app := vix.new(&PreApp{})
-	loop := app.hub()!
-	app.routes(fn [loop] (mut r vix.Router) ! {
+	_ := app.hub()!
+	app.routes(fn (mut r vix.Router) ! {
 		r.get('/alloc/{n}', fn (mut c vix.Ctx) ! {
 			// The header block and the body are built inside the request arena: the
 			// header array grows there and the body is a fresh string, so both would
@@ -63,7 +63,7 @@ fn pre_app() !&vix.App {
 				path: arena_file.all_before('.txt') + '.txt'
 			}
 		})!
-		r.get('/ws', ws.new(loop, ws.WsHandler{
+		r.get('/ws', ws.new(
 			on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
 				if msg.text {
 					w.write_text_bytes(msg.data) or {}
@@ -71,7 +71,7 @@ fn pre_app() !&vix.App {
 					w.write_binary(msg.data) or {}
 				}
 			}
-		}))!
+		))!
 	})!
 	return app
 }

@@ -27,3 +27,13 @@ mut:
 	run(app &App, opts Options) !
 	shutdown() !
 }
+
+// HubPreparer is an optional hook an adapter implements when it shares the
+// application's hub loops. `App.run` calls it before it starts the hub thread, so
+// the adapter can install its worker and transport on each loop while the loops
+// are still idle; `run` then starts accepting. An adapter that owns its loops
+// does not need the hook.
+pub interface HubPreparer {
+mut:
+	prepare(app &App, opts Options) !
+}

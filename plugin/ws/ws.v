@@ -4,6 +4,7 @@ import crypto.sha1
 import encoding.base64
 import strings
 import sync
+import sync.stdatomic
 import time
 import vix
 import vix.hub
@@ -26,6 +27,11 @@ const ws_default_max_message = 16384
 // ws_max_close_reason is the room a close frame leaves for the reason: a control
 // frame carries at most 125 bytes and the code takes two.
 const ws_max_close_reason = 123
+
+// ws_held_max is how many bytes of partially assembled messages one route's loop
+// may hold at once. A connection has its own `max_message`, but many connections
+// together could otherwise pin an unbounded amount of memory on a loop.
+const ws_held_max = 64 * 1024 * 1024
 
 // WsMessage is one complete message the client sent. `data` borrows the decoder's
 // buffer and is valid only for the callback, so a handler that keeps it must copy
@@ -66,9 +72,16 @@ pub fn (r &WsRequest) header(name string) string {
 	return ''
 }
 
-// WsHandler is what a route hands `ws.new`. Every callback runs on the hub's loop
-// thread and must not block: a callback that waits holds every connection on that
-// loop (D137).
+// WsHandler is what a route hands `ws.new`. Every field is optional and the type
+// is `@[params]`, so a route sets only the callbacks it means:
+//
+//	r.get('/ws', ws.new(on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
+//		w.write_text_bytes(msg.data) or {}
+//	}))!
+//
+// Every callback runs on the hub's loop thread and must not block: a callback that
+// waits holds every connection on that loop (D137).
+@[params]
 pub struct WsHandler {
 pub:
 	// on_open runs once after the handshake, before the loop watches the socket.
@@ -92,9 +105,37 @@ pub:
 	check_origin fn (origin string) bool = unsafe { nil }
 }
 
-// Ws is one WebSocket connection. A callback receives it and writes through it;
-// the bytes go through the hub's queue, so a write from a callback or another
-// thread has the same path and the same limits.
+// WsBudget is the shared fragment budget of one route on one loop.
+struct WsBudget {
+mut:
+	held u64
+}
+
+// acquire reserves `n` bytes and returns false when the budget would be exceeded.
+fn (mut b WsBudget) acquire(n int) bool {
+	if n <= 0 {
+		return true
+	}
+	now := stdatomic.add_u64(&b.held, n)
+	if now > u64(ws_held_max) {
+		stdatomic.sub_u64(&b.held, n)
+		return false
+	}
+	return true
+}
+
+// release returns `n` bytes to the budget.
+fn (mut b WsBudget) release(n int) {
+	if n <= 0 {
+		return
+	}
+	stdatomic.sub_u64(&b.held, n)
+}
+
+// Ws is one WebSocket connection. A callback receives it and writes through it
+// on the connection's loop thread; the bytes go through the hub's loop-owned
+// output queue and are flushed before the callback returns. For a send from
+// another thread use `ws.broadcast` or the hub client's thread-safe write.
 pub struct Ws {
 pub mut:
 	// client is the hub connection the plugin attached. It is set before
@@ -111,13 +152,14 @@ pub:
 	// request is the handshake request of the connection.
 	request WsRequest
 mut:
-	handler     WsHandler
-	decoder     FrameDecoder
-	pending     []u8
-	frame_buf   []u8
-	last_active i64
-	closed      bool
-	released    bool
+	handler       WsHandler
+	decoder       FrameDecoder
+	pending       []u8
+	last_active   i64
+	closed        bool
+	released      bool
+	budget        &WsBudget = unsafe { nil }
+	fragment_held int
 	// attaching is true while `hub.attach` runs; `close_called` records that
 	// `on_close` already ran. Together they let a failed attach free the object
 	// once instead of leaking it or reading a freed pointer.
@@ -156,15 +198,15 @@ pub fn (mut ws Ws) close(code int, reason string) ! {
 	}
 	ws.send_close(code, reason)
 	if !isnil(ws.client) {
-		ws.client.close()
+		ws.client.close_loop()
 	}
 }
 
-// write_frame builds one frame in the connection's reusable buffer and appends it
-// to the hub's output queue, which copies the bytes into its own reusable buffer.
-// A message that does not fit the hub's output limit is an error and leaves the
-// connection open: one oversized message is not a slow peer, and closing for it
-// would turn a caller's mistake into a dead connection.
+// write_frame builds the frame header on the stack and appends it with the
+// payload in one queued write, so no intermediate frame buffer is allocated or
+// copied. A message that does not fit the hub's output limit is an error and
+// leaves the connection open: one oversized message is not a slow peer, and
+// closing for it would turn a caller's mistake into a dead connection.
 fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
 	if ws.closed {
 		return error('ws: the connection is closed')
@@ -172,14 +214,13 @@ fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
 	if isnil(ws.client) {
 		return error('ws: the connection is not attached')
 	}
-	ws.frame_buf.clear()
-	vheap.grow(mut ws.frame_buf, payload.len + 10)
-	append_frame(mut ws.frame_buf, opcode, payload)
+	mut head := [10]u8{}
+	hlen := frame_head(mut head, opcode, payload.len)
 	limit := ws.client.pending_limit()
-	if limit > 0 && ws.frame_buf.len > limit {
-		return error('ws: a message of ${ws.frame_buf.len} bytes exceeds the hub output limit of ${limit} bytes')
+	if limit > 0 && hlen + payload.len > limit {
+		return error('ws: a message of ${hlen + payload.len} bytes exceeds the hub output limit of ${limit} bytes')
 	}
-	ws.client.write_owned(ws.frame_buf)!
+	ws.client.write_loop_parts(head[..hlen], payload)!
 	ws.last_active = time.sys_mono_now()
 }
 
@@ -195,10 +236,15 @@ fn (mut ws Ws) send_close(code int, reason string) {
 	}
 	reason_bytes := if reason == '' { []u8{} } else { unsafe { reason.str.vbytes(reason.len) } }
 	truncated := truncate_utf8(reason_bytes, ws_max_close_reason)
-	ws.frame_buf.clear()
-	vheap.grow(mut ws.frame_buf, 4 + truncated.len)
-	append_close_frame(mut ws.frame_buf, code, truncated)
-	ws.client.write_owned(ws.frame_buf) or {}
+	mut payload := [125]u8{}
+	payload[0] = u8((code >> 8) & 0xff)
+	payload[1] = u8(code & 0xff)
+	for i in 0 .. truncated.len {
+		payload[2 + i] = truncated[i]
+	}
+	mut head := [10]u8{}
+	hlen := frame_head(mut head, op_close, 2 + truncated.len)
+	ws.client.write_loop_parts(head[..hlen], payload[..2 + truncated.len]) or {}
 }
 
 // send_close_empty answers a peer that sent a close frame without a code. RFC 6455
@@ -211,9 +257,9 @@ fn (mut ws Ws) send_close_empty() {
 	if isnil(ws.client) {
 		return
 	}
-	ws.frame_buf.clear()
-	append_frame(mut ws.frame_buf, op_close, []u8{})
-	ws.client.write_owned(ws.frame_buf) or {}
+	mut head := [10]u8{}
+	hlen := frame_head(mut head, op_close, 0)
+	ws.client.write_loop_parts(head[..hlen], []u8{}) or {}
 }
 
 // shutdown writes the close frame a hub shutdown needs, so the peer sees 1001 and
@@ -228,21 +274,88 @@ fn (mut ws Ws) shutdown() {
 // feed appends the bytes the loop read and decodes as many complete frames as
 // they hold. The incomplete tail is kept for the next read, so a frame that
 // straddles two reads is reassembled and not lost.
+// sync_fragment_budget keeps the loop's held-fragment charge equal to the
+// decoder's fragment buffer. It returns false when the budget refused the growth;
+// in that case the connection is already closing with 1013.
+fn (mut ws Ws) sync_fragment_budget() bool {
+	if isnil(ws.budget) {
+		return true
+	}
+	cur := ws.decoder.fragment.len
+	if cur > ws.fragment_held {
+		if !ws.budget.acquire(cur - ws.fragment_held) {
+			ws.release_fragment_budget()
+			ws.close(1013, 'fragment budget exceeded') or {}
+			return false
+		}
+		ws.fragment_held = cur
+	} else if cur < ws.fragment_held {
+		ws.budget.release(ws.fragment_held - cur)
+		ws.fragment_held = cur
+	}
+	return true
+}
+
+// release_fragment_budget returns this connection's held fragment bytes to the
+// route's loop budget.
+fn (mut ws Ws) release_fragment_budget() {
+	if ws.fragment_held > 0 && !isnil(ws.budget) {
+		ws.budget.release(ws.fragment_held)
+	}
+	ws.fragment_held = 0
+}
+
 fn (mut ws Ws) feed(data []u8) {
 	if ws.closed {
 		return
 	}
 	ws.last_active = time.sys_mono_now()
-	vheap.grow(mut ws.pending, ws.pending.len + data.len)
-	ws.pending << data
-	// The decoder and its callbacks slice this view, not `ws.pending` itself. An
-	// unmanaged view does not mark the managed buffer as shared, so `delete_many`
-	// below shifts the tail in place and keeps the capacity for the next read.
-	buf := unsafe { ws.pending.data.vbytes(ws.pending.len) }
+	if ws.pending.len > 0 {
+		vheap.grow(mut ws.pending, ws.pending.len + data.len)
+		ws.pending << data
+		// The decoder and its callbacks slice this view, not `ws.pending` itself. An
+		// unmanaged view does not mark the managed buffer as shared, so `delete_many`
+		// below shifts the tail in place and keeps the capacity for the next read.
+		buf := unsafe { ws.pending.data.vbytes(ws.pending.len) }
+		mut consumed := 0
+		for consumed < buf.len {
+			mut rest := unsafe { buf[consumed..] }
+			frame := ws.decoder.decode(mut rest)
+			if !ws.sync_fragment_budget() {
+				return
+			}
+			if frame.kind == .need_more {
+				if frame.consumed == 0 {
+					break
+				}
+				consumed += frame.consumed
+				continue
+			}
+			if !ws.apply_frame(frame) {
+				return
+			}
+			consumed += frame.consumed
+			if ws.closed {
+				break
+			}
+		}
+		if consumed > 0 {
+			// The bytes were consumed from the front, so the tail moves down in place
+			// and the backing array is reused instead of copied.
+			ws.pending.delete_many(0, consumed)
+		}
+		return
+	}
+	// The common case has no partial frame: decode the read buffer in place and
+	// keep only an incomplete tail. This avoids copying every complete frame into
+	// `pending` just to consume it again.
 	mut consumed := 0
-	for consumed < buf.len {
-		mut rest := unsafe { buf[consumed..] }
+	for consumed < data.len {
+		mut rest := unsafe { data[consumed..] }
 		frame := ws.decoder.decode(mut rest)
+		if !ws.sync_fragment_budget() {
+			return
+		}
 		if frame.kind == .need_more {
 			if frame.consumed == 0 {
 				break
@@ -250,28 +363,37 @@ fn (mut ws Ws) feed(data []u8) {
 			consumed += frame.consumed
 			continue
 		}
-		if frame.kind == .failure {
-			ws.close(frame.close_code, frame.reason) or {}
+		if !ws.apply_frame(frame) {
 			return
-		}
-		if frame.kind == .message {
-			ws.deliver(WsMessage{
-				text: frame.opcode == op_text
-				data: frame.payload
-			})
-		} else {
-			ws.control(frame)
 		}
 		consumed += frame.consumed
 		if ws.closed {
 			break
 		}
 	}
-	if consumed > 0 {
-		// The bytes were consumed from the front, so the tail moves down in place
-		// and the backing array is reused instead of copied.
-		ws.pending.delete_many(0, consumed)
+	if !ws.closed && consumed < data.len {
+		tail := unsafe { data[consumed..] }
+		vheap.grow(mut ws.pending, ws.pending.len + tail.len)
+		ws.pending << tail
 	}
+}
+
+// apply_frame delivers one decoded frame or closes the connection on a protocol
+// failure. It returns false when the failure already ended the connection.
+fn (mut ws Ws) apply_frame(frame DecodedFrame) bool {
+	if frame.kind == .failure {
+		ws.close(frame.close_code, frame.reason) or {}
+		return false
+	}
+	if frame.kind == .message {
+		ws.deliver(WsMessage{
+			text: frame.opcode == op_text
+			data: frame.payload
+		})
+	} else {
+		ws.control(frame)
+	}
+	return true
 }
 
 // control answers a ping, ignores a pong and answers a close before closing.
@@ -288,7 +410,7 @@ fn (mut ws Ws) control(frame DecodedFrame) {
 				ws.send_close(code, frame.payload[2..].bytestr())
 			}
 			if !isnil(ws.client) {
-				ws.client.close()
+				ws.client.close_loop()
 			}
 		}
 		else {}
@@ -296,13 +418,13 @@ fn (mut ws Ws) control(frame DecodedFrame) {
 }
 
 fn (mut ws Ws) deliver(msg WsMessage) {
-	if ws.handler.on_message != unsafe { nil } {
+	if !isnil(ws.handler.on_message) {
 		ws.handler.on_message(mut ws, msg)
 	}
 }
 
 fn (mut ws Ws) opened() {
-	if ws.handler.on_open != unsafe { nil } {
+	if !isnil(ws.handler.on_open) {
 		ws.handler.on_open(mut ws)
 	}
 }
@@ -313,7 +435,7 @@ fn (mut ws Ws) finished() {
 		// No close frame: the peer dropped the connection.
 		ws.close_code = 1006
 	}
-	if ws.handler.on_close != unsafe { nil } {
+	if !isnil(ws.handler.on_close) {
 		ws.handler.on_close(mut ws)
 	}
 }
@@ -326,8 +448,8 @@ fn (mut ws Ws) release_buffers() {
 		return
 	}
 	ws.released = true
+	ws.release_fragment_budget()
 	vheap.release(ws.pending)
-	vheap.release(ws.frame_buf)
 	vheap.release(ws.decoder.fragment)
 	vheap.release_string(ws.request.path)
 	vheap.release_string(ws.request.query)
@@ -423,7 +545,7 @@ fn check_handshake(mut req vix.Request, handler &WsHandler) Handshake {
 	if decoded.len != 16 {
 		return hs_fail(400, 'invalid Sec-WebSocket-Key')
 	}
-	if handler.check_origin != unsafe { nil } {
+	if !isnil(handler.check_origin) {
 		if !handler.check_origin(req.header(.origin)) {
 			return hs_fail(403, 'origin refused')
 		}
@@ -482,15 +604,30 @@ fn tick_for(idle time.Duration) time.Duration {
 	return half
 }
 
-// new returns the route handler that upgrades a request and attaches the
-// connection to `loop`. The loop is passed explicitly because a handler sees only
-// its `Ctx` and the plugin must not add a field to the core for its own use.
+// new returns the route handler that upgrades a request and keeps the connection
+// on the event loop of the transport that served the upgrade. With `viper` and
+// `App.hub` that loop is one of the application's hub workers, so HTTP requests
+// and WebSockets share the same workers and `broadcast` reaches every one of
+// them. A transport with no event loop of its own, such as `adapter/fast`, has no
+// serving loop and must use `new_on`.
 //
 // A request that fails the handshake gets a plain HTTP response (400, 403 or 426)
 // and no connection is taken. A successful one writes the `101` through the
 // detached connection, so the adapter sends nothing and does not close it, and
 // the hub owns the socket from then on.
-pub fn new(loop &hub.Pool, handler WsHandler) vix.Handler {
+pub fn new(handler WsHandler) vix.Handler {
+	return new_route(handler, unsafe { &hub.Pool(nil) }, true)
+}
+
+// new_on returns the route handler that upgrades a request and attaches the
+// connection to `loop`, a pool the application owns. Use it when the transport
+// has no serving loop of its own, such as `adapter/fast`; with `viper` prefer
+// `new`, which keeps the connection on the worker that served the upgrade.
+pub fn new_on(loop &hub.Pool, handler WsHandler) vix.Handler {
+	return new_route(handler, loop, false)
+}
+
+fn new_route(handler WsHandler, loop &hub.Pool, use_serving_loop bool) vix.Handler {
 	// One dispatcher per route, not one closure per connection: the closure
 	// runtime retains every closure created until it is explicitly released, and
 	// a server that accepts connections for hours must not grow with them.
@@ -499,8 +636,7 @@ pub fn new(loop &hub.Pool, handler WsHandler) vix.Handler {
 	// build must see the queued connections and the `Ws` objects through it.
 	mut scope := vheap.begin()
 	mut queue := &WsAttachQueue{}
-	scope.end()
-	route := fn [loop, handler, queue] (mut c vix.Ctx) ! {
+	route := fn [loop, handler, queue, use_serving_loop] (mut c vix.Ctx) ! {
 		hs := check_handshake(mut c.req, handler)
 		if !hs.ok {
 			c.resp.status(hs.status)
@@ -526,12 +662,11 @@ pub fn new(loop &hub.Pool, handler WsHandler) vix.Handler {
 			return
 		}
 		if conn is hub.Conn {
-			hub_conn := conn as hub.Conn
+			mut hub_conn := conn as hub.Conn
 			mut ws := &Ws{
-				handler:   handler
-				request:   request
-				pending:   []u8{cap: 4096}
-				frame_buf: []u8{cap: 256}
+				handler: handler
+				request: request
+				pending: []u8{cap: 1}
 			}
 			ws.decoder.max_message = if handler.max_message > 0 {
 				handler.max_message
@@ -539,9 +674,20 @@ pub fn new(loop &hub.Pool, handler WsHandler) vix.Handler {
 				ws_default_max_message
 			}
 			ws.last_active = time.sys_mono_now()
-			mut pool := unsafe { &hub.Pool(loop) }
-			mut target := pool.next_loop()
-			queue.enqueue(target, hub_conn, ws)
+			if use_serving_loop {
+				loop_ptr := c.serving_loop()
+				if isnil(loop_ptr) {
+					ws.free_self()
+					hub_conn.close() or {}
+					return error('ws: the serving transport has no event loop; use ws.new_on')
+				}
+				mut target := unsafe { &hub.Hub(loop_ptr) }
+				queue.enqueue_here(target, hub_conn, ws)
+			} else {
+				mut pool := unsafe { &hub.Pool(loop) }
+				mut target := pool.next_loop()
+				queue.enqueue(target, hub_conn, ws)
+			}
 		} else {
 			conn.close() or {}
 		}
@@ -570,11 +716,12 @@ mut:
 // is created once per loop the route sees.
 struct WsShardQueue {
 mut:
-	loop  &hub.Hub = unsafe { nil }
-	lock  sync.Mutex
-	items []WsAttach
-	off   int
-	wake  fn (mut hub.Hub) = unsafe { nil }
+	loop   &hub.Hub = unsafe { nil }
+	lock   sync.Mutex
+	items  []WsAttach
+	off    int
+	wake   fn (mut hub.Hub) = unsafe { nil }
+	budget &WsBudget        = unsafe { nil }
 }
 
 // shard_queue returns the queue of `loop`, creating it and its wake closure on
@@ -591,7 +738,8 @@ fn (mut q WsAttachQueue) shard_queue(loop &hub.Hub) &WsShardQueue {
 	}
 	mut scope := vheap.begin()
 	mut sq := &WsShardQueue{
-		loop: unsafe { loop }
+		loop:   unsafe { loop }
+		budget: &WsBudget{}
 	}
 	sq.wake = fn [sq] (mut h hub.Hub) {
 		sq.drain(mut h)
@@ -604,6 +752,8 @@ fn (mut q WsAttachQueue) shard_queue(loop &hub.Hub) &WsShardQueue {
 
 fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
 	mut sq := q.shard_queue(loop)
+	mut target_ws := unsafe { &Ws(ws) }
+	target_ws.budget = sq.budget
 	sq.lock.lock()
 	vheap.grow(mut sq.items, sq.items.len + 1)
 	sq.items << WsAttach{
@@ -613,6 +763,24 @@ fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
 	sq.lock.unlock()
 	mut target := unsafe { &hub.Hub(loop) }
 	target.post(sq.wake)
+}
+
+// enqueue_here is enqueue for a connection whose upgrade ran on `loop` itself.
+// The attach is queued with `post_from_loop`, so the loop reaches it on its next
+// turn without writing to the wake pipe.
+fn (mut q WsAttachQueue) enqueue_here(loop &hub.Hub, conn hub.Conn, ws &Ws) {
+	mut sq := q.shard_queue(loop)
+	mut target_ws := unsafe { &Ws(ws) }
+	target_ws.budget = sq.budget
+	sq.lock.lock()
+	vheap.grow(mut sq.items, sq.items.len + 1)
+	sq.items << WsAttach{
+		conn: conn
+		ws:   unsafe { ws }
+	}
+	sq.lock.unlock()
+	mut target := unsafe { &hub.Hub(loop) }
+	target.post_from_loop(sq.wake)
 }
 
 fn (mut sq WsShardQueue) drain(mut h hub.Hub) {

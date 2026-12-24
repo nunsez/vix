@@ -51,13 +51,13 @@ fn wait_listening(addr string, done chan string) !bool {
 fn start_ws() !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
 		mut app := vix.new(&WsState{})
-		loop := app.hub()!
-		app.routes(fn [loop] (mut r vix.Router) ! {
-			r.get('/ws', ws.new(loop, ws.WsHandler{
+		_ := app.hub()!
+		app.routes(fn (mut r vix.Router) ! {
+			r.get('/ws', ws.new(
 				on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
 					w.write_text_bytes(msg.data) or {}
 				}
-			}))!
+			))!
 		})!
 		addr := free_addr()!
 		app.listen(addr)

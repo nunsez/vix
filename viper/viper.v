@@ -103,7 +103,9 @@ mut:
 	workers []&Worker
 	// conns is how many connections the workers are serving, which a shutdown and
 	// a test read without stopping the loops.
-	conns u64
+	conns    u64
+	prepared bool
+	running  bool
 }
 
 // bound_addr returns the address the transport listens on, which a test needs
@@ -112,7 +114,7 @@ fn (mut s Server) bound_addr() string {
 	s.mu.lock()
 	listener := s.listener
 	s.mu.unlock()
-	if listener == unsafe { nil } {
+	if isnil(listener) {
 		return ''
 	}
 	addr := listener.addr() or { return '' }
@@ -124,13 +126,28 @@ fn (s &Server) live() int {
 	return int(stdatomic.load_u64(&s.conns))
 }
 
-fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
-	if stdatomic.load_u64(&s.stopping) != 0 {
+// prepare binds the listener and creates the workers without starting the loops.
+// `App.run` calls it before it starts the hub thread, so every shared loop gets
+// its transport while it is still idle; `run` also calls it for direct users.
+fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
+	s.mu.lock()
+	if s.prepared {
+		s.mu.unlock()
 		return
 	}
+	if stdatomic.load_u64(&s.stopping) != 0 {
+		s.mu.unlock()
+		return
+	}
+	s.mu.unlock()
 	mut listener := listen(opts.addr)!
 	s.mu.lock()
 	if stdatomic.load_u64(&s.stopping) != 0 {
+		s.mu.unlock()
+		listener.close() or {}
+		return
+	}
+	if s.prepared {
 		s.mu.unlock()
 		listener.close() or {}
 		return
@@ -140,29 +157,92 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	s.body_buffer_max = opts.body_buffer_max
 	s.shutdown_timeout = opts.shutdown_timeout
 	s.listener = listener
-	// One loop per worker, and the application's worker count decides how many:
-	// each loop owns its descriptors and its buffers, so two connections that are
-	// ready at the same moment are answered at the same moment.
-	count := if opts.workers == 0 { runtime.nr_cpus() } else { opts.workers }
+	// One loop per worker, and the application's worker count decides how many.
+	// When the application created a hub pool, its loops are these workers: HTTP
+	// and WebSocket then share the same event loops and the same cores. A pool
+	// created with the default worker count is resized to the configured count
+	// before the application starts it.
+	mut pool := unsafe { &hub.Pool(nil) }
+	mut shared := false
+	if p := app.hub_pool() {
+		pool = p
+		shared = true
+	}
+	count := if shared {
+		pool.workers()
+	} else if opts.workers == 0 {
+		runtime.nr_cpus()
+	} else {
+		opts.workers
+	}
 	mut start_failure := ?IError(none)
-	for _ in 0 .. count {
-		w := new_worker(s) or {
+	for i in 0 .. count {
+		mut loop := unsafe { &hub.Hub(nil) }
+		if shared {
+			if l := pool.loop_at(i) {
+				loop = l
+			}
+		}
+		w := new_worker_on(s, loop) or {
 			start_failure = err
 			break
 		}
 		s.workers << w
-		spawn w.run()
 	}
 	if err := start_failure {
 		s.listener = unsafe { nil }
 		s.mu.unlock()
 		listener.close() or {}
-		s.stop_workers()
+		s.close_prepared_workers()
 		return err
 	}
+	s.prepared = true
 	s.mu.unlock()
+}
+
+// close_prepared_workers releases loops created before `run` started them. Shared
+// loops belong to the application's hub and are left untouched.
+fn (mut s Server) close_prepared_workers() {
+	for w in s.workers {
+		if w.owned_loop {
+			w.loop.close()
+		}
+	}
+	s.workers.clear()
+}
+
+fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
+	s.prepare(app, opts)!
+	s.mu.lock()
+	if stdatomic.load_u64(&s.stopping) != 0 {
+		s.mu.unlock()
+		return
+	}
+	if s.running {
+		s.mu.unlock()
+		return error('${err_prefix}server is already running')
+	}
+	listener := s.listener
+	if isnil(listener) {
+		s.mu.unlock()
+		return error('${err_prefix}server is not prepared')
+	}
+	s.running = true
+	mut workers := []&Worker{cap: s.workers.len}
+	for w in s.workers {
+		workers << w
+	}
+	s.mu.unlock()
+	for w in workers {
+		if w.owned_loop {
+			spawn w.run()
+		}
+	}
 	defer {
 		listener.close() or {}
+		s.mu.lock()
+		s.running = false
+		s.mu.unlock()
 	}
 	mut next := 0
 	mut backoff := time.Duration(0)
@@ -199,7 +279,7 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		// asynchronously, so a check of the live count alone would let the accept
 		// loop take every connection that arrives while the worker is busy.
 		stdatomic.add_u64(&s.conns, 1)
-		w := s.workers[next % s.workers.len]
+		w := workers[next % workers.len]
 		next++
 		// The connection is registered on the loop's own thread: the backend is
 		// watched by that thread, so the descriptor enters it where it turns.
@@ -215,6 +295,9 @@ fn (mut s Server) stop_workers() {
 		w.loop.stop()
 	}
 	for w in s.workers {
+		if !w.owned_loop {
+			continue
+		}
 		for stdatomic.load_u64(&w.stopped) == 0 {
 			time.sleep(time.millisecond)
 		}
@@ -229,13 +312,22 @@ fn (mut s Server) shutdown() ! {
 	s.mu.lock()
 	stdatomic.store_u64(&s.stopping, 1)
 	listener := s.listener
+	running := s.running
 	mut workers := []&Worker{cap: s.workers.len}
 	for w in s.workers {
 		workers << w
 	}
 	s.mu.unlock()
-	if listener != unsafe { nil } {
+	if !isnil(listener) {
 		listener.close() or {}
+	}
+	if !running {
+		for w in workers {
+			if w.owned_loop {
+				w.loop.close()
+			}
+		}
+		return
 	}
 	for w in workers {
 		w.loop.post(fn [w] (mut h hub.Hub) {

@@ -232,11 +232,16 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 	}
 	message_opcode := d.fragment_opcode
 	d.fragment_opcode = 0
+	frag_payload := d.fragment
+	// The payload slice keeps the bytes and length; clearing the decoder's view
+	// lets the next fragmented message reuse the capacity and tells the loop that
+	// no fragment bytes are held any more.
+	d.fragment.clear()
 	return DecodedFrame{
 		kind:     .message
 		consumed: end
 		opcode:   message_opcode
-		payload:  d.fragment
+		payload:  frag_payload
 	}
 }
 
@@ -247,23 +252,34 @@ fn unmask(mut payload []u8, mask []u8) {
 	}
 }
 
+// frame_head writes the header of one unmasked server frame into `head` and
+// returns its length. The length uses the shortest canonical form.
+fn frame_head(mut head [10]u8, opcode u8, n int) int {
+	head[0] = 0x80 | opcode
+	if n < 126 {
+		head[1] = u8(n)
+		return 2
+	}
+	if n <= 65535 {
+		head[1] = 126
+		head[2] = u8(n >> 8)
+		head[3] = u8(n & 0xff)
+		return 4
+	}
+	head[1] = 127
+	for i in 0 .. 8 {
+		head[2 + i] = u8((u64(n) >> (u64(7 - i) * 8)) & 0xff)
+	}
+	return 10
+}
+
 // append_frame appends one unmasked server frame to `out`. A server frame never
 // carries a mask, and the length uses the shortest canonical form. The caller
 // clears `out` before reusing it; the buffer keeps its capacity across frames.
 fn append_frame(mut out []u8, opcode u8, payload []u8) {
-	out << 0x80 | opcode
-	if payload.len < 126 {
-		out << u8(payload.len)
-	} else if payload.len <= 65535 {
-		out << 126
-		out << u8(payload.len >> 8)
-		out << u8(payload.len & 0xff)
-	} else {
-		out << 127
-		for i := 7; i >= 0; i-- {
-			out << u8((u64(payload.len) >> (u64(i) * 8)) & 0xff)
-		}
-	}
+	mut head := [10]u8{}
+	hlen := frame_head(mut head, opcode, payload.len)
+	out << head[..hlen]
 	out << payload
 }
 
@@ -280,8 +296,8 @@ fn append_close_frame(mut out []u8, code int, reason []u8) {
 }
 
 // frame_bytes builds one unmasked server frame into a fresh buffer. It is the
-// one-shot form used by broadcast; the per-connection writer appends into its
-// reusable buffer instead.
+// one-shot form used by broadcast; the per-connection writer builds its header
+// on the stack and queues it with the payload instead.
 fn frame_bytes(opcode u8, payload []u8) []u8 {
 	mut out := []u8{cap: payload.len + 10}
 	append_frame(mut out, opcode, payload)

@@ -44,7 +44,7 @@ fn test_a_failed_hub_attach_closes_the_detached_connection() ! {
 	}
 	app := vix.new(&WsState{})
 	app.routes(fn [loop] (mut r vix.Router) ! {
-		r.get('/ws', new(loop, WsHandler{}))!
+		r.get('/ws', new_on(loop))!
 	})!
 	mut conn := &WsAttachFailConn{}
 	raw := &vix.RawRequest{
@@ -98,7 +98,7 @@ fn start_ws_opts(handler WsHandler, opts hub.HubOpts) !(&vix.App, string, chan s
 		app := vix.new(&WsState{})
 		loop := app.hub(opts)!
 		app.routes(fn [loop, handler] (mut r vix.Router) ! {
-			r.get('/ws', new(loop, handler))!
+			r.get('/ws', new_on(loop, handler))!
 		})!
 		addr := free_addr()!
 		app.listen(addr)
@@ -119,7 +119,7 @@ fn start_ws_churn(handler WsHandler) !(&vix.App, string, chan string) {
 		loop := app.hub(hub.HubOpts{})!
 		app.configure(workers: 1)
 		app.routes(fn [loop, handler] (mut r vix.Router) ! {
-			r.get('/ws', new(loop, handler))!
+			r.get('/ws', new_on(loop, handler))!
 			r.get('/churn', churn_handler)!
 		})!
 		addr := free_addr()!
@@ -314,9 +314,7 @@ fn test_bad_key_is_400_and_bad_version_is_426() {
 }
 
 fn test_a_message_over_the_limit_closes_with_1009() {
-	app, addr, done := start_ws(WsHandler{
-		max_message: 4
-	})!
+	app, addr, done := start_ws(max_message: 4)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -333,12 +331,12 @@ fn test_a_message_over_the_limit_closes_with_1009() {
 }
 
 fn test_subprotocol_is_selected_and_origin_is_checked() {
-	app, addr, done := start_ws(WsHandler{
+	app, addr, done := start_ws(
 		protocols:    ['chat']
 		check_origin: fn (origin string) bool {
 			return origin == 'https://ok.example'
 		}
-	})!
+	)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -370,11 +368,11 @@ fn test_subprotocol_is_selected_and_origin_is_checked() {
 }
 
 fn test_ten_thousand_messages_are_all_answered() {
-	app, addr, done := start_ws(WsHandler{
+	app, addr, done := start_ws(
 		on_message: fn (mut ws Ws, msg WsMessage) {
 			ws.write_text(msg.data.bytestr()) or {}
 		}
-	})!
+	)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -432,9 +430,7 @@ fn test_on_open_close_and_request_snapshot() {
 }
 
 fn test_idle_timeout_closes_with_1001() {
-	app, addr, done := start_ws(WsHandler{
-		idle_timeout: 60 * time.millisecond
-	})!
+	app, addr, done := start_ws(idle_timeout: 60 * time.millisecond)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -493,11 +489,11 @@ fn test_a_message_split_across_reads() {
 }
 
 fn test_a_server_initiated_close_from_on_message() {
-	app, addr, done := start_ws(WsHandler{
+	app, addr, done := start_ws(
 		on_message: fn (mut ws Ws, msg WsMessage) {
 			ws.close(4000, 'bye') or {}
 		}
-	})!
+	)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -516,11 +512,11 @@ fn test_a_server_initiated_close_from_on_message() {
 
 fn test_a_client_disconnect_mid_frame_is_1006() {
 	closed := chan int{cap: 1}
-	app, addr, done := start_ws(WsHandler{
+	app, addr, done := start_ws(
 		on_close: fn [closed] (mut ws Ws) {
 			closed <- ws.close_code
 		}
-	})!
+	)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -583,7 +579,7 @@ fn test_shutdown_sends_1001() {
 
 fn test_an_invalid_close_code_is_an_error_and_keeps_the_connection() {
 	errored := chan bool{cap: 1}
-	app, addr, done := start_ws(WsHandler{
+	app, addr, done := start_ws(
 		on_message: fn [errored] (mut ws Ws, msg WsMessage) {
 			ws.close(999, '') or {
 				errored <- true
@@ -591,7 +587,7 @@ fn test_an_invalid_close_code_is_an_error_and_keeps_the_connection() {
 				return
 			}
 		}
-	})!
+	)!
 	defer {
 		app.stop() or {}
 		_ := <-done
@@ -610,11 +606,11 @@ fn test_an_invalid_close_code_is_an_error_and_keeps_the_connection() {
 }
 
 fn test_a_close_reason_is_cut_to_the_control_frame_limit() {
-	app, addr, done := start_ws(WsHandler{
+	app, addr, done := start_ws(
 		on_message: fn (mut ws Ws, msg WsMessage) {
 			ws.close(1000, 'x'.repeat(200)) or {}
 		}
-	})!
+	)!
 	defer {
 		app.stop() or {}
 		_ := <-done

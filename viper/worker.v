@@ -52,6 +52,9 @@ mut:
 	// loop is the hub this worker runs. Its callbacks run on this worker's thread,
 	// so the maps below are touched by one thread at a time.
 	loop &hub.Hub = unsafe { nil }
+	// owned_loop is true when the worker created its own loop and runs it on a
+	// thread it started; a shared pool loop is run by the application's hub thread.
+	owned_loop bool
 	// conns is every connection this worker serves, keyed by the registration id
 	// the watch and the timers carry.
 	conns map[u64]&LoopConn
@@ -241,6 +244,13 @@ fn stream_frame(mut writer StreamWriter, produce vix.StreamProducer, completed &
 
 // new_worker creates a worker with its own loop.
 fn new_worker(srv &Server) !&Worker {
+	return new_worker_on(srv, unsafe { &hub.Hub(nil) })
+}
+
+// new_worker_on creates a worker on `loop`. A nil loop makes the worker own and
+// run a loop of its own; a loop from the application's pool is run by the
+// application and shared with WebSocket connections.
+fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 	// The worker and the persistent wake closure are GC roots for the pooled
 	// LoopConns and the incoming connections; they must live on the ordinary heap.
 	mut scope := vheap.begin()
@@ -249,12 +259,19 @@ fn new_worker(srv &Server) !&Worker {
 		conns: map[u64]&LoopConn{}
 	}
 	scope.end()
+	if isnil(loop) {
+		w.loop = hub.new(hub.HubOpts{
+			user_data: voidptr(w)
+		})!
+		w.owned_loop = true
+	} else {
+		w.loop = loop
+		w.owned_loop = false
+	}
 	// The loop hands its own worker back to every callback, because a callback
-	// receives the loop and an id and nothing else.
-	w.loop = hub.new(hub.HubOpts{
-		user_data:     voidptr(w)
-		on_conn_close: release_viper_conn
-	})!
+	// receives the loop and an id and nothing else. The transport hook releases
+	// the detached connection view after the hub closes its descriptor.
+	w.loop.set_transport(voidptr(w), release_viper_conn)
 	mut cscope := vheap.begin()
 	w.wake_attach = fn [w] (mut h hub.Hub) {
 		w.drain_incoming(mut h)
@@ -306,7 +323,7 @@ fn (mut w Worker) drain_incoming(mut h hub.Hub) {
 
 // worker_of returns the worker a loop was created for.
 fn worker_of(h &hub.Hub) &Worker {
-	return unsafe { &Worker(h.user_data()) }
+	return unsafe { &Worker(h.transport_data()) }
 }
 
 // worker_on_read is the read callback of every connection this package watches.
@@ -352,6 +369,7 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	c.conn = conn
 	c.fd = fd
 	c.last = h.now()
+	c.st.raw.loop = voidptr(w.loop)
 	c.st.raw.remote_addr = peer_addr(conn)
 	if isnil(c.vconn) {
 		c.vconn = new_viper_conn()
@@ -847,6 +865,7 @@ fn (mut w Worker) close_all(mut h hub.Hub) {
 		w.finish(mut h, mut c)
 	}
 	h.stop()
+	stdatomic.store_u64(&w.stopped, 1)
 }
 
 // ms_of turns a duration into the milliseconds the loop's clock counts.

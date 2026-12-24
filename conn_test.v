@@ -72,7 +72,7 @@ fn test_conn_sizes() {
 	// 48 bytes to Response and Ctx. The request grew by the parsed-form pointer.
 	assert sizeof(Ctx) == 448
 	assert sizeof(Response) == 176
-	assert sizeof(RawRequest) == 368
+	assert sizeof(RawRequest) == 376
 	assert sizeof(Takeover) == 4
 }
 

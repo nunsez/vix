@@ -159,7 +159,7 @@ fn reply(mut w ws.Ws, text string) {
 fn chat_handler(state &State) vix.Handler {
 	return fn [state] (mut c vix.Ctx) ! {
 		room := c.req.param('room')
-		handler := ws.new(state.loop, ws.WsHandler{
+		handler := ws.new_on(state.loop,
 			on_open:    fn [room] (mut w ws.Ws) {
 				if room !in rooms {
 					w.close(close_unknown_room, 'unknown room') or {}
@@ -227,7 +227,7 @@ fn chat_handler(state &State) vix.Handler {
 					online: online
 				})
 			}
-		})
+		)
 		handler(mut c)!
 	}
 }

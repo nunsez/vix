@@ -39,6 +39,11 @@ pub mut:
 	// of the borrowed data. The interface value costs 16 bytes per worker and
 	// nothing per request.
 	conn Conn = Conn(unsafe { nil })
+	// loop is the serving transport's event loop, opaque to the core. An adapter
+	// that owns a reactor fills it once per worker; a protocol plugin that detaches
+	// a connection can keep that connection on the loop that served the upgrade
+	// instead of moving it to a separate pool.
+	loop voidptr = unsafe { nil }
 	// remote_addr is the address the connection was accepted from, as a bare IP
 	// literal: no port and no brackets. The core never imports `net`, so the
 	// adapter fills it, and what the lookup costs decides how often: an adapter that

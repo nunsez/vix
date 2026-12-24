@@ -25,6 +25,11 @@ fn hub_close(handle voidptr) {
 	pool.close()
 }
 
+fn hub_resize(handle voidptr, workers int) ! {
+	mut pool := unsafe { &hub.Pool(handle) }
+	pool.resize(workers)!
+}
+
 // hub creates the application's event-loop pool and returns it, so a handler can
 // attach a connection to it. The pool is created once: a second call returns the
 // one the first call made and ignores its options, because the first options are
@@ -32,7 +37,7 @@ fn hub_close(handle voidptr) {
 // application that never runs can still create it. A zero worker count starts
 // one loop per CPU; pass `workers: 1` for a single loop.
 pub fn (mut a App) hub(opts hub.HubOpts) !&hub.Pool {
-	if a.hub_loop != nil {
+	if !isnil(a.hub_loop) {
 		return unsafe { &hub.Pool(a.hub_loop) }
 	}
 	pool := hub.new_pool(opts)!
@@ -40,10 +45,22 @@ pub fn (mut a App) hub(opts hub.HubOpts) !&hub.Pool {
 	a.hub_run = hub_run
 	a.hub_stop = hub_stop
 	a.hub_close = hub_close
+	a.hub_resize = hub_resize
+	a.hub_auto = opts.workers == 0
 	a.hub_keepalive = fn [pool] () {
 		unsafe {
 			_ := pool
 		}
 	}
 	return pool
+}
+
+// hub_pool returns the application's hub pool, or none when `App.hub` has not
+// created one. A transport that runs its own event loops shares this pool so
+// upgraded connections and HTTP requests use the same workers.
+pub fn (a &App) hub_pool() ?&hub.Pool {
+	if isnil(a.hub_loop) {
+		return none
+	}
+	return unsafe { &hub.Pool(a.hub_loop) }
 }

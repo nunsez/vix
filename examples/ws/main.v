@@ -60,7 +60,7 @@ ws.onmessage = (e) => {
 // `app` itself if a callback needs `url_for` or the options. The hub is not a
 // separate capture either: it is a field of the state.
 fn ws_handler(state &State) vix.Handler {
-	return ws.new(state.loop, ws.WsHandler{
+	return ws.new_on(state.loop,
 		on_open:    fn [state] (mut w ws.Ws) {
 			w.write_text('welcome, ${state.joined()} online') or {}
 		}
@@ -74,7 +74,7 @@ fn ws_handler(state &State) vix.Handler {
 		on_close:   fn [state] (mut w ws.Ws) {
 			state.left()
 		}
-	})
+	)
 }
 
 fn main() {

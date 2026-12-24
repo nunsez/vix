@@ -57,10 +57,12 @@ mut:
 	// platform glue in `app_hub_bsd.v`/`app_hub_linux.v` owns the `hub.Pool` and
 	// fills the three calls. It is nil until `hub` creates it, and `run` starts it
 	// before the adapter accepts.
-	hub_loop  voidptr        = unsafe { nil }
-	hub_run   fn (voidptr) ! = unsafe { nil }
-	hub_stop  fn (voidptr)   = unsafe { nil }
-	hub_close fn (voidptr)   = unsafe { nil }
+	hub_loop   voidptr             = unsafe { nil }
+	hub_run    fn (voidptr) !      = unsafe { nil }
+	hub_stop   fn (voidptr)        = unsafe { nil }
+	hub_close  fn (voidptr)        = unsafe { nil }
+	hub_resize fn (voidptr, int) ! = unsafe { nil }
+	hub_auto   bool
 	// hub_keepalive anchors the loop: `hub_loop` is a `voidptr`, which the
 	// collector does not trace, so the closure that captures the real handle is
 	// what keeps it alive, the same way `keepalive` anchors the user state.
@@ -137,7 +139,7 @@ fn (a &App) check_open(what string) {
 // the deadline is reported instead of waited for.
 pub fn (mut a App) pool(opts pool.PoolOpts) !&pool.Pool {
 	a.check_open('App.pool')
-	if a.worker_pool != unsafe { nil } {
+	if !isnil(a.worker_pool) {
 		return error('vix: App.pool was already called; an application owns one pool')
 	}
 	workers := pool.new(opts)!
@@ -434,6 +436,10 @@ pub fn (mut a App) run(server Server) ! {
 	a.opts.shutdown_timeout = a.opts.shutdown_limit()
 	a.opts.body_buffer_max = a.opts.body_buffer_limit()
 	a.env = a.opts.env or { Env.dev }
+	if !isnil(a.hub_loop) && a.hub_auto && !isnil(a.hub_resize) {
+		a.hub_resize(a.hub_loop, a.opts.workers) or { return err }
+		a.hub_auto = false
+	}
 	// A `stop` that ran before `run` leaves nothing to serve. Returning here also
 	// prevents a later adapter from starting after the shutdown already finished.
 	if stdatomic.load_u64(&a.stopping) != 0 {
@@ -467,9 +473,21 @@ pub fn (mut a App) run(server Server) ! {
 	if stdatomic.load_u64(&a.stopping) != 0 {
 		return
 	}
+	// The interface methods are mutable, and a mutable method cannot be called on
+	// an immutable binding.
+	mut adapter := server
+	mut stopper := server
+	if adapter is HubPreparer {
+		mut prepared := adapter as HubPreparer
+		prepared.prepare(a, a.opts) or { return err }
+		if stdatomic.load_u64(&a.stopping) != 0 {
+			stopper.shutdown() or {}
+			return
+		}
+	}
 	app := &a
 	spawn watch_signals(app)
-	if a.hub_loop != nil {
+	if !isnil(a.hub_loop) {
 		stdatomic.store_u64(&a.hub_running, 1)
 		handle := a.hub_loop
 		run := a.hub_run
@@ -478,9 +496,6 @@ pub fn (mut a App) run(server Server) ! {
 			stdatomic.store_u64(&app.hub_running, 0)
 		}()
 	}
-	// The interface methods are mutable, and a mutable method cannot be called on
-	// an immutable binding.
-	mut adapter := server
 	return adapter.run(a, a.opts)
 }
 
@@ -582,7 +597,7 @@ fn (mut a App) settle() ! {
 // reported by the pool and not waited for, for the same reason a request that does:
 // the process is about to exit.
 fn (mut a App) stop_pool(deadline u64) {
-	if a.worker_pool == unsafe { nil } {
+	if isnil(a.worker_pool) {
 		return
 	}
 	mut workers := a.worker_pool
@@ -595,7 +610,7 @@ fn (mut a App) stop_pool(deadline u64) {
 // never started is one branch; a loop that outlives the deadline is reported, not
 // waited for, because the process is about to exit either way.
 fn (mut a App) stop_hub(deadline u64) {
-	if a.hub_loop == nil {
+	if isnil(a.hub_loop) {
 		return
 	}
 	stop := a.hub_stop

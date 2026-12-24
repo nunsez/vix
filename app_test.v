@@ -1008,10 +1008,10 @@ fn test_concurrent_stop_waits_for_the_pool_job() {
 	first_done := chan bool{cap: 1}
 	spawn app_stop_async(app, first_done)
 	deadline := time.sys_mono_now() + u64(2 * time.second)
-	for app.worker_pool != unsafe { nil } && time.sys_mono_now() < deadline {
+	for !isnil(app.worker_pool) && time.sys_mono_now() < deadline {
 		time.sleep(1 * time.millisecond)
 	}
-	if app.worker_pool != unsafe { nil } {
+	if !isnil(app.worker_pool) {
 		release <- true
 		_ := <-first_done
 		assert false, 'the first stop never reached the pool'
