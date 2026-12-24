@@ -1,5 +1,7 @@
 module jsondoc
 
+import strings
+
 struct RoundTripCase {
 	input    string
 	expected string
@@ -116,4 +118,136 @@ fn test_value_swap_reorders_an_array_in_place() {
 	mut inner := obj.value(0)
 	inner.swap(0, 1)
 	assert doc.encode() == '{"a":[3,2,1],"b":{"x":[5,4]}}'
+}
+
+fn test_doc_reuses_its_buffers() {
+	mut doc := Doc{}
+	doc.parse('{"a":[1,2,3],"s":"x\\u0041","n":1.5}'.bytes())!
+	nodes_cap := doc.nodes.cap
+	kids_cap := doc.kids.cap
+	strs_cap := doc.strs.cap
+	doc.parse('{"b":true}'.bytes())!
+	assert doc.nodes.cap >= nodes_cap
+	assert doc.kids.cap >= kids_cap
+	assert doc.strs.cap >= strs_cap
+	assert doc.encode() == '{"b":true}'
+}
+
+fn test_enc_len_matches_the_encoded_length() {
+	for c in round_trip_cases {
+		doc := parse(c.input.bytes())!
+		assert doc.enc_len == c.expected.len, '${c.input}: expected ${c.expected.len}, got ${doc.enc_len}'
+		assert doc.encode().len == doc.enc_len
+	}
+	doc := parse('{"a":[1,2,3]}'.bytes())!
+	mut root := doc.root()
+	mut arr := root.value(0)
+	arr.swap(0, 2)
+	assert doc.encode().len == doc.enc_len
+}
+
+fn test_doc_grows_for_a_larger_document_and_keeps_the_capacities() {
+	mut doc := Doc{}
+	doc.parse('{"a":[1,2]}'.bytes())!
+	nodes_cap := doc.nodes.cap
+	kids_cap := doc.kids.cap
+	tmp_cap := doc.tmp.cap
+	strs_cap := doc.strs.cap
+
+	mut sb := strings.new_builder(4096)
+	sb.write_string('[')
+	for i in 0 .. 100 {
+		if i > 0 {
+			sb.write_string(',')
+		}
+		sb.write_string('{"key":"line\\n${i}","n":${i}}')
+	}
+	sb.write_string(']')
+	big := sb.str()
+	doc.parse(big.bytes())!
+	big_nodes := doc.nodes.cap
+	big_kids := doc.kids.cap
+	big_tmp := doc.tmp.cap
+	big_strs := doc.strs.cap
+	assert big_nodes > nodes_cap
+	assert big_kids > kids_cap
+	assert big_tmp > tmp_cap
+	assert big_strs > strs_cap
+	assert doc.root().kind() == .array
+	assert doc.root().len() == 100
+	assert doc.encode().len > 0
+
+	doc.parse('{"a":[1,2]}'.bytes())!
+	assert doc.nodes.cap >= big_nodes
+	assert doc.kids.cap >= big_kids
+	assert doc.tmp.cap >= big_tmp
+	assert doc.strs.cap >= big_strs
+	assert doc.encode() == '{"a":[1,2]}'
+
+	// A failed parse clears the document but still keeps those buffers.
+	mut failed := false
+	doc.parse('[1,]'.bytes()) or { failed = true }
+	assert failed
+	assert doc.encode() == ''
+	assert doc.nodes.cap >= big_nodes
+	assert doc.kids.cap >= big_kids
+	assert doc.tmp.cap >= big_tmp
+	assert doc.strs.cap >= big_strs
+}
+
+fn test_doc_reset_keeps_buffers_and_clears_the_document() {
+	mut doc := Doc{}
+	doc.parse('{"a":[1,2,3]}'.bytes())!
+	nodes_cap := doc.nodes.cap
+	kids_cap := doc.kids.cap
+	doc.reset()
+	assert doc.nodes.len == 0
+	assert doc.kids.len == 0
+	assert doc.strs.len == 0
+	assert doc.nodes.cap >= nodes_cap
+	assert doc.kids.cap >= kids_cap
+	assert doc.encode() == ''
+}
+
+fn test_failed_parse_leaves_an_empty_document() {
+	mut doc := Doc{}
+	doc.parse('{"a":1}'.bytes())!
+	mut failed := false
+	doc.parse('[1,]'.bytes()) or { failed = true }
+	assert failed
+	assert doc.nodes.len == 0
+	assert doc.encode() == ''
+	doc.parse('{"b":2}'.bytes())!
+	assert doc.encode() == '{"b":2}'
+}
+
+fn test_encode_append_appends_to_the_buffer() {
+	doc := parse('{"a":[1,2]}'.bytes())!
+	mut out := 'prefix'.bytes()
+	doc.encode_append(mut out)
+	assert out.bytestr() == 'prefix{"a":[1,2]}'
+}
+
+fn test_reused_doc_parses_and_encodes_without_allocation() {
+	if gc_heap_usage().total_bytes == 0 {
+		return
+	}
+	body := '{"a":[1,2,3],"s":"line\\nbreak","t":"x\\u0041","n":-0.5,"b":true,"z":null}'.bytes()
+	mut doc := Doc{}
+	mut out := []u8{cap: 512}
+	// Grow every buffer first; the measured loop then has nothing left to allocate.
+	doc.parse(body)!
+	out.clear()
+	doc.encode_append(mut out)
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. 100 {
+		doc.parse(body)!
+		mut root := doc.root()
+		mut arr := root.value(0)
+		arr.swap(0, 2)
+		out.clear()
+		doc.encode_append(mut out)
+	}
+	after := gc_heap_usage().total_bytes
+	assert after == before
 }

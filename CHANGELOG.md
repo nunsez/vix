@@ -11,6 +11,11 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Added
 
+- **`vix.jsondoc` reuses a document across requests.** `Doc.parse` fills an existing document
+  and keeps its buffers, `Doc.encode_append` writes the JSON into a caller's byte buffer
+  instead of returning a new string, and `Doc.reset` clears the document while keeping the
+  capacities. `Doc` implements the scratch contract, so one slot per concurrent request can be
+  registered with `App.scratch`; after the first request, parse and encode allocate nothing.
 - **Middleware factories receive the application.** `vix.Middleware` is now a factory
   `fn (app &App) Layer` called once at registration by `App.use`, `Group.use`, `Router.pipeline`
   and route middleware. `vix.Layer` is the handler wrapper `fn (next Handler) Handler`;

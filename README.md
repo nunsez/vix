@@ -205,6 +205,11 @@ fn reorder(mut c vix.Ctx) ! {
 }
 ```
 
+A `Doc` keeps its buffers between parses. Register one with `App.scratch` and reuse it per
+request with `doc.parse(body.bytes())`; `doc.encode_append(mut c.resp.body_buf)` writes the
+answer into the response's reusable buffer, and `Doc.reset` clears the document while keeping
+the buffers. Once the capacities have grown, parsing and encoding allocate nothing.
+
 A buffered body is parsed in place, so a part is a view into it and nothing is copied. A
 streamed one is parsed as it arrives: a part stays in memory up to
 `MultipartOpts.memory_threshold` (1 MiB by default), and a larger *file* part is written to a

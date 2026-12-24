@@ -47,225 +47,271 @@ mut:
 // Doc is a parsed JSON document. It owns the bytes of every string and number,
 // so the input buffer may be reused after `parse`; `encode` writes the document
 // back as JSON.
+//
+// A Doc keeps its buffers between parses: call `Doc.parse` on the same value
+// (for example one registered with `App.scratch`) and `Doc.encode_append` into
+// the response buffer to parse and write a document without allocating once the
+// capacities have grown. `reset` clears the document and keeps the buffers.
 pub struct Doc {
 mut:
 	// root is the index of the document's value. A container's node is added after
 	// its children, so the root is the last node of the tape and not node zero.
-	root  u32
-	nodes []Node
-	kids  []u32
-	strs  []u8
-}
-
-// Parser is one parse: the bytes, how far into them it has read, and the tape it
-// is filling.
-struct Parser {
-	src []u8
-mut:
-	pos   int
-	nodes []Node
-	kids  []u32
+	root u32
+	// enc_len is the exact number of bytes `write_node` writes for this document;
+	// parsing computes it, so `encode_append` reserves once and writes unchecked.
+	enc_len int
+	nodes   []Node
+	kids    []u32
 	// tmp holds the children of the containers being parsed: a container's run in
 	// `kids` is only contiguous once it closes.
 	tmp  []u32
 	strs []u8
+	// src and pos are the parser's cursor while a parse is running; src is
+	// released when the parse ends, so the document never borrows request bytes.
+	src []u8
+	pos int
 }
 
 // parse reads one strict RFC 8259 JSON document and refuses anything after it.
 // The returned document owns every value and does not borrow `src`.
 pub fn parse(src []u8) !Doc {
-	mut p := Parser{
-		src:   src
-		// One node per eight bytes of source and one child index per thirty-two
-		// are close for the corpus: they save the growth of the tape without
-		// trusting the input for more.
-		nodes: []Node{cap: src.len / 8 + 16}
-		kids:  []u32{cap: src.len / 32 + 8}
-		tmp:   []u32{cap: 16}
+	mut d := Doc{}
+	d.parse(src)!
+	return d
+}
+
+// parse reads one strict RFC 8259 JSON document into `d`, reusing its buffers,
+// and refuses anything after it. On error `d` is left empty and its buffers are
+// kept for the next parse.
+pub fn (mut d Doc) parse(src []u8) ! {
+	if d.nodes.len != 0 || d.kids.len != 0 || d.tmp.len != 0 || d.strs.len != 0 {
+		d.reset()
 	}
-	p.skip_space()
-	root := p.value(0)!
-	p.skip_space()
-	if p.pos != src.len {
-		return error('trailing bytes at ${p.pos}')
+	d.root = 0
+	d.enc_len = 0
+	// One node per eight bytes of source and one child index per thirty-two are
+	// close for the corpus: they save the growth of the tape without trusting the
+	// input for more. A reused document already has its capacities.
+	if d.nodes.cap == 0 {
+		d.nodes = []Node{cap: src.len / 8 + 16}
 	}
-	return Doc{
-		root:  root
-		nodes: p.nodes
-		kids:  p.kids
-		strs:  p.strs
+	if d.kids.cap == 0 {
+		d.kids = []u32{cap: src.len / 32 + 8}
 	}
+	if d.tmp.cap == 0 {
+		d.tmp = []u32{cap: 16}
+	}
+	d.src = src
+	root := d.parse_root() or {
+		d.reset()
+		return err
+	}
+	d.root = root
+	d.src = []u8{}
+	d.pos = 0
+}
+
+// reset clears the document and keeps the capacities of its buffers. It
+// implements the framework scratch contract, so a `Doc` can be registered with
+// `App.scratch` and reused across requests.
+pub fn (mut d Doc) reset() {
+	d.root = 0
+	d.enc_len = 0
+	d.nodes.clear()
+	d.kids.clear()
+	d.tmp.clear()
+	d.strs.clear()
+	d.src = []u8{}
+	d.pos = 0
+}
+
+// parse_root parses the source of one document and returns its root node.
+fn (mut d Doc) parse_root() !u32 {
+	d.skip_space()
+	root := d.value(0)!
+	d.skip_space()
+	if d.pos != d.src.len {
+		return error('trailing bytes at ${d.pos}')
+	}
+	return root
 }
 
 @[direct_array_access; inline]
-fn (mut p Parser) skip_space() {
-	for p.pos < p.src.len {
-		c := p.src[p.pos]
+fn (mut d Doc) skip_space() {
+	for d.pos < d.src.len {
+		c := d.src[d.pos]
 		if c != ` ` && c != `\n` && c != `\r` && c != `\t` {
 			return
 		}
-		p.pos++
+		d.pos++
 	}
 }
 
 // add appends one node while there is room: `<<` is a call per value, and this is
 // the hottest append in the parser.
 @[inline]
-fn (mut p Parser) add(node Node) u32 {
-	if p.nodes.len < p.nodes.cap {
+fn (mut d Doc) add(node Node) u32 {
+	if d.nodes.len < d.nodes.cap {
 		unsafe {
-			(&Node(p.nodes.data))[p.nodes.len] = node
-			p.nodes.len++
+			(&Node(d.nodes.data))[d.nodes.len] = node
+			d.nodes.len++
 		}
 	} else {
-		p.nodes << node
+		d.nodes << node
 	}
-	return u32(p.nodes.len - 1)
+	return u32(d.nodes.len - 1)
 }
 
 @[inline]
-fn (mut p Parser) kid(x u32) {
-	if p.tmp.len < p.tmp.cap {
+fn (mut d Doc) kid(x u32) {
+	if d.tmp.len < d.tmp.cap {
 		unsafe {
-			(&u32(p.tmp.data))[p.tmp.len] = x
-			p.tmp.len++
+			(&u32(d.tmp.data))[d.tmp.len] = x
+			d.tmp.len++
 		}
 	} else {
-		p.tmp << x
+		d.tmp << x
 	}
 }
 
 // value parses one value and returns its index on the tape.
 @[direct_array_access]
-fn (mut p Parser) value(depth int) !u32 {
-	if p.pos >= p.src.len {
-		return error('a value was expected at ${p.pos}')
+fn (mut d Doc) value(depth int) !u32 {
+	if d.pos >= d.src.len {
+		return error('a value was expected at ${d.pos}')
 	}
-	return match p.src[p.pos] {
-		`{` { p.object(depth)! }
-		`[` { p.array(depth)! }
-		`"` { p.string_node()! }
-		`t` { p.literal('true', true)! }
-		`f` { p.literal('false', false)! }
-		`n` { p.literal_null()! }
+	return match d.src[d.pos] {
+		`{` { d.object(depth)! }
+		`[` { d.array(depth)! }
+		`"` { d.string_node()! }
+		`t` { d.literal('true', true)! }
+		`f` { d.literal('false', false)! }
+		`n` { d.literal_null()! }
 		else {
-			if p.src[p.pos] != `-` && !is_digit(p.src[p.pos]) {
-				return error('a value was expected at ${p.pos}')
+			if d.src[d.pos] != `-` && !is_digit(d.src[d.pos]) {
+				return error('a value was expected at ${d.pos}')
 			}
-			p.number()!
+			d.number()!
 		}
 	}
 }
 
-fn (mut p Parser) literal(word string, flag bool) !u32 {
-	if p.pos + word.len > p.src.len
-		|| unsafe { C.memcmp(&u8(p.src.data) + p.pos, word.str, word.len) } != 0 {
-		return error('a value was expected at ${p.pos}')
+fn (mut d Doc) literal(word string, flag bool) !u32 {
+	if d.pos + word.len > d.src.len
+		|| unsafe { C.memcmp(&u8(d.src.data) + d.pos, word.str, word.len) } != 0 {
+		return error('a value was expected at ${d.pos}')
 	}
-	p.pos += word.len
-	return p.add(Node{
+	d.pos += word.len
+	d.enc_len += if flag { 4 } else { 5 }
+	return d.add(Node{
 		kind: .boolean
 		flag: flag
 	})
 }
 
-fn (mut p Parser) literal_null() !u32 {
-	if p.pos + 4 > p.src.len
-		|| unsafe { C.memcmp(&u8(p.src.data) + p.pos, c'null', 4) } != 0 {
-		return error('a value was expected at ${p.pos}')
+fn (mut d Doc) literal_null() !u32 {
+	if d.pos + 4 > d.src.len
+		|| unsafe { C.memcmp(&u8(d.src.data) + d.pos, c'null', 4) } != 0 {
+		return error('a value was expected at ${d.pos}')
 	}
-	p.pos += 4
-	return p.add(Node{
+	d.pos += 4
+	d.enc_len += 4
+	return d.add(Node{
 		kind: .null
 	})
 }
 
 @[direct_array_access]
-fn (mut p Parser) object(depth int) !u32 {
+fn (mut d Doc) object(depth int) !u32 {
 	if depth >= max_depth {
 		return error('nesting deeper than ${max_depth}')
 	}
-	p.pos++ // `{`
-	mark := p.tmp.len
-	p.skip_space()
-	if p.pos < p.src.len && p.src[p.pos] == `}` {
-		p.pos++
-		return p.close(.object, mark, 0)
+	d.pos++ // `{`
+	mark := d.tmp.len
+	d.skip_space()
+	if d.pos < d.src.len && d.src[d.pos] == `}` {
+		d.pos++
+		return d.close(.object, mark, 0)
 	}
 	mut members := 0
 	for {
-		p.skip_space()
-		if p.pos >= p.src.len || p.src[p.pos] != `"` {
-			return error('a key was expected at ${p.pos}')
+		d.skip_space()
+		if d.pos >= d.src.len || d.src[d.pos] != `"` {
+			return error('a key was expected at ${d.pos}')
 		}
-		p.kid(p.string_node()!)
-		p.skip_space()
-		if p.pos >= p.src.len || p.src[p.pos] != `:` {
-			return error('`:` was expected at ${p.pos}')
+		d.kid(d.string_node()!)
+		d.skip_space()
+		if d.pos >= d.src.len || d.src[d.pos] != `:` {
+			return error('`:` was expected at ${d.pos}')
 		}
-		p.pos++
-		p.skip_space()
-		p.kid(p.value(depth + 1)!)
+		d.pos++
+		d.skip_space()
+		d.kid(d.value(depth + 1)!)
 		members++
-		p.skip_space()
-		if p.pos >= p.src.len {
+		d.skip_space()
+		if d.pos >= d.src.len {
 			return error('the object is not closed')
 		}
-		c := p.src[p.pos]
-		p.pos++
+		c := d.src[d.pos]
+		d.pos++
 		if c == `}` {
 			break
 		}
 		if c != `,` {
-			return error('`,` or `}` was expected at ${p.pos - 1}')
+			return error('`,` or `}` was expected at ${d.pos - 1}')
 		}
 	}
-	return p.close(.object, mark, u32(members))
+	return d.close(.object, mark, u32(members))
 }
 
 @[direct_array_access]
-fn (mut p Parser) array(depth int) !u32 {
+fn (mut d Doc) array(depth int) !u32 {
 	if depth >= max_depth {
 		return error('nesting deeper than ${max_depth}')
 	}
-	p.pos++ // `[`
-	mark := p.tmp.len
-	p.skip_space()
-	if p.pos < p.src.len && p.src[p.pos] == `]` {
-		p.pos++
-		return p.close(.array, mark, 0)
+	d.pos++ // `[`
+	mark := d.tmp.len
+	d.skip_space()
+	if d.pos < d.src.len && d.src[d.pos] == `]` {
+		d.pos++
+		return d.close(.array, mark, 0)
 	}
 	for {
-		p.skip_space()
-		p.kid(p.value(depth + 1)!)
-		p.skip_space()
-		if p.pos >= p.src.len {
+		d.skip_space()
+		d.kid(d.value(depth + 1)!)
+		d.skip_space()
+		if d.pos >= d.src.len {
 			return error('the array is not closed')
 		}
-		c := p.src[p.pos]
-		p.pos++
+		c := d.src[d.pos]
+		d.pos++
 		if c == `]` {
 			break
 		}
 		if c != `,` {
-			return error('`,` or `]` was expected at ${p.pos - 1}')
+			return error('`,` or `]` was expected at ${d.pos - 1}')
 		}
 	}
-	return p.close(.array, mark, u32(p.tmp.len - mark))
+	return d.close(.array, mark, u32(d.tmp.len - mark))
 }
 
 // close moves the children gathered since mark into `kids` and adds the container
 // that owns them.
-fn (mut p Parser) close(kind Kind, mark int, n u32) u32 {
-	off := u32(p.kids.len)
-	count := p.tmp.len - mark
+fn (mut d Doc) close(kind Kind, mark int, n u32) u32 {
+	off := u32(d.kids.len)
+	count := d.tmp.len - mark
 	if count > 0 {
 		unsafe {
-			p.kids.push_many(&u32(p.tmp.data) + mark, count)
-			p.tmp.len = mark
+			d.kids.push_many(&u32(d.tmp.data) + mark, count)
+			d.tmp.len = mark
 		}
 	}
-	return p.add(Node{
+	if kind == .array {
+		d.enc_len += 2 + if n > 0 { int(n) - 1 } else { 0 }
+	} else {
+		d.enc_len += 2 + int(n) * 2 - if n > 0 { 1 } else { 0 }
+	}
+	return d.add(Node{
 		kind: kind
 		off:  off
 		n:    n
@@ -274,17 +320,17 @@ fn (mut p Parser) close(kind Kind, mark int, n u32) u32 {
 
 // own copies `src[from..to]` into `strs` and returns its span there.
 @[direct_array_access]
-fn (mut p Parser) own(from int, to int) (u32, u32) {
-	off := p.strs.len
+fn (mut d Doc) own(from int, to int) (u32, u32) {
+	off := d.strs.len
 	n := to - from
 	if n > 0 {
 		need := off + n
-		if p.strs.cap < need {
-			unsafe { p.strs.grow_cap(need - p.strs.cap) }
+		if d.strs.cap < need {
+			unsafe { d.strs.grow_cap(need - d.strs.cap) }
 		}
 		unsafe {
-			vmemcpy(&u8(p.strs.data) + off, &u8(p.src.data) + from, n)
-			p.strs.len = need
+			vmemcpy(&u8(d.strs.data) + off, &u8(d.src.data) + from, n)
+			d.strs.len = need
 		}
 	}
 	return u32(off), u32(n)
@@ -292,27 +338,28 @@ fn (mut p Parser) own(from int, to int) (u32, u32) {
 
 // string_node parses a string value. A string without escapes is copied into
 // `strs` as it is; one with escapes is decoded into `strs`.
-fn (mut p Parser) string_node() !u32 {
-	p.pos++ // the opening quote
-	start := p.pos
+fn (mut d Doc) string_node() !u32 {
+	d.pos++ // the opening quote
+	start := d.pos
 	mut i := start
-	for i < p.src.len {
-		for i + 8 <= p.src.len {
-			m := special8(unsafe { &u8(p.src.data) + i })
+	for i < d.src.len {
+		for i + 8 <= d.src.len {
+			m := special8(unsafe { &u8(d.src.data) + i })
 			if m != 0 {
 				i += bits.trailing_zeros_64(m) >> 3 // the first special byte
 				break
 			}
 			i += 8
 		}
-		if i >= p.src.len {
+		if i >= d.src.len {
 			break
 		}
-		c := p.src[i]
+		c := d.src[i]
 		if c == `"` {
-			p.pos = i + 1
-			off, n := p.own(start, i)
-			return p.add(Node{
+			d.pos = i + 1
+			off, n := d.own(start, i)
+			d.enc_len += int(n) + 2
+			return d.add(Node{
 				kind: .string
 				flag: true
 				off:  off
@@ -327,52 +374,53 @@ fn (mut p Parser) string_node() !u32 {
 		}
 		i++
 	}
-	if i >= p.src.len {
+	if i >= d.src.len {
 		return error('the string is not closed')
 	}
-	return p.string_escaped(start, i)
+	return d.string_escaped(start, i)
 }
 
 // string_escaped decodes a string from its first backslash and writes the result
 // into `strs`. Decoded text is never longer than its source, so the room reserved
 // for the rest of the source is room for the whole string.
 @[direct_array_access]
-fn (mut p Parser) string_escaped(start int, from int) !u32 {
-	off := p.strs.len
-	need := off + p.src.len - start
-	if p.strs.cap < need {
-		unsafe { p.strs.grow_cap(need - p.strs.cap) }
+fn (mut d Doc) string_escaped(start int, from int) !u32 {
+	off := d.strs.len
+	need := off + d.src.len - start
+	if d.strs.cap < need {
+		unsafe { d.strs.grow_cap(need - d.strs.cap) }
 	}
 	mut i := from
 	mut o := off
 	mut run := start // the bytes from run to i go out in one copy
-	for i < p.src.len {
-		for i + 8 <= p.src.len {
-			m := special8(unsafe { &u8(p.src.data) + i })
+	for i < d.src.len {
+		for i + 8 <= d.src.len {
+			m := special8(unsafe { &u8(d.src.data) + i })
 			if m != 0 {
 				i += bits.trailing_zeros_64(m) >> 3
 				break
 			}
 			i += 8
 		}
-		if i >= p.src.len {
+		if i >= d.src.len {
 			break
 		}
-		c := p.src[i]
+		c := d.src[i]
 		if c != `"` && c != `\\` && c >= 0x20 {
 			i++
 			continue
 		}
 		unsafe {
-			vmemcpy(&u8(p.strs.data) + o, &u8(p.src.data) + run, i - run)
+			vmemcpy(&u8(d.strs.data) + o, &u8(d.src.data) + run, i - run)
 		}
 		o += i - run
 		if c == `"` {
-			p.pos = i + 1
+			d.pos = i + 1
 			unsafe {
-				p.strs.len = o
+				d.strs.len = o
 			}
-			return p.add(Node{
+			d.enc_len += escaped_len(unsafe { &u8(d.strs.data) + off }, o - off)
+			return d.add(Node{
 				kind: .string
 				off:  u32(off)
 				n:    u32(o - off)
@@ -381,10 +429,10 @@ fn (mut p Parser) string_escaped(start int, from int) !u32 {
 		if c < 0x20 {
 			return error('a control character in a string at ${i}')
 		}
-		if i + 1 >= p.src.len {
+		if i + 1 >= d.src.len {
 			break
 		}
-		e := p.src[i + 1]
+		e := d.src[i + 1]
 		i += 2
 		run = i
 		mut b := u8(0)
@@ -408,31 +456,31 @@ fn (mut p Parser) string_escaped(start int, from int) !u32 {
 				b = `\t`
 			}
 			`u` {
-				mut cp := p.hex4(i)!
+				mut cp := d.hex4(i)!
 				i += 4
 				if cp >= 0xdc00 && cp <= 0xdfff {
 					return error('a lone surrogate at ${i}')
 				}
 				if cp >= 0xd800 && cp <= 0xdbff {
 					// A high surrogate is only valid as the first half of a pair.
-					if i + 1 >= p.src.len || p.src[i] != `\\` || p.src[i + 1] != `u` {
+					if i + 1 >= d.src.len || d.src[i] != `\\` || d.src[i + 1] != `u` {
 						return error('a lone surrogate at ${i}')
 					}
-					lo := p.hex4(i + 2)!
+					lo := d.hex4(i + 2)!
 					if lo < 0xdc00 || lo > 0xdfff {
 						return error('a lone surrogate at ${i}`')
 					}
 					i += 6
 					cp = 0x10000 + (cp - 0xd800) * 1024 + (lo - 0xdc00)
 				}
-				o += utf8_to(unsafe { &u8(p.strs.data) }, o, cp)
+				o += utf8_to(unsafe { &u8(d.strs.data) }, o, cp)
 				run = i
 				continue
 			}
 			else { return error('an unknown escape at ${i}') }
 		}
 		unsafe {
-			(&u8(p.strs.data))[o] = b
+			(&u8(d.strs.data))[o] = b
 		}
 		o++
 	}
@@ -454,13 +502,13 @@ fn special8(p &u8) u64 {
 
 // hex4 reads four hex digits at `at`.
 @[direct_array_access]
-fn (p &Parser) hex4(at int) !u32 {
-	if at + 4 > p.src.len {
+fn (d &Doc) hex4(at int) !u32 {
+	if at + 4 > d.src.len {
 		return error('a short \\u escape at ${at}')
 	}
 	mut cp := u32(0)
 	for k in at .. at + 4 {
-		c := p.src[k]
+		c := d.src[k]
 		cp <<= 4
 		if c >= `0` && c <= `9` {
 			cp |= u32(c - `0`)
@@ -511,47 +559,48 @@ fn is_digit(c u8) bool {
 // is converted: the literal goes back exactly as it arrived, which is what the
 // checker compares.
 @[direct_array_access]
-fn (mut p Parser) number() !u32 {
-	start := p.pos
-	n := p.src.len
+fn (mut d Doc) number() !u32 {
+	start := d.pos
+	n := d.src.len
 	mut i := start
-	if p.src[i] == `-` {
+	if d.src[i] == `-` {
 		i++
 	}
-	if i >= n || !is_digit(p.src[i]) {
+	if i >= n || !is_digit(d.src[i]) {
 		return error('a number was expected at ${start}')
 	}
-	if p.src[i] == `0` {
+	if d.src[i] == `0` {
 		i++
 	} else {
-		for i < n && is_digit(p.src[i]) {
+		for i < n && is_digit(d.src[i]) {
 			i++
 		}
 	}
-	if i < n && p.src[i] == `.` {
+	if i < n && d.src[i] == `.` {
 		i++
-		if i >= n || !is_digit(p.src[i]) {
+		if i >= n || !is_digit(d.src[i]) {
 			return error('a fraction was expected at ${i}')
 		}
-		for i < n && is_digit(p.src[i]) {
+		for i < n && is_digit(d.src[i]) {
 			i++
 		}
 	}
-	if i < n && (p.src[i] == `e` || p.src[i] == `E`) {
+	if i < n && (d.src[i] == `e` || d.src[i] == `E`) {
 		i++
-		if i < n && (p.src[i] == `+` || p.src[i] == `-`) {
+		if i < n && (d.src[i] == `+` || d.src[i] == `-`) {
 			i++
 		}
-		if i >= n || !is_digit(p.src[i]) {
+		if i >= n || !is_digit(d.src[i]) {
 			return error('an exponent was expected at ${i}')
 		}
-		for i < n && is_digit(p.src[i]) {
+		for i < n && is_digit(d.src[i]) {
 			i++
 		}
 	}
-	p.pos = i
-	off, count := p.own(start, i)
-	return p.add(Node{
+	d.pos = i
+	off, count := d.own(start, i)
+	d.enc_len += int(count)
+	return d.add(Node{
 		kind: .number
 		off:  off
 		n:    count
@@ -565,8 +614,12 @@ pub struct Value {
 	idx u32
 }
 
-// root is the document's top-level value.
+// root is the document's top-level value. Calling it on an empty or failed
+// document panics.
 pub fn (d &Doc) root() Value {
+	if d.nodes.len == 0 {
+		panic('jsondoc: the document is empty')
+	}
 	return Value{
 		doc: d
 		idx: d.root
@@ -643,106 +696,127 @@ pub fn (mut v Value) swap(i int, j int) {
 	}
 }
 
-// Out is the buffer a document is written into. It is a plain array rather than a
-// `strings.Builder` because the builder copies everything it holds when it hands
-// out the string, which for a document is the whole body a second time.
-struct Out {
-mut:
-	buf []u8
-}
-
+// out_byte and out_ptr append into a buffer whose capacity was reserved by
+// `encoded_len`, so they write without checking the capacity. The buffer is a
+// plain slice rather than a `strings.Builder` because the builder copies
+// everything it holds when it hands out the string, which for a document is the
+// whole body a second time.
 @[inline]
-fn (mut o Out) put(b u8) {
-	if o.buf.len >= o.buf.cap {
-		o.buf.ensure_cap(o.buf.len + 256)
-	}
+fn out_byte(mut out []u8, b u8) {
 	unsafe {
-		(&u8(o.buf.data))[o.buf.len] = b
-		o.buf.len++
+		(&u8(out.data))[out.len] = b
+		out.len++
 	}
 }
 
 @[inline]
-fn (mut o Out) put_ptr(p &u8, n int) {
+fn out_ptr(mut out []u8, p &u8, n int) {
 	if n <= 0 {
 		return
 	}
-	if o.buf.cap - o.buf.len < n {
-		o.buf.ensure_cap(o.buf.len + n)
-	}
 	unsafe {
-		vmemcpy(&u8(o.buf.data) + o.buf.len, p, n)
-		o.buf.len += n
+		vmemcpy(&u8(out.data) + out.len, p, n)
+		out.len += n
 	}
 }
 
 @[inline]
-fn (mut o Out) put_str(s string) {
-	o.put_ptr(s.str, s.len)
+fn out_str(mut out []u8, s string) {
+	out_ptr(mut out, s.str, s.len)
 }
 
-// encode writes the document back as JSON, keeping each number's original text
-// and escaping decoded strings only where JSON requires it.
+// encode writes the document back as JSON into a new string, keeping each
+// number's original text and escaping decoded strings only where JSON requires
+// it. It allocates the output; a handler that writes into a reusable buffer uses
+// `Doc.encode_append`.
 pub fn (d &Doc) encode() string {
-	mut o := Out{
-		// A character an escape spells can grow to six bytes, so the owned bytes
-		// are a lower bound; the buffer grows if a document is mostly escapes.
-		buf: []u8{cap: d.strs.len * 2 + d.nodes.len * 4 + 32}
+	mut out := []u8{}
+	d.encode_append(mut out)
+	return out.bytestr()
+}
+
+// encode_append appends the document as JSON to `out`, keeping each number's
+// original text and escaping decoded strings only where JSON requires it. The
+// buffer is reused across calls, so writing into `Response.body_buf` costs no
+// allocation once it has grown. An empty document appends nothing.
+pub fn (d &Doc) encode_append(mut out []u8) {
+	if d.nodes.len == 0 {
+		return
 	}
-	d.write_node(mut o, d.root)
-	return o.buf.bytestr()
+	need := d.enc_len
+	if out.cap - out.len < need {
+		out.ensure_cap(out.len + need)
+	}
+	d.write_node(mut out, d.root)
+}
+
+// escaped_len is the encoded length of a decoded string's bytes, including the
+// surrounding quotes. Decoded text is written with the escapes `write_string`
+// requires, so each special byte takes two bytes or six for a control escape.
+fn escaped_len(p &u8, n int) int {
+	mut total := n + 2
+	for i in 0 .. n {
+		c := unsafe { p[i] }
+		if c == `"` || c == `\\` || c < 0x20 {
+			total += match c {
+				`"`, `\\`, `\n`, `\r`, `\t`, 0x08, 0x0c { 1 }
+				else { 5 }
+			}
+		}
+	}
+	return total
 }
 
 @[direct_array_access]
-fn (d &Doc) write_node(mut o Out, idx u32) {
+fn (d &Doc) write_node(mut out []u8, idx u32) {
 	node := d.nodes[idx]
 	match node.kind {
 		.null {
-			o.put_str('null')
+			out_str(mut out, 'null')
 		}
 		.boolean {
-			o.put_str(if node.flag { 'true' } else { 'false' })
+			out_str(mut out, if node.flag { 'true' } else { 'false' })
 		}
 		.number {
-			o.put_ptr(unsafe { &u8(d.strs.data) + node.off }, int(node.n))
+			out_ptr(mut out, unsafe { &u8(d.strs.data) + node.off }, int(node.n))
 		}
 		.string {
 			if node.flag {
-				o.put(`"`)
-				o.put_ptr(unsafe { &u8(d.strs.data) + node.off }, int(node.n))
-				o.put(`"`)
+				out_byte(mut out, `"`)
+				out_ptr(mut out, unsafe { &u8(d.strs.data) + node.off }, int(node.n))
+				out_byte(mut out, `"`)
 			} else {
-				d.write_string(mut o, unsafe { &u8(d.strs.data) + node.off }, int(node.n))
+				d.write_string(mut out, unsafe { &u8(d.strs.data) + node.off }, int(node.n))
 			}
 		}
 		.array {
-			o.put(`[`)
+			out_byte(mut out, `[`)
 			for j in 0 .. node.n {
 				if j > 0 {
-					o.put(`,`)
+					out_byte(mut out, `,`)
 				}
-				d.write_node(mut o, d.kids[node.off + j])
+				d.write_node(mut out, d.kids[node.off + j])
 			}
-			o.put(`]`)
+			out_byte(mut out, `]`)
 		}
 		.object {
-			o.put(`{`)
+			out_byte(mut out, `{`)
 			for j in 0 .. node.n {
 				if j > 0 {
-					o.put(`,`)
+					out_byte(mut out, `,`)
 				}
 				key := d.nodes[d.kids[node.off + 2 * j]]
 				if key.flag {
-					o.put(`"`)
-					o.put_ptr(unsafe { &u8(d.strs.data) + key.off }, int(key.n))
-					o.put(`"`)
+					out_byte(mut out, `"`)
+					out_ptr(mut out, unsafe { &u8(d.strs.data) + key.off }, int(key.n))
+					out_byte(mut out, `"`)
 				} else {
-					d.write_string(mut o, unsafe { &u8(d.strs.data) + key.off }, int(key.n))
+					d.write_string(mut out, unsafe { &u8(d.strs.data) + key.off }, int(key.n))
 				}
-				o.put(`:`)
-				d.write_node(mut o, d.kids[node.off + 2 * j + 1])
+				out_byte(mut out, `:`)
+				d.write_node(mut out, d.kids[node.off + 2 * j + 1])
 			}
-			o.put(`}`)
+			out_byte(mut out, `}`)
 		}
 	}
 }
@@ -750,8 +824,8 @@ fn (d &Doc) write_node(mut o Out, idx u32) {
 // write_string writes a decoded string with the escapes JSON requires and none
 // besides, so a decoded character goes out as itself.
 @[direct_array_access]
-fn (d &Doc) write_string(mut o Out, p &u8, n int) {
-	o.put(`"`)
+fn (d &Doc) write_string(mut out []u8, p &u8, n int) {
+	out_byte(mut out, `"`)
 	mut run := 0
 	mut i := 0
 	for i < n {
@@ -760,27 +834,27 @@ fn (d &Doc) write_string(mut o Out, p &u8, n int) {
 			i++
 			continue
 		}
-		o.put_ptr(unsafe { p + run }, i - run)
+		out_ptr(mut out, unsafe { p + run }, i - run)
 		run = i + 1
-		o.put(`\\`)
+		out_byte(mut out, `\\`)
 		match c {
-			`"` { o.put(`"`) }
-			`\\` { o.put(`\\`) }
-			`\n` { o.put(`n`) }
-			`\r` { o.put(`r`) }
-			`\t` { o.put(`t`) }
-			0x08 { o.put(`b`) }
-			0x0c { o.put(`f`) }
+			`"` { out_byte(mut out, `"`) }
+			`\\` { out_byte(mut out, `\\`) }
+			`\n` { out_byte(mut out, `n`) }
+			`\r` { out_byte(mut out, `r`) }
+			`\t` { out_byte(mut out, `t`) }
+			0x08 { out_byte(mut out, `b`) }
+			0x0c { out_byte(mut out, `f`) }
 			else {
-				o.put_str('u00')
-				o.put(hex_digit(c >> 4))
-				o.put(hex_digit(c & 0xf))
+				out_str(mut out, 'u00')
+				out_byte(mut out, hex_digit(c >> 4))
+				out_byte(mut out, hex_digit(c & 0xf))
 			}
 		}
 		i++
 	}
-	o.put_ptr(unsafe { p + run }, n - run)
-	o.put(`"`)
+	out_ptr(mut out, unsafe { p + run }, n - run)
+	out_byte(mut out, `"`)
 }
 
 fn hex_digit(v u8) u8 {
