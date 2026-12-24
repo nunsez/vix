@@ -51,8 +51,11 @@ fn wait_listening(addr string, done chan string) !bool {
 fn start_ws() !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
 		mut app := vix.new(&WsState{})
-		_ := app.hub()!
+		_ := app.hub(workers: 1)!
 		app.routes(fn (mut r vix.Router) ! {
+			r.get('/ping', fn (mut c vix.Ctx) ! {
+				c.resp.text('ok')
+			})!
 			r.get('/ws', ws.new(
 				on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
 					w.write_text_bytes(msg.data) or {}
@@ -129,6 +132,38 @@ fn test_a_detached_connection_reaches_the_hub() {
 	reply := read_text_frame(mut conn)!
 	conn.close() or {}
 	assert reply == 'hello', 'expected the hub to echo the message, got "${reply}"'
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// A detached connection is attached to the loop its request ran on, so the
+// transport's registration ids and the hub's client ids share one map. Two
+// kept-alive requests on the single loop give the worker an id the hub would
+// hand to its first client if the two counters were independent.
+fn test_a_hub_client_id_does_not_collide_with_a_worker_connection() {
+	app, addr, done := start_ws()!
+	mut keep := []&net.TcpConn{}
+	for _ in 0 .. 2 {
+		mut c := net.dial_tcp(addr)!
+		c.set_read_timeout(2 * time.second)
+		c.write_string('GET /ping HTTP/1.1\r\nHost: ${addr}\r\nConnection: keep-alive\r\n\r\n')!
+		head := read_head(mut c)!
+		assert head.starts_with('HTTP/1.1 200 OK\r\n'), head
+		keep << c
+	}
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string('GET /ws HTTP/1.1\r\nHost: ${addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n')!
+	head := read_head(mut conn)!
+	assert head.starts_with('HTTP/1.1 101 Switching Protocols\r\n'), head
+	conn.write(masked_text('hello'))!
+	reply := read_text_frame(mut conn)!
+	conn.close() or {}
+	assert reply == 'hello', 'expected the hub to echo the message, got "${reply}"'
+	for mut c in keep {
+		c.close() or {}
+	}
 	app.stop()!
 	message := <-done
 	assert message == '', 'expected a clean shutdown, got ${message}'

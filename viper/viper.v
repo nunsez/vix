@@ -20,6 +20,10 @@ const default_max_conns = 1024
 const default_idle_timeout = 60 * time.second
 const default_header_timeout = 10 * time.second
 const accept_backoff_min = 1 * time.millisecond
+// listen_backlog is the pending-connection queue the listener asks for. The net
+// default of 128 overflows during a connection ramp; the kernel caps it at its
+// own somaxconn.
+const listen_backlog = 4096
 const accept_backoff_max = 100 * time.millisecond
 
 // Options is the transport's configuration. It carries only what the transport
@@ -366,10 +370,14 @@ fn listen(addr string) !&net.TcpListener {
 	}
 	host, port := split_addr(addr)!
 	if host == '' {
-		return net.listen_tcp(.ip, '0.0.0.0:${port}', net.ListenOptions{})
+		return net.listen_tcp(.ip, '0.0.0.0:${port}', net.ListenOptions{
+			backlog: listen_backlog
+		})
 	}
 	family := if host.contains(':') { net.AddrFamily.ip6 } else { net.AddrFamily.ip }
-	return net.listen_tcp(family, '${host}:${port}', net.ListenOptions{})
+	return net.listen_tcp(family, '${host}:${port}', net.ListenOptions{
+		backlog: listen_backlog
+	})
 }
 
 // split_addr splits a listen address into a host and a port. The port is always

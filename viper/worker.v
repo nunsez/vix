@@ -15,6 +15,11 @@ import vix.internal.bytes as vbytes
 import vix.adapter.kit
 import vix.internal.heap as vheap
 
+// viper_id_bit keeps the transport's registration ids out of the range the hub
+// hands to its own clients. A shared loop keeps both kinds in one id map, so
+// the two counters must never meet.
+const viper_id_bit = u64(1) << 63
+
 // stream_terminator ends a chunked body, and its absence is how a client learns
 // that a producer failed after the head was already on the wire.
 const stream_terminator = '0\r\n\r\n'
@@ -364,7 +369,7 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 		return error('viper: could not make a connection non-blocking')
 	}
 	mut c := if w.free.len > 0 { w.free.pop() } else { w.new_conn() }
-	c.id = w.next_id
+	c.id = viper_id_bit | w.next_id
 	w.next_id++
 	c.conn = conn
 	c.fd = fd
