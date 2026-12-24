@@ -138,9 +138,44 @@ fn plain_app() !&vix.App {
 	return app
 }
 
+// header_app reads one header through the copying accessor: the row prices the
+// raw scan and the value copy.
+fn header_app() !&vix.App {
+	app := vix.new(&State{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/ping', fn (mut c vix.Ctx) ! {
+			c.resp.text(c.req.header(.host))
+		})!
+	})!
+	return app
+}
+
+// headers_app materializes the full request header list: the row prices the
+// split and the copy of every key and value.
+fn headers_app() !&vix.App {
+	app := vix.new(&State{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/ping', fn (mut c vix.Ctx) ! {
+			c.resp.text('${c.req.headers().len}')
+		})!
+	})!
+	return app
+}
+
+// path_app reads the path through the copying accessor.
+fn path_app() !&vix.App {
+	app := vix.new(&State{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/ping', fn (mut c vix.Ctx) ! {
+			c.resp.text(c.req.path())
+		})!
+	})!
+	return app
+}
+
 // bench_ns serves `raw` for `passes` timed runs and prints the best. The first
 // pass pays for the CPU frequency ramp, so it is not reported.
-fn bench_ns(app &vix.App, raw &vix.RawRequest, mut ctx vix.Ctx) {
+fn bench_ns(label string, app &vix.App, raw &vix.RawRequest, mut ctx vix.Ctx) {
 	for _ in 0 .. 20_000 {
 		app.serve_into(mut ctx, raw)
 	}
@@ -151,12 +186,12 @@ fn bench_ns(app &vix.App, raw &vix.RawRequest, mut ctx vix.Ctx) {
 			app.serve_into(mut ctx, raw)
 		}
 		ns := sw.elapsed().nanoseconds() / iters
-		println('serve_into(mut ctx, raw)  ${ns:4d} ns/op')
+		println('${label:-28s} ${ns:4d} ns/op')
 		if best == 0 || ns < best {
 			best = ns
 		}
 	}
-	println('best                      ${best:4d} ns/op')
+	println('${label:-28s} ${best:4d} ns/op best')
 }
 
 // bench_bytes_stream is the streamed twin of bench_bytes: the reader position is
@@ -290,7 +325,7 @@ fn main() {
 		path:   '/users/42'.bytes()
 	}
 	mut ctx := vix.Ctx{}
-	bench_ns(app, raw, mut ctx)
+	bench_ns('serve_into(mut ctx, raw)', app, raw, mut ctx)
 	println('hits                      ${state.hits}')
 
 	plain := plain_app()!
@@ -300,7 +335,26 @@ fn main() {
 	}
 	mut plain_ctx := vix.Ctx{}
 	bench_bytes('GET /ping (no reads)', plain, plain_raw, mut plain_ctx)
+	bench_ns('GET /ping (no reads)', plain, plain_raw, mut plain_ctx)
 	bench_bytes('GET /users/{id} (param)', app, raw, mut ctx)
+
+	ping_raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		path:    '/ping'.bytes()
+		headers: 'Accept: text/plain\r\nHost: example.com\r\nX-A: 1\r\n'.bytes()
+	}
+	header := header_app()!
+	mut header_ctx := vix.Ctx{}
+	bench_bytes('GET /ping (header(.host))', header, ping_raw, mut header_ctx)
+	bench_ns('GET /ping (header(.host))', header, ping_raw, mut header_ctx)
+	headers := headers_app()!
+	mut headers_ctx := vix.Ctx{}
+	bench_bytes('GET /ping (headers() 3)', headers, ping_raw, mut headers_ctx)
+	bench_ns('GET /ping (headers() 3)', headers, ping_raw, mut headers_ctx)
+	path := path_app()!
+	mut path_ctx := vix.Ctx{}
+	bench_bytes('GET /ping (path())', path, ping_raw, mut path_ctx)
+	bench_ns('GET /ping (path())', path, ping_raw, mut path_ctx)
 
 	baseline := baseline_app()!
 	baseline_raw := &vix.RawRequest{
