@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  V_VERSION: e205066a0418b6eeb2da114cadb44179f3960f58
+  V_VERSION: 7cc19909c5160e07fbf051df81a58bea12cb2ba5
 
 jobs:
   gate:
@@ -35,7 +35,7 @@ jobs:
           cache: true
       - run: v run make.vsh check
       - run: v -prod test .
-      - run: for e in examples/*; do v -prod -o bin/$(basename $e) build $e; done
+      - run: for e in examples/*; do v -o bin/$(basename $e) build $e; done
       # The 60 s soak is a local gate; CI runs a shorter run of the same gate, because a
       # ten-second run is moved by a single collection.
       - run: v -prod run benchmarks/soak.v -- --seconds 20
