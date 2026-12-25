@@ -34,8 +34,8 @@ mut:
 	// returned, because `configure` has no error to return; `run` fails on it, and
 	// until then an empty `trusted` list means "trust nobody", so a broken setting
 	// fails closed instead of spoofing.
-	trusted_err  string
-	scratch_pool ScratchPool
+	trusted_err       string
+	scratch_factories []fn () Resettable
 	// worker_pool is the pool phase 18 adds: a handler submits a blocking job to it
 	// and `stop` closes it under the same deadline as the rest of the shutdown. It
 	// is nil until `App.pool` creates it.
@@ -368,8 +368,8 @@ pub fn (mut a App) on_panic(f fn (mut c Ctx, msg string)) &App {
 }
 
 // ScratchOpts configures App.scratch. `factory` builds one scratch
-// value per slot; it runs once per slot, when that slot is first created. Without
-// it, a zero `&T{}` is created.
+// value per worker store; it runs once per store, when that store first creates
+// the key. Without it, a zero `&T{}` is created.
 @[params]
 pub struct ScratchOpts {
 pub:
@@ -377,23 +377,24 @@ pub:
 }
 
 // scratch registers a per-middleware scratch factory and returns the key the middleware
-// captures to read its slot through `ctx.scratch[T](key)`. `T` must
+// captures to read its value through `ctx.scratch[T](key)`. `T` must
 // implement `Resettable`, checked at compile time, and the factory returns it, so
 // the concrete type travels with the value. The first access in each request
 // calls `reset()` before the handler sees the value, so a middleware cannot forget to
-// clear its scratch. The factory runs once per slot, when that slot is first
-// created, so `reset()` is where a middleware keeps what should survive (a buffer's
-// capacity, for example).
+// clear its scratch. The factory runs once per worker store, when that store first
+// creates the key, so `reset()` is where a middleware keeps what should survive (a
+// buffer's capacity, for example).
 //
-// One slot is leased per request and returned when it ends, so two concurrent
-// requests never share one and a handler needs no lock around it. Register every
-// key before `run`; an application that never calls this pays a nil check.
+// The adapter's execution lane owns the store and enters it for one request at a
+// time, so two concurrent requests never share a value and a handler needs no
+// lock around it. Register every key before `run`; an application that never
+// calls this pays a nil check.
 //
 //	key := app.scratch[Buf](factory: fn () Resettable { return &Buf{} })
 //	// in a handler
 //	buf := c.scratch[Buf](key)
 //
-// The slot is request-scoped, not process-scoped: an application that needs a
+// The value is request-scoped, not process-scoped: an application that needs a
 // cache shared by every request keeps it in the struct passed to `vix.new`.
 //
 // The factory is optional: without it a zero `&T{}` is created. Pass `factory`
@@ -409,7 +410,11 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 			return &T{}
 		}
 	}
-	return a.scratch_pool.register(factory)
+	idx := a.scratch_factories.len
+	a.scratch_factories << factory
+	return ScratchKey{
+		idx: idx
+	}
 }
 
 // run serves the application with `server` and returns when the adapter stops.
@@ -735,13 +740,13 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 }
 
 // core_setup is the per-request setup a middleware may depend on: the deadline and
-// the scratch lease. It runs after the recover frame and before any user
+// the scratch store. It runs after the recover frame and before any user
 // middleware, so a global middleware can read `remaining()` and `scratch[T]()`.
 //
-// The in-flight count and the lease are returned in two `defer`s, so a
+// The in-flight count and the store are returned in two `defer`s, so a
 // short-circuit or an unwind still releases both. The in-flight defer is
-// registered first and runs last: the scratch lease is released before the
-// request stops counting as in flight.
+// registered first and runs last: the scratch store is left before the request
+// stops counting as in flight.
 fn (a &App) core_setup() Layer {
 	return fn [a] (next Handler) Handler {
 		return fn [a, next] (mut c Ctx) ! {
@@ -761,15 +766,20 @@ fn (a &App) core_setup() Layer {
 				start := if c.req.raw.now != 0 { c.req.raw.now } else { time.sys_mono_now() }
 				c.req.deadline = start + u64(limits.request_timeout)
 			}
-			mut scratch := &a.scratch_pool
-			defer {
-				scratch.release(c.req.scratch_ptr)
-				c.req.scratch_ptr = unsafe { nil }
+			mut store := unsafe { &ScratchStore(nil) }
+			if a.scratch_factories.len > 0 {
+				store = raw.scratch
+				if isnil(store) || !store.enter(a.scratch_factories.len, true) {
+					store = &ScratchStore{}
+					store.enter(a.scratch_factories.len, false)
+				}
+				c.req.scratch_ptr = store
 			}
-			if slot := scratch.lease() {
-				c.req.scratch_ptr = slot
-			} else {
-				c.req.scratch_ptr = unsafe { nil }
+			defer {
+				if !isnil(store) {
+					c.req.scratch_ptr = unsafe { nil }
+					store.leave()
+				}
 			}
 			next(mut c)!
 		}
@@ -784,7 +794,7 @@ fn (a &App) core_setup() Layer {
 // The global chain wraps the terminal that enforces the limits and dispatches, so a
 // middleware installed with `App.use` sees every request: a 404, a 405, the
 // automatic `OPTIONS`, a limit rejection and a shutdown 503 included. The deadline
-// and the scratch lease are set up before the user middleware, so a middleware can
+// and the scratch store are set up before the user middleware, so a middleware can
 // read `remaining()` and `scratch[T]()`. The route chain still runs only on a match,
 // and `on_status` runs after everything else.
 //
@@ -849,7 +859,7 @@ fn (a &App) finish(mut c Ctx) {
 }
 
 // serve_terminal is the end of the global chain: it refuses a request during a
-// shutdown, enforces the limits and dispatches. The deadline and the scratch lease
+// shutdown, enforces the limits and dispatches. The deadline and the scratch store
 // are already set up by `core_setup`, before the user middleware.
 fn (a &App) serve_terminal(mut c Ctx) ! {
 	if stdatomic.load_u64(&a.stopping) != 0 {

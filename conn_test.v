@@ -69,10 +69,11 @@ fn conn_request(path string, conn &TestConn) &RawRequest {
 fn test_conn_sizes() {
 	// The takeover mark fits the padding the response already had, and the
 	// connection is one interface value per worker. The reusable body buffer added
-	// 48 bytes to Response and Ctx. The request grew by the parsed-form pointer.
+	// 48 bytes to Response and Ctx. The request grew by the parsed-form pointer and
+	// the per-lane scratch store pointer.
 	assert sizeof(Ctx) == 448
 	assert sizeof(Response) == 176
-	assert sizeof(RawRequest) == 376
+	assert sizeof(RawRequest) == 384
 	assert sizeof(Takeover) == 4
 }
 

@@ -74,6 +74,10 @@ mut:
 	// date is the worker's `Date` header cache, refreshed once per event from the
 	// loop clock and copied into every response this worker writes.
 	date kit.DateCache
+	// scratch_store is the worker's reusable request scratch. The loop serves one
+	// request at a time, so every connection on it shares the store sequentially
+	// and the core enters and leaves it per request without a lock.
+	scratch_store vix.ScratchStore
 	// incoming hands accepted connections from the accept thread to the loop
 	// without a closure per connection. The accept thread appends and posts one
 	// persistent wake closure; the loop drains the queue.
@@ -375,6 +379,7 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	c.fd = fd
 	c.last = h.now()
 	c.st.raw.loop = voidptr(w.loop)
+	c.st.raw.scratch = &w.scratch_store
 	c.st.raw.remote_addr = peer_addr(conn)
 	if isnil(c.vconn) {
 		c.vconn = new_viper_conn()

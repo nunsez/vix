@@ -64,6 +64,9 @@ mut:
 	// three request slices and the file-path buffer — so the adapter only
 	// decides when to seed and store it.
 	scratch kit.Worker
+	// scratch_store is the worker's reusable request scratch, handed to every
+	// request this worker serves through the raw request.
+	scratch_store vix.ScratchStore
 	// conn is the wrapper the current request hands a handler that takes the
 	// connection away. It is reused across requests while the connection stays
 	// with the adapter; a request that takes the connection drops it, so the next
@@ -311,6 +314,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	// context allocates neither. Under `-prealloc` the kit seeds nothing, because
 	// an array grown inside the scope dies with the request.
 	w.scratch.seed(mut ctx)
+	w.raw.scratch = &w.scratch_store
 	endpoint.app.serve_into(mut ctx, &w.raw)
 	w.scratch.store(&ctx)
 	// The address lives in the arena, so the reused request drops it before the

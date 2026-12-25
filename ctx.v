@@ -44,6 +44,11 @@ pub mut:
 	// a connection can keep that connection on the loop that served the upgrade
 	// instead of moving it to a separate pool.
 	loop voidptr = unsafe { nil }
+	// scratch is the execution lane's reusable scratch store, owned by the
+	// adapter's worker and reused across requests on that lane. The core enters it
+	// for one request and leaves it at the end; a request that carries no store
+	// gets a temporary one. Handlers read values through `Ctx.scratch[T](key)`.
+	scratch &ScratchStore = unsafe { nil }
 	// remote_addr is the address the connection was accepted from, as a bare IP
 	// literal: no port and no brackets. The core never imports `net`, so the
 	// adapter fills it, and what the lookup costs decides how often: an adapter that
@@ -90,9 +95,9 @@ mut:
 	// `c.app[T]()`, which reads the user pointer out of the `App`. Storing the
 	// `App` instead of the user struct costs the same 8 bytes and gives the
 	// request a way back to the router and the base URL.
-	app_ptr     &App         = unsafe { nil }
-	scratch_ptr &ScratchSlot = unsafe { nil } // the leased slot, see scratch.v
-	form_ptr    &Form        = unsafe { nil } // the parsed form, see form.v
+	app_ptr     &App          = unsafe { nil }
+	scratch_ptr &ScratchStore = unsafe { nil } // the active store, see scratch.v
+	form_ptr    &Form         = unsafe { nil } // the parsed form, see form.v
 	method      Method
 	// The flags follow the method so they fill its padding: `Request` is pinned at
 	// 264 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves
@@ -136,7 +141,7 @@ mut:
 
 // reset prepares a reused Ctx for the next request. It resets both halves: the
 // request drops its parameters, state, materialized headers, method, route,
-// cached copies and leased scratch slot, and the response drops its header block,
+// cached copies and active scratch store, and the response drops its header block,
 // body and status. The backing arrays are kept, so a reused Ctx stops allocating
 // once its slices have grown. `app_ptr` is per-process, not per-request, and
 // survives.
@@ -147,7 +152,7 @@ pub fn (mut c Ctx) reset() {
 
 // reset drops everything scoped to this half: the path parameters, the request
 // state, the materialized headers, the method, the matched route, the cached
-// copies and the leased scratch slot, and it re-arms the expiry guard. `app_ptr`
+// copies and the active scratch store, and it re-arms the expiry guard. `app_ptr`
 // survives and the adapter owns `raw` and overwrites it per request.
 fn (mut c Request) reset() {
 	c.params.clear()

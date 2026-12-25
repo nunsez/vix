@@ -723,8 +723,8 @@ fn test_a_route_middleware_factory_receives_the_app_at_registration() {
 	assert probe.calls == 1, 'requests must not call the route factory again, got ${probe.calls}'
 }
 
-// AppSetupBuf is the scratch a global middleware reads, to prove the lease is taken
-// before the user chain.
+// AppSetupBuf is the scratch a global middleware reads, to prove the store is
+// entered before the user chain.
 struct AppSetupBuf {
 mut:
 	touched int

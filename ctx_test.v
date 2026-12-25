@@ -74,11 +74,11 @@ fn test_ctx_size() {
 fn test_raw_request_size() {
 	// Four borrowed slices, the body source, the header count the adapter
 	// supplies, the clock reading the transport took, the peer address, the two
-	// body flags, the read count, the temp files a streamed form spilled and the
-	// connection a handler may take away. `BodySource` is a sumtype, so it is
-	// 16-byte aligned inside the struct, and the `Conn` interface value costs 16
-	// bytes per worker.
-	assert sizeof(RawRequest) == 376
+	// body flags, the read count, the temp files a streamed form spilled, the
+	// connection a handler may take away and the per-lane scratch store pointer.
+	// `BodySource` is a sumtype, so it is 16-byte aligned inside the struct, and
+	// the `Conn` interface value costs 16 bytes per worker.
+	assert sizeof(RawRequest) == 384
 	assert sizeof(BodySource) == 56
 }
 

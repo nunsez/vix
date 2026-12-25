@@ -30,10 +30,13 @@ mut:
 	// exercises the same reuse discipline and does not allocate a request per
 	// send. `serve_into` resets the per-request body marks and `finish` clears the
 	// temp paths, so no field survives into the next request.
-	raw     vix.RawRequest
-	headers []vix.HeaderKV
-	cookies []string
-	payload []u8
+	raw vix.RawRequest
+	// scratch_store is the client's reusable request scratch, entered per request
+	// the same way an adapter worker enters its own store.
+	scratch_store vix.ScratchStore
+	headers       []vix.HeaderKV
+	cookies       []string
+	payload       []u8
 	// stream_chunk is the size of the pieces the body is delivered in when it is
 	// sent as a stream. Zero sends the body buffered, which is what an adapter
 	// that buffers the whole request does.
@@ -216,6 +219,7 @@ fn (mut c Client) send(method vix.Method, target string) &TestResponse {
 		header_count: c.header_count()
 		conn:         c.conn
 		remote_addr:  c.remote_addr
+		scratch:      &c.scratch_store
 	}
 	c.app.serve_into(mut c.ctx, &c.raw)
 	response := c.ctx.resp.snapshot()

@@ -140,8 +140,9 @@ in the root module.
   `Ctx.reset()`, which must clear every request-scoped field. Correctness must not depend on
   whether reuse is on.
 - Per-request scratch exists only through the key `App.scratch` registers and
-  `ctx.scratch[T](key)` reads. A slot is lock-free once leased; the pool lock is only on
-  the lease itself.
+  `ctx.scratch[T](key)` reads. An adapter's execution lane owns one `ScratchStore` and enters
+  it for one request at a time, so the request path takes no lock; a request without a store
+  gets a temporary one.
 
 ## Performance rules
 

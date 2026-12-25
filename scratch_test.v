@@ -4,9 +4,9 @@ import sync
 import sync.stdatomic
 import time
 
-// ScratchBuf is the scratch a handler asks for. It is a plain struct: the slot is
-// heap-allocated by the factory and leased, so no `@[heap]` annotation is needed
-// (E76).
+// ScratchBuf is the scratch a handler asks for. It is a plain struct: the value is
+// heap-allocated by the factory and owned by the store, so no `@[heap]` annotation
+// is needed (E76).
 struct ScratchBuf {
 mut:
 	touched int
@@ -91,7 +91,7 @@ fn worker_request() &RawRequest {
 	}
 }
 
-fn test_scratch_leases_a_slot_per_request() {
+fn test_scratch_separate_stores_do_not_share_values() {
 	probe := &ScratchProbe{}
 	app := new(probe)
 	key := app.scratch[ScratchBuf](
@@ -112,9 +112,15 @@ fn test_scratch_leases_a_slot_per_request() {
 			c.resp.text('ok')
 		})!
 	})!
+	first_store := &ScratchStore{}
+	second_store := &ScratchStore{}
+	mut first_raw := worker_request()
+	first_raw.scratch = first_store
+	mut second_raw := worker_request()
+	second_raw.scratch = second_store
 	done := chan Reply{}
-	spawn worker_serve(app, worker_request(), done)
-	spawn worker_serve(app, worker_request(), done)
+	spawn worker_serve(app, first_raw, done)
+	spawn worker_serve(app, second_raw, done)
 	first := <-done
 	second := <-done
 	assert first.status == 200, 'expected 200, got ${first.status}'
@@ -122,7 +128,7 @@ fn test_scratch_leases_a_slot_per_request() {
 	assert probe.slots.len == 2, 'expected 2 recorded slots, got ${probe.slots.len}'
 	assert probe.slots[0] != probe.slots[1], 'two concurrent requests must not share a slot'
 	assert probe.created == 2, 'expected 2 slots for 2 concurrent requests, got ${probe.created}'
-	assert app.scratch_pool.idle.len == 2, 'both slots must be back in the pool'
+	assert !first_store.active && !second_store.active, 'both stores must be left after the requests'
 }
 
 fn test_scratch_resets_scratch_on_each_request() {
@@ -142,12 +148,16 @@ fn test_scratch_resets_scratch_on_each_request() {
 			c.resp.text('ok')
 		})!
 	})!
+	store := &ScratchStore{}
+	mut raw := worker_request()
+	raw.scratch = store
 	for i in 0 .. 3 {
-		resp := app.serve(worker_request())
+		resp := app.serve(raw)
 		assert resp.status == 200, 'request ${i}: expected 200, got ${resp.status}'
-		assert app.scratch_pool.idle.len == 1, 'request ${i}: the slot must be back in the pool'
+		assert !store.active, 'request ${i}: the store must be left after the request'
 	}
-	assert probe.created == 1, 'a returned slot must be leased again, not recreated'
+	assert probe.created == 1, 'a reused store must not create the value again'
+	assert store.values.len == 1, 'the store must keep one value for the key'
 	assert probe.seen.len == 3, 'expected 3 observations, got ${probe.seen.len}'
 	assert probe.seen[0] == 0 && probe.seen[1] == 0 && probe.seen[2] == 0, 'every request must see clean scratch, got ${probe.seen}'
 }
@@ -207,8 +217,8 @@ fn test_scratch_defaults_to_a_zero_value() {
 	probe := &ScratchProbe{}
 	app := new(probe)
 	key := app.scratch[ScratchBuf]()
-	assert app.scratch_pool.factories.len == 1, 'the default path must still register one factory'
-	created := app.scratch_pool.factories[0]()
+	assert app.scratch_factories.len == 1, 'the default path must still register one factory'
+	created := app.scratch_factories[0]()
 	assert created is ScratchBuf, 'the default factory must build the registered type'
 	app.routes(fn [key] (mut r Router) ! {
 		r.get('/slot', fn [key] (mut c Ctx) ! {
@@ -221,16 +231,15 @@ fn test_scratch_defaults_to_a_zero_value() {
 	})!
 	resp := app.serve(worker_request())
 	assert resp.status == 200, 'expected 200, got ${resp.status}'
-	assert app.scratch_pool.idle.len == 1, 'the slot must be back in the pool'
 }
 
-fn test_scratch_without_a_leased_slot_panics() {
+fn test_scratch_without_a_store_panics() {
 	mut c := Ctx{}
 	mut panicked := false
 	worker_panics(&panicked, fn [mut c] () {
 		_ := c.scratch[ScratchBuf](ScratchKey{ idx: 0 })
 	})
-	assert panicked, 'a context without a leased slot must panic, not return nil'
+	assert panicked, 'a context without a scratch store must panic, not return nil'
 }
 
 fn test_scratch_expires_with_the_request() {
@@ -257,6 +266,49 @@ fn test_scratch_expires_with_the_request() {
 	assert panicked, 'a retained context must not hand out a slot another request owns'
 }
 
+fn test_scratch_reentrant_request_gets_its_own_store() {
+	probe := &ScratchProbe{}
+	app := new(probe)
+	store := &ScratchStore{}
+	key := app.scratch[ScratchBuf](
+		factory: fn () Resettable {
+			return &ScratchBuf{}
+		}
+	)
+	app.routes(fn [app, store, key] (mut r Router) ! {
+		r.get('/slot', fn [app, store, key] (mut c Ctx) ! {
+			mut outer := c.scratch[ScratchBuf](key)
+			outer.touched = 7
+			nested := &RawRequest{
+				method:  'GET'.bytes()
+				path:    '/inner'.bytes()
+				scratch: store
+			}
+			inner_resp := app.serve(nested)
+			if inner_resp.status != 200 {
+				return fail(status: 500, message: 'nested request failed')
+			}
+			if outer.touched != 7 {
+				return fail(status: 500, message: 'nested request reused the outer store')
+			}
+			c.resp.text('ok')
+		})!
+		r.get('/inner', fn [key] (mut c Ctx) ! {
+			mut inner := c.scratch[ScratchBuf](key)
+			if inner.touched != 0 {
+				return fail(status: 500, message: 'inner scratch was not clean')
+			}
+			inner.touched = 9
+			c.resp.text('inner')
+		})!
+	})!
+	mut raw := worker_request()
+	raw.scratch = store
+	resp := app.serve(raw)
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert !store.active, 'the outer store must be left after the request'
+}
+
 fn test_scratch_factory_panic_is_a_500() {
 	app := new(&ScratchProbe{})
 	key := app.scratch[ScratchBuf](
@@ -270,9 +322,13 @@ fn test_scratch_factory_panic_is_a_500() {
 			c.resp.text('ok')
 		})!
 	})!
-	resp := app.serve(worker_request())
+	store := &ScratchStore{}
+	mut raw := worker_request()
+	raw.scratch = store
+	resp := app.serve(raw)
 	assert resp.status == 500, 'expected 500, got ${resp.status}'
 	assert app.inflight.value() == 0, 'a panicking factory must not cost the request its in-flight count'
+	assert !store.active, 'a panicking factory must leave the store'
 }
 
 fn test_scratch_wrong_type_panics() {
