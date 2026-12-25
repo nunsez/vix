@@ -1,5 +1,7 @@
 module vix
 
+import time
+
 // The CIDR parser and the forwarding-header walk are pure, so they are tested
 // directly; `client_ip` is tested through the context, because the trust decision
 // is the part that must not be got wrong.
@@ -222,4 +224,4 @@ fn (mut d DummyServer) run(app &App, opts Options) ! {
 	d.opts = opts
 }
 
-fn (mut d DummyServer) shutdown() ! {}
+fn (mut d DummyServer) shutdown(_ time.Duration) ! {}

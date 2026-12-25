@@ -792,7 +792,6 @@ fn test_a_short_circuit_answers_before_the_route() {
 	assert resp.status == 200, 'expected 200, got ${resp.status}'
 	assert app_body_text(resp) == 'short', 'expected the short-circuit body, got ${app_body_text(resp)}'
 	assert state.db.hits == 0, 'the short-circuit must not reach the route'
-	assert app.inflight.value() == 0, 'the short-circuit must return its in-flight count'
 }
 
 fn test_a_405_carries_allow_without_committing_the_block() {

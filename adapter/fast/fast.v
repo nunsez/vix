@@ -23,14 +23,14 @@ const err_prefix = 'vix/fast: '
 @[heap]
 pub struct Fast {
 mut:
-	lock             sync.Mutex
-	handle           fasthttp.ServerHandle
-	timeout          time.Duration
-	started          bool
-	running          bool
-	stopping         bool
-	shutdown_started bool
-	endpoint         &Endpoint = unsafe { nil }
+	lock     sync.Mutex
+	handle   fasthttp.ServerHandle
+	timeout  time.Duration
+	started  bool
+	running  bool
+	finished bool
+	stopping bool
+	endpoint &Endpoint = unsafe { nil }
 }
 
 // new returns a fasthttp adapter. The transport is configured by the address and
@@ -205,11 +205,13 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	f.handle = handle
 	f.timeout = opts.shutdown_timeout
 	f.started = true
+	f.finished = false
 	f.lock.unlock()
 	defer {
 		f.lock.lock()
 		f.running = false
 		f.started = false
+		f.finished = true
 		f.lock.unlock()
 	}
 	mut done := chan string{}
@@ -219,8 +221,8 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 		done <- message
 	}()
 	// Wait until the server is accepting or has returned with an error. A
-	// shutdown that arrived while the server was still binding is remembered in
-	// `stopping` and applied once the server is actually running.
+	// shutdown that arrived while the server was still binding waits in
+	// `shutdown` for this transition and then stops the transport.
 	mut running := false
 	for !running {
 		mut message := ''
@@ -237,9 +239,12 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	f.lock.lock()
 	f.running = true
 	stopping := f.stopping
+	timeout := f.timeout
 	f.lock.unlock()
 	if stopping {
-		f.request_shutdown() or {}
+		// A shutdown that timed out while the server was still binding left no
+		// caller to stop it, so `run` applies the request itself.
+		handle.shutdown(timeout: timeout) or {}
 	}
 	message := <-done
 	if message != '' {
@@ -247,28 +252,39 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 	}
 }
 
-// request_shutdown records a shutdown request and, once the server is running,
-// stops it. A request that arrives before `run` reaches the transport is kept and
-// applied by `run`, so a stop racing with startup cannot be lost.
-fn (mut f Fast) request_shutdown() ! {
+// shutdown stops accepting connections and waits for every request handler and
+// connection task to finish, bounded by `timeout`. A call before `run` is
+// remembered in `stopping`, so `run` returns without starting the transport. A
+// timeout returns an error and leaves the workers and their request memory
+// allocated, because a handler may still be running on them.
+fn (mut f Fast) shutdown(timeout time.Duration) ! {
+	deadline := time.sys_mono_now() + u64(if timeout > 0 { timeout } else { 0 })
 	f.lock.lock()
 	f.stopping = true
-	if !f.running || f.shutdown_started {
-		f.lock.unlock()
-		return
-	}
-	f.shutdown_started = true
-	handle := f.handle
-	timeout := f.timeout
 	f.lock.unlock()
-	return handle.shutdown(timeout: timeout)
-}
-
-// shutdown stops accepting connections and waits for the in-flight requests,
-// bounded by the shutdown timeout the application resolved. A shutdown before
-// `run` reached the transport is remembered so `run` does not start after it.
-fn (mut f Fast) shutdown() ! {
-	return f.request_shutdown()
+	for {
+		f.lock.lock()
+		running := f.running
+		finished := f.finished
+		started := f.started
+		handle := f.handle
+		f.lock.unlock()
+		if running {
+			remaining := if time.sys_mono_now() >= deadline {
+				time.Duration(0)
+			} else {
+				time.Duration(deadline - time.sys_mono_now())
+			}
+			return handle.shutdown(timeout: remaining)
+		}
+		if finished || !started {
+			return
+		}
+		if time.sys_mono_now() >= deadline {
+			return error('${err_prefix}shutdown timed out waiting for the server to start')
+		}
+		time.sleep(time.millisecond)
+	}
 }
 
 // handle_request is the fasthttp append handler: it maps the request into a

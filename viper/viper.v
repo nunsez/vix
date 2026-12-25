@@ -93,23 +93,25 @@ pub fn new(opts Options) vix.Server {
 @[heap]
 struct Server {
 mut:
-	mu               sync.Mutex
-	app              &vix.App = unsafe { nil }
-	opts             Options
-	limits           vix.Limits
-	body_buffer_max  int
-	listener         &net.TcpListener = unsafe { nil }
-	stopping         u64
-	shutdown_timeout time.Duration
+	mu              sync.Mutex
+	app             &vix.App = unsafe { nil }
+	opts            Options
+	limits          vix.Limits
+	body_buffer_max int
+	listener        &net.TcpListener = unsafe { nil }
+	stopping        u64
 	// workers are the event loops, each on its own thread, and each owning the
 	// connections it accepted. A connection is handed to one of them and never
 	// moves, so its state is touched by one thread.
 	workers []&Worker
 	// conns is how many connections the workers are serving, which a shutdown and
 	// a test read without stopping the loops.
-	conns    u64
-	prepared bool
-	running  bool
+	conns         u64
+	prepared      bool
+	running       bool
+	loops_started bool
+	drain_started bool
+	quiesced      bool
 }
 
 // bound_addr returns the address the transport listens on, which a test needs
@@ -159,7 +161,6 @@ fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 	s.app = app
 	s.limits = opts.limits
 	s.body_buffer_max = opts.body_buffer_max
-	s.shutdown_timeout = opts.shutdown_timeout
 	s.listener = listener
 	// One loop per worker, and the application's worker count decides how many.
 	// When the application created a hub pool, its loops are these workers: HTTP
@@ -232,6 +233,7 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		return error('${err_prefix}server is not prepared')
 	}
 	s.running = true
+	s.loops_started = true
 	mut workers := []&Worker{cap: s.workers.len}
 	for w in s.workers {
 		workers << w
@@ -309,23 +311,34 @@ fn (mut s Server) stop_workers() {
 	s.workers.clear()
 }
 
-// shutdown stops accepting and lets every loop close its connections and return.
-// A request that is being served when the shutdown arrives finishes first: the
-// close runs on the loop's thread, and the loop only reaches it between events.
-fn (mut s Server) shutdown() ! {
+// shutdown stops accepting and joins every loop, which closes its connections
+// and returns. A request that is being served when the shutdown arrives finishes
+// first: the close runs on the loop's thread, and the loop only reaches it between
+// events. Under a future M:N scheduler the same wait is the join of the request
+// tasks owned by the loop, not a thread handshake.
+//
+// The wait is bounded by `timeout`; an expired deadline returns an error and
+// leaves the workers and their request memory allocated, because a handler may
+// still be running on them.
+fn (mut s Server) shutdown(timeout time.Duration) ! {
+	deadline := time.sys_mono_now() + u64(if timeout > 0 { timeout } else { 0 })
 	s.mu.lock()
 	stdatomic.store_u64(&s.stopping, 1)
+	if s.quiesced {
+		s.mu.unlock()
+		return
+	}
 	listener := s.listener
-	running := s.running
 	mut workers := []&Worker{cap: s.workers.len}
 	for w in s.workers {
 		workers << w
 	}
-	s.mu.unlock()
-	if !isnil(listener) {
-		listener.close() or {}
-	}
-	if !running {
+	if !s.loops_started {
+		s.quiesced = true
+		s.mu.unlock()
+		if !isnil(listener) {
+			listener.close() or {}
+		}
 		for w in workers {
 			if w.owned_loop {
 				w.loop.close()
@@ -333,20 +346,30 @@ fn (mut s Server) shutdown() ! {
 		}
 		return
 	}
-	for w in workers {
-		w.loop.post(fn [w] (mut h hub.Hub) {
-			w.close_all(mut h)
-		})
+	post := !s.drain_started
+	s.drain_started = true
+	s.mu.unlock()
+	if !isnil(listener) {
+		listener.close() or {}
 	}
-	deadline := time.sys_mono_now() + u64(s.shutdown_timeout)
+	if post {
+		for w in workers {
+			w.loop.post(fn [w] (mut h hub.Hub) {
+				w.close_all(mut h)
+			})
+		}
+	}
 	for w in workers {
 		for stdatomic.load_u64(&w.stopped) == 0 {
 			if time.sys_mono_now() >= deadline {
-				return
+				return error('${err_prefix}shutdown timed out waiting for request tasks')
 			}
 			time.sleep(time.millisecond)
 		}
 	}
+	s.mu.lock()
+	s.quiesced = true
+	s.mu.unlock()
 }
 
 // next_accept_backoff doubles the delay after a failed accept, bounded so a

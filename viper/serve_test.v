@@ -146,7 +146,7 @@ fn start_server(app &vix.App, limits vix.Limits, workers int, opts Options) !Tes
 
 // stop ends the server and waits for its loop to return.
 fn (t TestServer) stop() ! {
-	t.server.shutdown()!
+	t.server.shutdown(2 * time.second)!
 	for _ in 0 .. 500 {
 		if stdatomic.load_u64(&t.flag.set) != 0 {
 			return
@@ -299,9 +299,8 @@ fn ok_hello(r Response) ! {
 // its own Date does not produce a second one.
 fn test_stop_workers_closes_the_started_loops() {
 	mut srv := &Server{
-		opts:             Options{}.resolved()
-		limits:           vix.Limits{}.resolved()
-		shutdown_timeout: time.second
+		opts:   Options{}.resolved()
+		limits: vix.Limits{}.resolved()
 	}
 	first := new_worker(srv)!
 	srv.workers << first
@@ -318,7 +317,7 @@ fn test_stop_workers_closes_the_started_loops() {
 
 fn test_new_builds_the_transport_for_app_run() {
 	mut transport := new(max_conns: 8, read_buffer: 8192)
-	transport.shutdown()!
+	transport.shutdown(time.second)!
 }
 
 fn test_responses_carry_one_transport_date() {
@@ -838,7 +837,7 @@ fn test_accept_backoff_grows_and_is_bounded() {
 
 fn test_shutdown_before_run_returns() {
 	mut transport := new(max_conns: 8)
-	transport.shutdown()!
+	transport.shutdown(time.second)!
 	app := vix.new(&SocketApp{})
 	opts := vix.Options{
 		addr:             free_addr()!
@@ -860,6 +859,70 @@ fn test_shutdown_before_run_returns() {
 		}
 	}
 	assert returned, 'viper run did not return after shutdown before run'
+}
+
+// test_shutdown_timeout_is_an_error_and_a_second_call_waits_for_quiescence pins
+// the adapter contract: an expired deadline reports an error instead of claiming
+// the request drained, and once the handler returns a later shutdown succeeds.
+fn test_shutdown_timeout_is_an_error_and_a_second_call_waits_for_quiescence() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
+	time.sleep(30 * time.millisecond)
+	mut timed_out := false
+	t.server.shutdown(20 * time.millisecond) or {
+		timed_out = err.msg().contains('timed out')
+	}
+	assert timed_out, 'a live request at the deadline must return a timeout error'
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.body == 'slow', served.body
+	c.close()
+	t.server.shutdown(2 * time.second)!
+	for _ in 0 .. 500 {
+		if stdatomic.load_u64(&t.flag.set) != 0 {
+			return
+		}
+		time.sleep(time.millisecond)
+	}
+	assert false, 'run did not return after the second shutdown'
+}
+
+// test_concurrent_shutdowns_wait_for_the_same_quiescence proves a second caller
+// joins the same drain instead of returning success while the handler is live.
+fn test_concurrent_shutdowns_wait_for_the_same_quiescence() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
+	time.sleep(30 * time.millisecond)
+	mut results := chan string{cap: 2}
+	spawn fn [t, results] () {
+		mut message := ''
+		t.server.shutdown(time.second) or { message = err.msg() }
+		results <- message
+	}()
+	spawn fn [t, results] () {
+		mut message := ''
+		t.server.shutdown(time.second) or { message = err.msg() }
+		results <- message
+	}()
+	first := <-results
+	second := <-results
+	assert first == '', 'first shutdown failed: ${first}'
+	assert second == '', 'second shutdown failed: ${second}'
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.body == 'slow', served.body
+	c.close()
+	for _ in 0 .. 500 {
+		if stdatomic.load_u64(&t.flag.set) != 0 {
+			return
+		}
+		time.sleep(time.millisecond)
+	}
+	assert false, 'run did not return after concurrent shutdowns'
 }
 
 fn test_the_accept_loop_serves_two_clients_and_stops() {

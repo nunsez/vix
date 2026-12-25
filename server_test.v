@@ -2,6 +2,7 @@ module vix
 
 import io
 import os
+import sync
 import sync.stdatomic
 import time
 
@@ -31,29 +32,57 @@ fn (mut s ServerState) hit() {
 // file separately, so a helper cannot be shared between them.
 struct FakeServer {
 mut:
+	mu        sync.Mutex
 	requests  []&RawRequest
 	responses []Reply
 	opts      Options
+	active    int
 	stopped   u64 // atomic: `shutdown` runs on the goroutine that calls `stop`
 }
 
 fn (mut f FakeServer) run(app &App, opts Options) ! {
 	f.opts = opts
 	for raw in f.requests {
+		f.mu.lock()
 		if stdatomic.load_u64(&f.stopped) != 0 {
+			f.mu.unlock()
 			return
 		}
-		f.responses << app.serve(raw)
+		f.active++
+		f.mu.unlock()
+		resp := app.serve(raw)
 		// A transport that reuses a connection drains what the handler left of a
 		// streamed body, exactly as the `Server` contract requires.
 		if !raw.body_drained() {
 			raw.discard_body(f.opts.limits)!
 		}
+		f.mu.lock()
+		f.responses << resp
+		f.active--
+		f.mu.unlock()
 	}
 }
 
-fn (mut f FakeServer) shutdown() ! {
+// shutdown stops the request loop and waits for the request it is serving, which
+// is the quiescence the `Server` contract promises. A stuck request makes the
+// wait expire with an error.
+fn (mut f FakeServer) shutdown(timeout time.Duration) ! {
+	deadline := time.sys_mono_now() + u64(if timeout > 0 { timeout } else { 0 })
+	f.mu.lock()
 	stdatomic.store_u64(&f.stopped, 1)
+	f.mu.unlock()
+	for {
+		f.mu.lock()
+		active := f.active
+		f.mu.unlock()
+		if active == 0 {
+			return
+		}
+		if time.sys_mono_now() >= deadline {
+			return error('fake shutdown timed out with ${active} requests in flight')
+		}
+		time.sleep(time.millisecond)
+	}
 }
 
 // BlockingServer is the adapter that stays in `run` until `shutdown` is called,
@@ -65,6 +94,7 @@ mut:
 	started   chan bool
 	closed    chan bool
 	shutdowns u64 // atomic
+	timeout   time.Duration
 }
 
 fn (mut b BlockingServer) run(_ &App, _ Options) ! {
@@ -72,7 +102,8 @@ fn (mut b BlockingServer) run(_ &App, _ Options) ! {
 	_ := <-b.closed
 }
 
-fn (mut b BlockingServer) shutdown() ! {
+fn (mut b BlockingServer) shutdown(timeout time.Duration) ! {
+	b.timeout = timeout
 	if stdatomic.fetch_add_u64(&b.shutdowns, 1) == 0 {
 		b.closed <- true
 	}
@@ -305,16 +336,23 @@ fn test_stop_waits_for_the_inflight_request() {
 	started := chan bool{}
 	released := chan bool{}
 	app := slow_app(state, started, released)!
-	served := chan Reply{}
-	spawn serve_async(app, server_request('GET', '/slow'), served)
+	server := &FakeServer{
+		requests: [server_request('GET', '/slow')]
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
 	_ := <-started
 	stopped := chan bool{}
 	spawn stop_async(app, stopped)
+	assert wait_until(fn [server] () bool {
+		return stdatomic.load_u64(&server.stopped) != 0
+	}, 2 * time.second), 'the shutdown must reach the adapter'
 	released <- true
 	_ := <-stopped
-	reply := <-served
+	_ := <-finished
 	assert state.hits == 1, 'the shutdown must wait for the in-flight request'
-	assert server_body_text(reply) == 'slow'
+	assert server.responses.len == 1, 'expected one response, got ${server.responses.len}'
+	assert server_body_text(server.responses[0]) == 'slow'
 }
 
 fn test_stop_times_out_with_a_stuck_request() {
@@ -323,14 +361,20 @@ fn test_stop_times_out_with_a_stuck_request() {
 	released := chan bool{}
 	app := slow_app(state, started, released)!
 	app.configure(shutdown_timeout: 20 * time.millisecond)
-	served := chan Reply{}
-	spawn serve_async(app, server_request('GET', '/slow'), served)
+	server := &FakeServer{
+		requests: [server_request('GET', '/slow')]
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
 	_ := <-started
 	mut timed_out := false
 	app.stop() or { timed_out = err.msg().contains('timed out') }
 	assert timed_out, 'a request still running at the deadline must be reported'
+	mut second_timed_out := false
+	app.stop() or { second_timed_out = err.msg().contains('timed out') }
+	assert second_timed_out, 'a repeated stop must report the failed shutdown, not success'
 	released <- true
-	_ := <-served
+	_ := <-finished
 }
 
 fn test_shutdown_lets_the_inflight_request_finish_and_refuses_the_next() {
@@ -354,6 +398,47 @@ fn test_shutdown_lets_the_inflight_request_finish_and_refuses_the_next() {
 	_ := <-finished
 	assert server.responses.len == 1, 'the adapter served a request after shutdown'
 	assert server_body_text(server.responses[0]) == 'slow', server_body_text(server.responses[0])
+}
+
+// test_stop_passes_the_remaining_deadline_to_the_adapter pins the single budget:
+// the adapter is told how much of `shutdown_timeout` is left, not a fresh full
+// timeout, so every shutdown step shares one deadline.
+fn test_stop_passes_the_remaining_deadline_to_the_adapter() {
+	app := server_app(&ServerState{})!
+	app.configure(shutdown_timeout: 500 * time.millisecond)
+	server := &BlockingServer{
+		started: chan bool{}
+		closed:  chan bool{}
+	}
+	finished := chan bool{}
+	spawn run_async(app, server, finished)
+	_ := <-server.started
+	app.stop()!
+	_ := <-finished
+	assert server.timeout > 0, 'the adapter must receive a positive remaining timeout'
+	assert server.timeout <= 500 * time.millisecond, 'the adapter received ${server.timeout}, above the configured limit'
+}
+
+// test_stop_does_not_track_a_direct_serve pins the ownership boundary: a direct
+// in-process `serve` is synchronous and owned by its caller, so a shutdown does
+// not wait for it. Transport adapters drain the requests they own.
+fn test_stop_does_not_track_a_direct_serve() {
+	state := &ServerState{}
+	started := chan bool{}
+	released := chan bool{}
+	app := slow_app(state, started, released)!
+	app.configure(shutdown_timeout: 500 * time.millisecond)
+	served := chan Reply{}
+	spawn serve_async(app, server_request('GET', '/slow'), served)
+	_ := <-started
+	begin := time.sys_mono_now()
+	app.stop()!
+	elapsed := time.sys_mono_now() - begin
+	assert elapsed < u64(100 * time.millisecond), 'stop waited ${elapsed} ns for a direct serve'
+	released <- true
+	reply := <-served
+	assert reply.status == 200, 'expected the direct serve to finish, got ${reply.status}'
+	assert server_body_text(reply) == 'slow'
 }
 
 fn test_stop_shuts_down_the_adapter_once() {
@@ -421,23 +506,18 @@ fn test_run_returns_after_the_shutdown_it_did_not_start() {
 	started := chan bool{}
 	released := chan bool{}
 	app := slow_app(state, started, released)!
-	server := &BlockingServer{
-		started: chan bool{}
-		closed:  chan bool{}
+	server := &FakeServer{
+		requests: [server_request('GET', '/slow')]
 	}
 	finished := chan bool{}
 	spawn run_async(app, server, finished)
-	_ := <-server.started
-	served := chan Reply{}
-	spawn serve_async(app, server_request('GET', '/slow'), served)
 	_ := <-started
 	stopped := chan bool{}
 	spawn stop_async(app, stopped)
 	assert wait_until(fn [server] () bool {
-		return stdatomic.load_u64(&server.shutdowns) > 0
+		return stdatomic.load_u64(&server.stopped) != 0
 	}, 2 * time.second), 'the shutdown must reach the adapter'
-	// The adapter is past `run`, and the request the shutdown is draining is still
-	// blocked in its handler.
+	// The adapter is draining the request that is still blocked in its handler.
 	mut returned := false
 	select {
 		returned = <-finished {
@@ -449,7 +529,6 @@ fn test_run_returns_after_the_shutdown_it_did_not_start() {
 	released <- true
 	_ := <-stopped
 	_ := <-finished
-	_ := <-served
 }
 
 fn test_request_stop_from_a_handler_returns_before_the_shutdown() {

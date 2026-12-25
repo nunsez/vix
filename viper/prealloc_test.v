@@ -320,6 +320,56 @@ fn test_an_arena_file_path_is_copied_before_the_scope_is_freed() {
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
+// test_shutdown_timeout_keeps_a_live_request_arena_valid proves the timeout path
+// leaves the live request's arena intact until the handler finishes, and a second
+// shutdown then observes quiescence instead of freeing memory under the handler.
+fn test_shutdown_timeout_keeps_a_live_request_arena_valid() {
+	mut srv := &Server{
+		opts: Options{}.resolved()
+	}
+	app := vix.new(&PreApp{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/slow', fn (mut c vix.Ctx) ! {
+			time.sleep(80 * time.millisecond)
+			c.resp.text('slow')
+		})!
+	})!
+	addr := free_addr()!
+	opts := vix.Options{
+		addr:             addr
+		shutdown_timeout: 20 * time.millisecond
+		workers:          1
+		limits:           vix.Limits{}.resolved()
+	}
+	mut done := chan string{}
+	worker := spawn fn [srv, app, opts, done] () {
+		mut message := ''
+		srv.run(app, opts) or { message = err.msg() }
+		done <- message
+	}()
+	for _ in 0 .. 500 {
+		if srv.bound_addr() != '' {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	time.sleep(30 * time.millisecond)
+	mut timed_out := false
+	srv.shutdown(20 * time.millisecond) or { timed_out = err.msg().contains('timed out') }
+	assert timed_out, 'a live request at the deadline must return a timeout error'
+	response := read_response(mut conn)!
+	assert response.starts_with('HTTP/1.1 200 OK\r\n'), response.all_before('\r\n\r\n')
+	assert response.ends_with('\r\n\r\nslow'), response
+	conn.close()!
+	srv.shutdown(2 * time.second)!
+	message := <-done
+	worker.wait()
+	assert message == '', 'expected a clean run exit, got ${message}'
+}
+
 // read_ws_head reads a WebSocket handshake response up to its blank line.
 fn read_ws_head(mut conn net.TcpConn) !string {
 	mut acc := []u8{}

@@ -609,6 +609,38 @@ fn test_a_shutdown_lets_the_running_request_finish() {
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
 
+// test_a_shutdown_timeout_is_an_error proves the adapter reports a request that
+// outlives the deadline instead of returning success while the handler is live.
+fn test_a_shutdown_timeout_is_an_error() {
+	state := &State{}
+	app := build_state(vix.Limits{}, state)!
+	app.configure(shutdown_timeout: 20 * time.millisecond)
+	addr := free_addr()!
+	app.listen(addr)
+	mut done := chan string{}
+	spawn run_server(app, done)
+	assert wait_listening(addr, done)!, 'the fast server did not listen'
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	mut entered := false
+	for _ in 0 .. 400 {
+		if stdatomic.load_u64(&state.entered) != 0 {
+			entered = true
+			break
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	assert entered, 'the slow handler did not start'
+	mut timed_out := false
+	app.stop() or { timed_out = err.msg().contains('timed out') }
+	assert timed_out, 'a live request at the deadline must return a timeout error'
+	response := read_response(mut conn)!
+	conn.close()!
+	assert response.ends_with('\r\n\r\ndone'), 'the handler must still finish, got ${response}'
+	_ := <-done
+}
+
 // stop_server waits for the shutdown and reports the error it returned, so the
 // test can prove the drain was clean and not only that the request arrived.
 fn stop_server(app &vix.App, finished chan string) {
@@ -1046,7 +1078,7 @@ fn test_chunk_size_rejects_a_chunk_larger_than_the_remaining_body() {
 
 fn test_shutdown_before_run_returns() {
 	mut transport := new()
-	transport.shutdown()!
+	transport.shutdown(time.second)!
 	app := build(vix.Limits{})!
 	opts := vix.Options{
 		addr:             free_addr()!

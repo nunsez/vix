@@ -40,9 +40,8 @@ mut:
 	// and `stop` closes it under the same deadline as the rest of the shutdown. It
 	// is nil until `App.pool` creates it.
 	worker_pool &pool.Pool = unsafe { nil }
-	inflight    InflightCounter // requests in flight, sharded so shutdown accounting does not contend
-	stopping    u64             // 1 once a shutdown started; new requests are refused
-	signaled    u64             // 1 once a termination signal arrived
+	stopping    u64 // 1 once a shutdown started; new requests are refused
+	signaled    u64 // 1 once a termination signal arrived
 	// signal_pipe wakes the watcher: the handler writes one byte into it and the
 	// watcher blocks on the read end, so an idle process wakes no timer. The
 	// watcher owns the read end and `restore_signals` closes the write end.
@@ -78,7 +77,8 @@ mut:
 	// shutdown_mu serializes the one shutdown that closes the adapter, drains the
 	// requests and closes the pool, so a concurrent stop and a returning run cannot
 	// run `settle` twice or observe `stopped` before the work is done.
-	shutdown_mu sync.Mutex
+	shutdown_mu  sync.Mutex
+	shutdown_err string
 	// detached_mu guards detached_conns, which is touched only when a handler
 	// detaches a connection and when a shutdown closes the set.
 	detached_mu    sync.Mutex
@@ -445,7 +445,6 @@ pub fn (mut a App) run(server Server) ! {
 	if a.opts.workers > max_workers {
 		return vix_error('Options.workers must not exceed ${max_workers}, got ${a.opts.workers}')
 	}
-	a.inflight.init()
 	a.env = a.opts.env or { Env.dev }
 	if !isnil(a.hub_loop) && a.hub_auto && !isnil(a.hub_resize) {
 		a.hub_resize(a.hub_loop, a.opts.workers) or { return err }
@@ -470,7 +469,8 @@ pub fn (mut a App) run(server Server) ! {
 		if stdatomic.load_u64(&a.stopping) == 0 {
 			a.shutdown_mu.lock()
 			if stdatomic.load_u64(&a.stopping) == 0 {
-				a.settle() or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
+				deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+				a.settle(deadline) or { eprintln('${err_prefix}shutdown: ${err.msg()}') }
 				stdatomic.store_u64(&a.stopped, 1)
 			}
 			a.shutdown_mu.unlock()
@@ -492,7 +492,7 @@ pub fn (mut a App) run(server Server) ! {
 		mut prepared := adapter as HubPreparer
 		prepared.prepare(a, a.opts) or { return err }
 		if stdatomic.load_u64(&a.stopping) != 0 {
-			stopper.shutdown() or {}
+			stopper.shutdown(a.opts.shutdown_timeout) or {}
 			return
 		}
 	}
@@ -511,10 +511,10 @@ pub fn (mut a App) run(server Server) ! {
 }
 
 // request_stop starts the graceful shutdown on a goroutine of its own and returns
-// immediately. It is the call a handler uses: the request that calls it is still
-// part of the in-flight work `stop` waits for, so a handler calling `stop` would
-// wait for itself until the shutdown deadline. The shutdown failures are logged
-// the same way the signal watcher logs them.
+// immediately. It is the call a handler uses: the transport shutdown waits for
+// the handler that called it to return, so a handler calling `stop` would wait for
+// itself until the shutdown deadline. The shutdown failures are logged the same
+// way the signal watcher logs them.
 pub fn (mut a App) request_stop() {
 	app := &a
 	spawn fn [app] () {
@@ -524,13 +524,16 @@ pub fn (mut a App) request_stop() {
 
 // stop starts a graceful shutdown and waits for the requests already running. New
 // requests are refused with a 503 from the moment it starts, the adapter is told
-// to stop accepting, and `run` returns once the whole shutdown has finished. A
-// connection a handler detached is closed too, so a handler blocked in a read
-// returns, and a connection attached to the hub is closed by the loop's close
-// handshake, bounded by the hub's `close_timeout`; the whole wait is bounded by
-// `shutdown_timeout`, and a second call only waits. A call before `run` has no
-// adapter to stop and returns after the in-flight requests and the detached
-// handlers finish.
+// to stop accepting and to wait for every request handler it owns, and `run`
+// returns once the whole shutdown has finished. A connection a handler detached is
+// closed too, so a handler blocked in a read returns, and a connection attached to
+// the hub is closed by the loop's close handshake, bounded by the hub's
+// `close_timeout`; the whole wait is bounded by `shutdown_timeout`, and a second
+// call only waits. A call before `run` has no adapter to stop and returns after
+// the detached handlers and the worker pool finish.
+//
+// `serve`/`serve_into` called directly in process are owned by the caller and are
+// not tracked by `stop`; a transport adapter drains its own requests.
 //
 // It is safe to call from any goroutine outside the request it is draining, and
 // it is what a signal watcher uses. A handler starts a shutdown with
@@ -538,19 +541,30 @@ pub fn (mut a App) request_stop() {
 pub fn (mut a App) stop() ! {
 	if !stdatomic.compare_and_swap_u64(&a.stopping, 0, 1) {
 		a.await_stopped()
+		a.shutdown_mu.lock()
+		message := a.shutdown_err
+		a.shutdown_mu.unlock()
+		if message != '' {
+			return error(message)
+		}
 		return
 	}
 	mut failure := ?IError(none)
+	deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
 	a.shutdown_mu.lock()
+	a.shutdown_err = ''
 	if stdatomic.load_u64(&a.stopped) == 0 {
 		if stdatomic.load_u64(&a.serving) != 0 {
 			mut adapter := a.server
-			adapter.shutdown() or { failure = err }
+			adapter.shutdown(a.remaining(deadline)) or { failure = err }
 		}
-		a.settle() or {
+		a.settle(deadline) or {
 			if failure == none {
 				failure = err
 			}
+		}
+		if err := failure {
+			a.shutdown_err = err.msg()
 		}
 		stdatomic.store_u64(&a.stopped, 1)
 	}
@@ -558,6 +572,16 @@ pub fn (mut a App) stop() ! {
 	if err := failure {
 		return err
 	}
+}
+
+// remaining returns the time left before deadline, or zero once it passed. It is
+// the timeout handed to a shutdown step so every step shares one deadline.
+fn (a &App) remaining(deadline u64) time.Duration {
+	now := time.sys_mono_now()
+	if now >= deadline {
+		return time.Duration(0)
+	}
+	return time.Duration(deadline - now)
 }
 
 // await_stopped waits for the shutdown another goroutine started, so `run` does
@@ -576,22 +600,15 @@ fn (a &App) await_stopped() {
 	}
 }
 
-// settle finishes the connections a shutdown leaves behind: it closes every
-// detached connection first, so a handler blocked in a read returns while the
-// requests drain, then waits for the requests in flight and for the detached
-// handlers inside one `shutdown_timeout`, so a shutdown never waits twice the
-// timeout the option promises. A handler that outlives the deadline is reported,
-// not waited for.
-fn (mut a App) settle() ! {
+// settle finishes the work a shutdown leaves behind inside the same deadline:
+// it closes every detached connection first, so a handler blocked in a read
+// returns, then stops the hub, waits for the detached handlers and closes the
+// worker pool. The transport has already drained its own requests before settle
+// runs. A handler that outlives the deadline is reported, not waited for.
+fn (mut a App) settle(deadline u64) ! {
 	mut failure := ?IError(none)
-	deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
 	a.close_detached()
 	a.stop_hub(deadline)
-	a.drain_until(deadline) or {
-		if failure == none {
-			failure = err
-		}
-	}
 	a.await_detached(deadline) or {
 		if failure == none {
 			failure = err
@@ -709,22 +726,6 @@ fn watch_signals(app &App) {
 	os.fd_close(app.signal_pipe.read_fd)
 }
 
-// drain_until waits until no request is in flight, bounded by the deadline. A
-// request that is still running at the deadline is reported, not waited for: the
-// process is about to exit either way, and an unbounded wait would hang it.
-fn (a &App) drain_until(deadline u64) ! {
-	for {
-		left := a.inflight.value()
-		if left == 0 {
-			return
-		}
-		if time.sys_mono_now() >= deadline {
-			return vix_error('shutdown timed out with ${left} requests in flight')
-		}
-		time.sleep(drain_poll_interval)
-	}
-}
-
 // serve is the entry point of every adapter: it resolves the method, matches the
 // path, runs the chain registered for that route and renders whatever the chain
 // returns. The caller owns the `RawRequest`, so it must stay alive and unmodified
@@ -732,7 +733,9 @@ fn (a &App) drain_until(deadline u64) ! {
 // a 404 or a 405, never as an error the adapter has to handle.
 //
 // The in-process test client and the transport adapters both go through here, so
-// a test exercises the same dispatch a socket does.
+// a test exercises the same dispatch a socket does. A direct in-process call is
+// synchronous and owned by the caller; `App.stop` drains transport adapters and
+// detached work, not direct calls.
 pub fn (a &App) serve(raw &RawRequest) Reply {
 	mut c := Ctx{}
 	a.serve_into(mut c, raw)
@@ -743,20 +746,13 @@ pub fn (a &App) serve(raw &RawRequest) Reply {
 // the scratch store. It runs after the recover frame and before any user
 // middleware, so a global middleware can read `remaining()` and `scratch[T]()`.
 //
-// The in-flight count and the store are returned in two `defer`s, so a
-// short-circuit or an unwind still releases both. The in-flight defer is
-// registered first and runs last: the scratch store is left before the request
-// stops counting as in flight.
+// The store is left in a `defer`, so a short-circuit or an unwind still returns
+// it to its lane.
 fn (a &App) core_setup() Layer {
 	return fn [a] (next Handler) Handler {
 		return fn [a, next] (mut c Ctx) ! {
 			limits := a.limits
 			raw := c.req.raw
-			inflight_key := if isnil(raw.loop) { u64(voidptr(raw)) } else { u64(raw.loop) }
-			inflight_slot := a.inflight.add(inflight_key)
-			defer {
-				a.inflight.sub(inflight_slot)
-			}
 			// The deadline is the only per-request cost of the limits, and it is off
 			// unless the application set one: with no `request_timeout` nothing reads
 			// the clock. The start is the transport's reading when it supplied one, so a

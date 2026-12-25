@@ -181,16 +181,6 @@ fn test_a_handler_sees_the_remaining_budget() {
 	assert limit_text(r) == 'true', 'expected a positive budget, got ${limit_text(r)}'
 }
 
-fn test_inflight_is_returned_after_every_response() {
-	state := &LimitState{}
-	app := limit_app(state, Limits{})!
-	app.serve(limit_request('/hit', '', ''))
-	assert app.inflight.value() == 0, 'a served request must return its in-flight count'
-	app.serve(limit_request('/missing', '', ''))
-	assert app.inflight.value() == 0, 'a miss must return its in-flight count too'
-	assert state.hits == 1
-}
-
 fn test_every_response_expires_the_context() {
 	state := &LimitState{}
 	app := limit_app(state, Limits{

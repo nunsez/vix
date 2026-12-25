@@ -44,8 +44,15 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 - **`Limits.max_concurrent` is removed.** For `viper` the worker pool is the concurrency bound;
   `adapter/fast` and in-process `serve` have no core limit, so an application that needs load
-  shedding adds middleware. Shutdown in-flight accounting uses a cache-line-sharded counter, so
-  the request path has no global atomic.
+  shedding adds middleware.
+- **Shutdown drains by ownership, not a core request counter.** `InflightCounter` is removed;
+  the request path keeps no counter, mutex or RMW, only the `stopping` check. Each transport
+  owns its request and connection tasks and joins them during shutdown. Direct in-process
+  `serve`/`serve_into` calls are caller-owned and not tracked by `App.stop`.
+- **`Server.shutdown` takes the remaining deadline and reports a timeout.** The signature is
+  `shutdown(timeout time.Duration) !`; it stops accepting, waits for every request handler and
+  connection task it owns, and returns success only when quiescent. An expired deadline returns
+  an error and leaves live task memory allocated for `-gc none -prealloc` safety.
 
 ### Fixed
 
