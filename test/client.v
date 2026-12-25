@@ -4,6 +4,7 @@ import io
 import json2
 import strings
 import vix
+import vix.internal.heap as vheap
 
 // Client drives an application in process: it builds the request an adapter
 // would build, calls `App.serve` and wraps the response. A request costs a
@@ -191,7 +192,17 @@ pub fn (mut c Client) form(fields map[string]string) &Client {
 
 // send builds the request, serves it and resets the per-request state, so the
 // next request starts clean.
+//
+// Under `-prealloc` the call runs in a heap scope: the response and its strings
+// are returned to the caller and the cookie jar keeps its own copies, so the
+// request cannot be freed as a single arena when it returns. A GC build collects
+// those heap allocations; `-gc none` has no collector, so the client is not
+// leak-free there, which is acceptable for an in-process test helper.
 fn (mut c Client) send(method vix.Method, target string) &TestResponse {
+	mut scope := vheap.begin()
+	defer {
+		scope.end()
+	}
 	path, query := split_target(target)
 	if c.jar_enabled {
 		c.add_jar_cookies(path)
