@@ -9,6 +9,7 @@ import vix
 import vix.adapter.kit
 import vix.internal.addr as vaddr
 import vix.internal.cpu
+import vix.internal.heap as vheap
 
 const err_prefix = 'vix/viper: '
 
@@ -253,7 +254,11 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	mut next := 0
 	mut backoff := time.Duration(0)
 	for {
+		// The accepted `TcpConn` outlives the accept loop call and is freed when the
+		// connection closes, so under `-prealloc` it must live on the ordinary heap.
+		mut scope := vheap.begin()
 		mut conn := listener.accept() or {
+			scope.end()
 			if stdatomic.load_u64(&s.stopping) != 0 {
 				return
 			}
@@ -264,6 +269,7 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			time.sleep(backoff)
 			continue
 		}
+		scope.end()
 		backoff = 0
 		// A handler that takes the connection reads it through `net`, which waits
 		// for the socket with its timeout only when the connection is marked
@@ -279,6 +285,7 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			), date.refresh())
 			conn.write(out) or {}
 			conn.close() or {}
+			vheap.release_ptr(conn)
 			continue
 		}
 		// Reserve the slot before the worker sees the connection: the attach runs

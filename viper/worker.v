@@ -148,6 +148,9 @@ fn (mut c ViperConn) close() ! {
 	}
 	conn := c.conn
 	c.conn = unsafe { nil }
+	defer {
+		vheap.release_ptr(conn)
+	}
 	return conn.close()
 }
 
@@ -369,6 +372,7 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	fd := conn.sock.handle
 	if C.fcntl(fd, C.F_SETFL, voidptr(C.O_NONBLOCK)) != 0 {
 		conn.close() or {}
+		vheap.release_ptr(conn)
 		stdatomic.sub_u64(&w.srv.conns, 1)
 		return error('viper: could not make a connection non-blocking')
 	}
@@ -748,7 +752,12 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	w.del_conn(c.id)
 	h.remove_timer(c.id)
 	stdatomic.sub_u64(&w.srv.conns, 1)
-	c.conn.close() or {}
+	// A handler that closed the connection through the view already released the
+	// `net` object, so the transport must not close or free it a second time.
+	if isnil(c.vconn) || !isnil(c.vconn.conn) {
+		c.conn.close() or {}
+		vheap.release_ptr(c.conn)
+	}
 	c.ctx.reset()
 	w.recycle(mut c)
 }
@@ -768,6 +777,10 @@ fn (mut w Worker) recycle(mut c LoopConn) {
 	c.head_done = false
 	c.closing = false
 	c.st.raw.conn = vix.Conn(unsafe { nil })
+	$if prealloc {
+		vheap.release_string(c.st.raw.remote_addr)
+	}
+	c.st.raw.remote_addr = ''
 	vheap.grow(mut w.free, w.free.len + 1)
 	w.free << c
 }
@@ -783,10 +796,17 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 		stdatomic.sub_u64(&w.srv.conns, 1)
 	}
 	if close {
-		c.conn.close() or {}
-		if !isnil(c.vconn) {
-			c.vconn.conn = unsafe { nil }
+		if !isnil(c.vconn) && isnil(c.vconn.conn) {
+			// The handler already closed the connection through the view, which
+			// released the `net` object; only the view itself is left.
 			vheap.release_ptr(c.vconn)
+		} else {
+			c.conn.close() or {}
+			vheap.release_ptr(c.conn)
+			if !isnil(c.vconn) {
+				c.vconn.conn = unsafe { nil }
+				vheap.release_ptr(c.vconn)
+			}
 		}
 	} else if !isnil(c.vconn) && isnil(c.vconn.conn) {
 		// The handler detached and closed the connection without handing it to

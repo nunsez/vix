@@ -1,4 +1,4 @@
-// vtest vflags: -prealloc
+// vtest vflags: -prealloc -d prealloc_stats
 module viper
 
 import io
@@ -55,6 +55,11 @@ fn pre_app() !&vix.App {
 					w.write('data: event-${i}\n\n'.bytes())!
 				}
 			})!
+		})!
+		r.get('/take', fn (mut c vix.Ctx) ! {
+			mut conn := c.takeover()!
+			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'.bytes())!
+			conn.close()!
 		})!
 		r.get('/file', fn (mut c vix.Ctx) ! {
 			// `all_before` and the concatenation both allocate, so the path is an
@@ -266,6 +271,50 @@ fn test_ten_thousand_requests_do_not_grow_rss() {
 	// 4 MB over 5 000 requests catches a leak of 800 bytes per request while
 	// leaving room for the allocator to settle.
 	assert grown < 4 * 1024, 'RSS grew by ${grown} KB in the second 5 000 requests (first batch ${mid - start_rss} KB)'
+}
+
+// test_a_takeover_that_closes_its_connection_releases_it_once covers the path
+// where the handler closes the connection through the view it took over: the
+// transport must not close or free the `net` object a second time on return.
+fn test_a_takeover_that_closes_its_connection_releases_it_once() {
+	app, addr, done, worker := start_prealloc_server()!
+	mut conn := net.dial_tcp(addr)!
+	conn.write_string('GET /take HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	response := read_response(mut conn)!
+	assert response.ends_with('\r\n\r\nok'), 'expected the takeover response, got "${response}"'
+	conn.close()!
+	message := stop_prealloc_server(app, done, worker)!
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_connection_churn_does_not_grow_the_arena opens and closes connections
+// without a request, so the accept, attach and recycle paths are exercised. The
+// accepted connection and its peer address are heap-owned and freed on recycle;
+// the arena counters catch a per-connection leak that the RSS bound misses.
+fn test_connection_churn_does_not_grow_the_arena() {
+	app, addr, done, worker := start_prealloc_server()!
+	for _ in 0 .. 100 {
+		churn_once(addr)!
+	}
+	before := prealloc_stats_snapshot()
+	assert before.enabled, 'the test needs -d prealloc_stats'
+	for _ in 0 .. 2_000 {
+		churn_once(addr)!
+	}
+	after := prealloc_stats_snapshot()
+	message := stop_prealloc_server(app, done, worker)!
+	assert message == '', 'expected a clean shutdown, got ${message}'
+	grown := i64(after.used_bytes) - i64(before.used_bytes)
+	assert grown < 64 * 1024, 'connection churn grew the arena by ${grown} bytes'
+}
+
+fn churn_once(addr string) ! {
+	scope := unsafe { prealloc_scope_begin() }
+	defer {
+		unsafe { prealloc_scope_end(scope) }
+	}
+	mut conn := net.dial_tcp(addr)!
+	conn.close()!
 }
 
 // test_a_body_over_the_write_buffer_survives_the_scope serves a body larger than
