@@ -14,10 +14,10 @@ import vix.internal.heap as vheap
 const err_prefix = 'vix/viper: '
 
 // The transport's defaults. A zero field of `Options` means "use the default",
-// so a caller configures only what it cares about.
+// except `max_conns`, where zero means unlimited, so a caller configures only what
+// it cares about.
 const default_read_buffer = 4 * 1024
 const default_write_buffer = 16 * 1024
-const default_max_conns = 1024
 const default_idle_timeout = 60 * time.second
 const default_header_timeout = 10 * time.second
 const accept_backoff_min = 1 * time.millisecond
@@ -46,7 +46,10 @@ pub mut:
 	// without reading must not grow the output without bound. It is not the size
 	// of the response buffer, which starts empty and grows with the answers the
 	// connection actually receives.
-	write_buffer   int
+	write_buffer int
+	// max_conns is the maximum number of simultaneous connections; excess
+	// connections get a 503 and are closed. Zero means unlimited and keeps no
+	// connection counter on the accept path.
 	max_conns      int
 	idle_timeout   time.Duration
 	header_timeout time.Duration
@@ -61,8 +64,8 @@ fn (o Options) resolved() Options {
 	if r.write_buffer <= 0 {
 		r.write_buffer = default_write_buffer
 	}
-	if r.max_conns <= 0 {
-		r.max_conns = default_max_conns
+	if r.max_conns < 0 {
+		r.max_conns = 0
 	}
 	if r.idle_timeout <= 0 {
 		r.idle_timeout = default_idle_timeout
@@ -105,8 +108,8 @@ mut:
 	// connections it accepted. A connection is handed to one of them and never
 	// moves, so its state is touched by one thread.
 	workers []&Worker
-	// conns is how many connections the workers are serving, which a shutdown and
-	// a test read without stopping the loops.
+	// conns is how many connections the workers are serving when max_conns is
+	// set; an unlimited transport keeps no counter.
 	conns         u64
 	prepared      bool
 	running       bool
@@ -128,9 +131,32 @@ fn (mut s Server) bound_addr() string {
 	return addr.str()
 }
 
-// live returns how many connections the transport is still serving.
+// live returns how many connections the transport is still serving when it has a
+// connection limit. An unlimited transport keeps no counter and reports zero.
 fn (s &Server) live() int {
 	return int(stdatomic.load_u64(&s.conns))
+}
+
+// reserve_conn takes a connection slot when the transport has a limit. It reports
+// whether the connection may be served. The accept loop is the only writer of
+// `conns`, so one add-first operation reserves the slot and rolls it back when
+// the limit is already reached; an unlimited transport reserves nothing.
+fn (mut s Server) reserve_conn() bool {
+	if s.opts.max_conns <= 0 {
+		return true
+	}
+	if stdatomic.add_u64(&s.conns, 1) > u64(s.opts.max_conns) {
+		stdatomic.sub_u64(&s.conns, 1)
+		return false
+	}
+	return true
+}
+
+// release_conn returns the slot a limited transport reserved for a connection.
+fn (mut s Server) release_conn() {
+	if s.opts.max_conns > 0 {
+		stdatomic.sub_u64(&s.conns, 1)
+	}
 }
 
 // prepare binds the listener and creates the workers without starting the loops.
@@ -275,7 +301,7 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		// for the socket with its timeout only when the connection is marked
 		// non-blocking; the descriptor itself is made non-blocking on the worker.
 		conn.is_blocking = false
-		if s.live() >= s.opts.max_conns {
+		if !s.reserve_conn() {
 			mut out := []u8{cap: s.opts.write_buffer}
 			mut date := kit.DateCache{}
 			write_error(mut out, vix.fail(
@@ -288,10 +314,6 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 			vheap.release_ptr(conn)
 			continue
 		}
-		// Reserve the slot before the worker sees the connection: the attach runs
-		// asynchronously, so a check of the live count alone would let the accept
-		// loop take every connection that arrives while the worker is busy.
-		stdatomic.add_u64(&s.conns, 1)
 		w := workers[next % workers.len]
 		next++
 		// The connection is registered on the loop's own thread: the backend is

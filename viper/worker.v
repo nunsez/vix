@@ -373,7 +373,7 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	if C.fcntl(fd, C.F_SETFL, voidptr(C.O_NONBLOCK)) != 0 {
 		conn.close() or {}
 		vheap.release_ptr(conn)
-		stdatomic.sub_u64(&w.srv.conns, 1)
+		w.srv.release_conn()
 		return error('viper: could not make a connection non-blocking')
 	}
 	mut c := if w.free.len > 0 { w.free.pop() } else { w.new_conn() }
@@ -759,7 +759,7 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	}
 	c.ctx.reset()
 	w.recycle(mut c)
-	stdatomic.sub_u64(&w.srv.conns, 1)
+	w.srv.release_conn()
 }
 
 // recycle resets a connection object and returns it to the worker's free list.
@@ -816,7 +816,7 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	c.vconn = unsafe { nil }
 	w.recycle(mut c)
 	if in_conns {
-		stdatomic.sub_u64(&w.srv.conns, 1)
+		w.srv.release_conn()
 	}
 }
 

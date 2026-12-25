@@ -336,6 +336,22 @@ fn test_new_builds_the_transport_for_app_run() {
 	transport.shutdown(time.second)!
 }
 
+fn test_max_conns_zero_is_unlimited_and_untracked() {
+	resolved := Options{}.resolved()
+	assert resolved.max_conns == 0, 'expected unlimited by default, got ${resolved.max_conns}'
+	assert Options{
+		max_conns: -1
+	}.resolved().max_conns == 0, 'a negative limit must resolve to unlimited'
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 1)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
+	ok_hello(c.response(false)!)!
+	assert t.server.live() == 0, 'an unlimited transport must not keep a connection counter'
+	c.close()
+	t.stop()!
+}
+
 fn test_responses_carry_one_transport_date() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
@@ -817,10 +833,10 @@ fn test_a_detached_connection_stays_open() {
 
 fn test_a_soak_reuses_the_buffers_of_finished_connections() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 1)!
 	per_conn := 157
 	waves := 4
 	conns := 16
+	t := start_server(app, vix.Limits{}.resolved(), 1, max_conns: conns * 4)!
 	for _ in 0 .. waves {
 		mut clients := []Client{cap: conns}
 		for _ in 0 .. conns {
@@ -962,7 +978,7 @@ fn test_concurrent_shutdowns_wait_for_the_same_quiescence() {
 
 fn test_the_accept_loop_serves_two_clients_and_stops() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	t := start_server(app, vix.Limits{}.resolved(), 0, max_conns: 8)!
 	mut first := open(t.server.bound_addr())!
 	mut second := open(t.server.bound_addr())!
 	first.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
@@ -985,7 +1001,7 @@ fn test_a_request_in_flight_finishes_before_the_shutdown_returns() {
 		_ := release.try_push(true)
 	}
 	app := gated_app(entered, release)!
-	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	t := start_server(app, vix.Limits{}.resolved(), 0, max_conns: 8)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /gate HTTP/1.1\r\nHost: a\r\n\r\n')!
 	_ := <-entered
