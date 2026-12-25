@@ -92,23 +92,8 @@ fn free_addr() !string {
 // between `free_addr` and the bind makes `run` return an error; that attempt is
 // retried with a fresh app.
 fn start_prealloc_server() !(&vix.App, string, chan string, thread) {
-	for _ in 0 .. 5 {
-		mut app := pre_app()!
-		addr := free_addr()!
-		app.listen(addr)
-		mut done := chan string{}
-		worker := spawn serve_prealloc(mut app, done)
-		if wait_listening(addr, done)! {
-			return app, addr, done, worker
-		}
-	}
-	return error('could not bind a free port after 5 attempts')
-}
-
-fn serve_prealloc(mut app vix.App, done chan string) {
-	mut message := ''
-	app.run(new()) or { message = err.msg() }
-	done <- message
+	app, _, addr, done, worker := start_prealloc_server_with_transport()!
+	return app, addr, done, worker
 }
 
 // stop_prealloc_server stops the server, waits for its message and joins the
@@ -291,15 +276,18 @@ fn test_a_takeover_that_closes_its_connection_releases_it_once() {
 // without a request, so the accept, attach and recycle paths are exercised. The
 // accepted connection and its peer address are heap-owned and freed on recycle;
 // the arena counters catch a per-connection leak that the RSS bound misses.
+// Each churn waits for the server to close its side and recycle the connection
+// before the next one, so the arena cannot grow from the worker's connection
+// pool reaching a higher high-water mark under an accept backlog.
 fn test_connection_churn_does_not_grow_the_arena() {
-	app, addr, done, worker := start_prealloc_server()!
+	app, srv, addr, done, worker := start_prealloc_server_with_transport()!
 	for _ in 0 .. 100 {
-		churn_once(addr)!
+		churn_once(addr, srv)!
 	}
 	before := prealloc_stats_snapshot()
 	assert before.enabled, 'the test needs -d prealloc_stats'
 	for _ in 0 .. 2_000 {
-		churn_once(addr)!
+		churn_once(addr, srv)!
 	}
 	after := prealloc_stats_snapshot()
 	message := stop_prealloc_server(app, done, worker)!
@@ -308,13 +296,61 @@ fn test_connection_churn_does_not_grow_the_arena() {
 	assert grown < 64 * 1024, 'connection churn grew the arena by ${grown} bytes'
 }
 
-fn churn_once(addr string) ! {
+// start_prealloc_server_with_transport is start_prealloc_server for a test that
+// also needs the transport to observe its connection count.
+fn start_prealloc_server_with_transport() !(&vix.App, &Server, string, chan string, thread) {
+	for _ in 0 .. 5 {
+		mut app := pre_app()!
+		addr := free_addr()!
+		app.listen(addr)
+		mut done := chan string{}
+		srv := &Server{
+			opts: Options{
+				max_conns: 1024
+			}.resolved()
+		}
+		worker := spawn serve_prealloc_with_transport(mut app, srv, done)
+		if wait_listening(addr, done)! {
+			return app, srv, addr, done, worker
+		}
+	}
+	return error('could not bind a free port after 5 attempts')
+}
+
+fn serve_prealloc_with_transport(mut app vix.App, srv &Server, done chan string) {
+	mut message := ''
+	app.run(srv) or { message = err.msg() }
+	done <- message
+}
+
+fn churn_once(addr string, srv &Server) ! {
 	scope := unsafe { prealloc_scope_begin() }
 	defer {
 		unsafe { prealloc_scope_end(scope) }
 	}
 	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	net.shutdown(conn.sock.handle, how: .write)
+	mut buf := []u8{len: 1}
+	for {
+		n := conn.read(mut buf) or {
+			if err is io.Eof {
+				break
+			}
+			return err
+		}
+		if n == 0 {
+			break
+		}
+	}
 	conn.close()!
+	for _ in 0 .. 2_000 {
+		if srv.live() == 0 {
+			return
+		}
+		time.sleep(100 * time.microsecond)
+	}
+	return error('the transport did not release the churned connection')
 }
 
 // test_a_body_over_the_write_buffer_survives_the_scope serves a body larger than

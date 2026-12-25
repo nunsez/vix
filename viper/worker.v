@@ -751,7 +751,6 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	}
 	w.del_conn(c.id)
 	h.remove_timer(c.id)
-	stdatomic.sub_u64(&w.srv.conns, 1)
 	// A handler that closed the connection through the view already released the
 	// `net` object, so the transport must not close or free it a second time.
 	if isnil(c.vconn) || !isnil(c.vconn.conn) {
@@ -760,6 +759,7 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	}
 	c.ctx.reset()
 	w.recycle(mut c)
+	stdatomic.sub_u64(&w.srv.conns, 1)
 }
 
 // recycle resets a connection object and returns it to the worker's free list.
@@ -791,9 +791,9 @@ fn (mut w Worker) recycle(mut c LoopConn) {
 fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	h.unwatch(c.id) or {}
 	h.remove_timer(c.id)
-	if c.id in w.conns {
+	in_conns := c.id in w.conns
+	if in_conns {
 		w.del_conn(c.id)
-		stdatomic.sub_u64(&w.srv.conns, 1)
 	}
 	if close {
 		if !isnil(c.vconn) && isnil(c.vconn.conn) {
@@ -815,6 +815,9 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	}
 	c.vconn = unsafe { nil }
 	w.recycle(mut c)
+	if in_conns {
+		stdatomic.sub_u64(&w.srv.conns, 1)
+	}
 }
 
 // stream answers a `Stream` body. The head and every chunk go straight to the
