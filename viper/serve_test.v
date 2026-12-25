@@ -92,6 +92,22 @@ fn socket_app() !&vix.App {
 	return app
 }
 
+// gated_app returns an app whose `/gate` handler announces that it is in flight
+// and waits until the test releases it. A sleep cannot synchronize the two: a
+// loaded runner can delay the test past the sleep or the handler past the
+// shutdown.
+fn gated_app(entered chan bool, release chan bool) !&vix.App {
+	app := socket_app()!
+	app.routes(fn [entered, release] (mut r vix.Router) ! {
+		r.get('/gate', fn [entered, release] (mut c vix.Ctx) ! {
+			entered <- true
+			_ := <-release
+			c.resp.text('slow')
+		})!
+	})!
+	return app
+}
+
 // Flag is a value a spawned loop sets when it returns, so a test waits for it
 // without a channel.
 struct Flag {
@@ -458,14 +474,19 @@ fn test_a_connection_over_the_limit_is_refused() {
 }
 
 fn test_max_conns_is_enforced_for_simultaneous_accepts() {
-	app := socket_app()!
+	entered := chan bool{}
+	release := chan bool{cap: 1}
+	defer {
+		_ := release.try_push(true)
+	}
+	app := gated_app(entered, release)!
 	t := start_server(app, vix.Limits{}.resolved(), 1, max_conns: 2)!
 	mut slow := open(t.server.bound_addr())!
-	slow.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
+	slow.write('GET /gate HTTP/1.1\r\nHost: a\r\n\r\n')!
+	_ := <-entered
 	// The worker is inside the slow handler, so it cannot attach the connections
-	// the accept loop takes while it sleeps. The limit has to be reserved by the
-	// accept loop itself or every one of them passes the check.
-	time.sleep(20 * time.millisecond)
+	// the accept loop takes while it is blocked. The limit has to be reserved by
+	// the accept loop itself or every one of them passes the check.
 	n := 8
 	mut clients := []Client{cap: n}
 	for _ in 0 .. n {
@@ -474,6 +495,7 @@ fn test_max_conns_is_enforced_for_simultaneous_accepts() {
 	for mut c in clients {
 		c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n') or {}
 	}
+	release <- true
 	slow_reply := slow.response(false)!
 	assert slow_reply.status().contains('200'), slow_reply.head
 	mut served := 0
@@ -865,16 +887,22 @@ fn test_shutdown_before_run_returns() {
 // the adapter contract: an expired deadline reports an error instead of claiming
 // the request drained, and once the handler returns a later shutdown succeeds.
 fn test_shutdown_timeout_is_an_error_and_a_second_call_waits_for_quiescence() {
-	app := socket_app()!
+	entered := chan bool{}
+	release := chan bool{cap: 1}
+	defer {
+		_ := release.try_push(true)
+	}
+	app := gated_app(entered, release)!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
-	c.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
-	time.sleep(30 * time.millisecond)
+	c.write('GET /gate HTTP/1.1\r\nHost: a\r\n\r\n')!
+	_ := <-entered
 	mut timed_out := false
 	t.server.shutdown(20 * time.millisecond) or {
 		timed_out = err.msg().contains('timed out')
 	}
 	assert timed_out, 'a live request at the deadline must return a timeout error'
+	release <- true
 	served := c.response(false)!
 	assert served.status() == 'HTTP/1.1 200 OK', served.head
 	assert served.body == 'slow', served.body
@@ -892,11 +920,16 @@ fn test_shutdown_timeout_is_an_error_and_a_second_call_waits_for_quiescence() {
 // test_concurrent_shutdowns_wait_for_the_same_quiescence proves a second caller
 // joins the same drain instead of returning success while the handler is live.
 fn test_concurrent_shutdowns_wait_for_the_same_quiescence() {
-	app := socket_app()!
+	entered := chan bool{}
+	release := chan bool{cap: 1}
+	defer {
+		_ := release.try_push(true)
+	}
+	app := gated_app(entered, release)!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
-	c.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
-	time.sleep(30 * time.millisecond)
+	c.write('GET /gate HTTP/1.1\r\nHost: a\r\n\r\n')!
+	_ := <-entered
 	mut results := chan string{cap: 2}
 	spawn fn [t, results] () {
 		mut message := ''
@@ -908,6 +941,8 @@ fn test_concurrent_shutdowns_wait_for_the_same_quiescence() {
 		t.server.shutdown(time.second) or { message = err.msg() }
 		results <- message
 	}()
+	time.sleep(20 * time.millisecond)
+	release <- true
 	first := <-results
 	second := <-results
 	assert first == '', 'first shutdown failed: ${first}'
@@ -944,16 +979,36 @@ fn test_the_accept_loop_serves_two_clients_and_stops() {
 }
 
 fn test_a_request_in_flight_finishes_before_the_shutdown_returns() {
-	app := socket_app()!
+	entered := chan bool{}
+	release := chan bool{cap: 1}
+	defer {
+		_ := release.try_push(true)
+	}
+	app := gated_app(entered, release)!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
 	mut c := open(t.server.bound_addr())!
-	c.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
-	// The handler sleeps, so the request is in flight when the shutdown starts.
-	time.sleep(30 * time.millisecond)
-	t.stop()!
+	c.write('GET /gate HTTP/1.1\r\nHost: a\r\n\r\n')!
+	_ := <-entered
+	// The handler is blocked, so the request is in flight when shutdown starts.
+	mut stopped := chan string{}
+	spawn fn [t, stopped] () {
+		mut message := ''
+		t.stop() or { message = err.msg() }
+		stopped <- message
+	}()
+	for _ in 0 .. 500 {
+		if stdatomic.load_u64(&t.server.stopping) != 0 {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	assert stdatomic.load_u64(&t.server.stopping) != 0, 'shutdown did not start'
+	release <- true
 	served := c.response(false)!
 	assert served.status() == 'HTTP/1.1 200 OK', served.head
 	assert served.body == 'slow', served.body
+	message := <-stopped
+	assert message == '', message
 	assert t.server.live() == 0, 'a connection survived the shutdown'
 	c.close()
 }
