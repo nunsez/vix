@@ -231,7 +231,7 @@ fn build(db &DB) !&vix.App {
 
 fn main() {
 	app := build(open_db())!
-	app.listen(':8080').run(viper.new())!
+	app.run(viper.new(addr: ':8080'))!
 }
 ```
 

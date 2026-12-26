@@ -45,7 +45,6 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 | OpenAPI — read-API on `Router` plus `plugin/openapi/` | D35 |
 | partial hijack: the adapter writes the head, the handler the body | D133 |
 | takeover on HTTP/2 — a stream, not a connection | D24, D133 |
-| TLS on a detached connection | D24, D133 |
 | named routes: template helpers, `path_for` in HTML | D36 |
 | job queue — retries, scheduling and a durable store, as a library over `vix.pool` | D146, phase 19 |
 | channel and presence — an event envelope and a member registry, over `vix.plugin.ws` and `vix.hub` | D137, D143, phase 20 |
@@ -53,7 +52,15 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 | per-route body limit with a streaming adapter that matches before reading | D77, D82 |
 | green threads (M:N): `rt` and `hub` swap their task implementation | D65, R9, D135 |
 | ranged `File` body — a slice a handler chooses (see below) | D90, E133 |
-| own transport: TLS on the loop, HTTP/2 as a second adapter | D176, D24 |
+| own transport: HTTP/2 as a second adapter | D176, D24 |
+
+## Public API added by D227 (native TLS)
+
+- `viper.Options`: `addr` (required), `tls_cert`, `tls_key`.
+- `fast.Options`: `addr` (required); `fast.new(opts)` returns `vix.Server`.
+- `App.run(servers ...Server) !` (one or more adapters).
+- `hub.Codec`, `hub.CodecProvider`, `hub.CodecStatus`, `hub.CodecResult`.
+- `vix.ConnReleaser`.
 
 ## Deferred design notes
 

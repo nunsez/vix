@@ -68,13 +68,13 @@ fn build() !&vix.App {
 
 fn main() {
 	app := build()!
-	app.listen('127.0.0.1:8080')
-	app.run(viper.new())!
+	app.run(viper.new(addr: '127.0.0.1:8080'))!
 }
 ```
 
 `vix.viper` is the framework's own HTTP/1.1 server; `vix.adapter.fast` remains available as the
-`fasthttp`-backed adapter and takes the same `app.run(...)` call.
+`fasthttp`-backed adapter and takes the same `app.run(...)` call with its own address:
+`app.run(fast.new(addr: ':8080'))!`.
 
 `main` only adds the transport, so the first test you write exercises the same routes:
 
@@ -121,8 +121,9 @@ r.get('/users', fn [users] (mut c vix.Ctx) ! {
 })!
 ```
 
-**3. There is no TLS in 0.2.** Both `viper` and the `fasthttp` adapter speak plain HTTP/1.1
-only. Terminate TLS in a reverse proxy or a load balancer and point it at the server's address.
+**3. TLS is in `viper`, not in `fasthttp`.** `viper` terminates TLS 1.2/1.3 with AEAD suites
+when given a certificate and key; the `fasthttp` adapter speaks plain HTTP/1.1 only. See
+*Deployment* for the options and the proxy path.
 
 ## Reading a body
 
@@ -488,8 +489,9 @@ fn config() !vix.Options {
 
 fn main() {
 	app := vix.new(&State{})
-	app.configure(config()!)
-	app.run(viper.new())!
+	opts := config()!
+	app.configure(opts)
+	app.run(viper.new(addr: opts.addr))!
 }
 ```
 
@@ -501,11 +503,29 @@ through the `build` it already uses, so a broken deployment fails the same way i
 
 ## Deployment
 
-`vix` speaks plain HTTP/1.1 and terminates no TLS. Put it behind a proxy that does, and let the
-proxy own the certificate, HTTP/2 and compression. This is a decision, not a gap: TLS would put
-the handshake on the transport's loop, and HTTP/2 is a stream where a transport has a connection.
+`viper` terminates TLS itself when configured with a certificate and key. TLS 1.2 and 1.3 with
+AEAD suites only; ALPN negotiates `http/1.1` when offered and accepts no ALPN as well. The
+certificate and key are loaded once at startup (no runtime reload, session tickets disabled).
+`takeover`, `detach`, `rt.serve`, WebSocket and SSE work over TLS. Linux uses kTLS for TLS 1.3
+when the kernel supports it and falls back to mbedTLS otherwise.
 
-Caddy is the shortest path — three lines get a certificate, HTTP/2 and WebSocket passthrough:
+```v
+app := vix.new(&State{})
+app.routes(fn (mut r vix.Router) ! {
+	r.get('/hello', hello)!
+})!
+plain := viper.new(addr: '0.0.0.0:8080')
+tls := viper.new(
+	addr: '0.0.0.0:8081'
+	tls_cert: '/certs/server.crt'
+	tls_key: '/certs/server.key'
+)
+app.run(plain, tls)!
+```
+
+A reverse proxy is still an option, and is the only way to add HTTP/2 or compression in front of
+`fasthttp`. Caddy is the shortest path — three lines get a certificate, HTTP/2 and WebSocket
+passthrough:
 
 ```
 example.com {
