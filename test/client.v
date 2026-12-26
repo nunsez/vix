@@ -59,6 +59,12 @@ mut:
 // new returns a client bound to `app`. The application must have its routes
 // registered; the client never runs a server.
 pub fn new(app &vix.App) &Client {
+	// The client and its scratch store outlive each request, so under -prealloc
+	// they live on the ordinary heap instead of the caller's arena.
+	mut scope := vheap.begin()
+	defer {
+		scope.end()
+	}
 	return &Client{
 		app: app
 	}
