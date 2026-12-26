@@ -54,7 +54,10 @@ fn config() !vix.Options {
 // build returns the whole application — options, middleware and routes — so a test
 // drives the routes the binary serves. `main` only adds the transport.
 fn build() !&vix.App {
-	opts := config()!
+	return build_with(config()!)
+}
+
+fn build_with(opts vix.Options) !&vix.App {
 	env := opts.env or { vix.Env.dev }
 	app := vix.new(&State{
 		env: env
@@ -87,6 +90,7 @@ fn index(mut c vix.Ctx) ! {
 }
 
 fn main() {
-	app := build()!
-	app.run(fast.new())!
+	opts := config()!
+	app := build_with(opts)!
+	app.run(fast.new(addr: opts.addr))!
 }

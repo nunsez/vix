@@ -16,9 +16,9 @@ fn free_addr() !string {
 	return addr.str()
 }
 
-fn run_server(app &vix.App, done chan string) {
+fn run_server(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(fast.new()) or { message = err.msg() }
+	app.run(fast.new(addr: addr)) or { message = err.msg() }
 	done <- message
 }
 
@@ -43,9 +43,8 @@ fn start_echo() !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
 		app := build()!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
-		spawn run_server(app, done)
+		spawn run_server(app, addr, done)
 		if wait_listening(addr, done)! {
 			return app, addr, done
 		}

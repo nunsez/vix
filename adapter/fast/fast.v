@@ -15,14 +15,15 @@ const err_prefix = 'vix/fast: '
 // Fast serves a `vix.App` over `fasthttp`. It is a `vix.Server`: pass it to
 // `App.run`, which resolves the deployment settings and hands them here.
 //
-//	app.listen(':8080').run(fast.new())!
+//	app.run(fast.new(addr: ':8080'))!
 //
 // The adapter owns the transport, so it is constructed separately from the
-// application settings; `App.listen` and `App.configure` decide the address and
-// the limits.
+// application settings; `Options` carries the listener address and `App.configure`
+// carries the limits.
 @[heap]
 pub struct Fast {
 mut:
+	opts     Options
 	lock     sync.Mutex
 	handle   fasthttp.ServerHandle
 	timeout  time.Duration
@@ -33,11 +34,21 @@ mut:
 	endpoint &Endpoint = unsafe { nil }
 }
 
-// new returns a fasthttp adapter. The transport is configured by the address and
-// the limits the application resolved before `run`, so the constructor takes no
-// arguments.
-pub fn new() &Fast {
-	return &Fast{}
+// Options is the fasthttp transport's configuration.
+@[params]
+pub struct Options {
+pub mut:
+	// addr is the listener address, for example `:8080` or `127.0.0.1:8080`.
+	// It is required; `App.listen` is for adapters that read the application's
+	// address.
+	addr string
+}
+
+// new returns a fasthttp adapter for `App.run`, configured with `opts`.
+pub fn new(opts Options) vix.Server {
+	return &Fast{
+		opts: opts
+	}
 }
 
 // Endpoint is what the adapter hands `fasthttp` as `user_data`: the application a
@@ -178,7 +189,7 @@ fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
 			return error('vix/fast: -prealloc needs a persistent per-connection write buffer, which the kqueue backend does not have; build without -prealloc on this platform')
 		}
 	}
-	host, port := parse_addr(opts.addr)!
+	host, port := parse_addr(f.opts.addr)!
 	endpoint := &Endpoint{
 		app:             app
 		resolve_peer:    opts.trusted_proxy.len > 0
@@ -572,7 +583,7 @@ fn borrowed(buf []u8, s fasthttp.Slice) []u8 {
 // `8080x` as 8080 (E11).
 fn parse_addr(addr string) !(string, int) {
 	if addr == '' {
-		return error('${err_prefix}no listen address; call App.listen or set VIX_ADDR')
+		return error('${err_prefix}Options.addr is required; pass it to fast.new')
 	}
 	host, port := vaddr.split_listen_addr(addr) or {
 		return error('${err_prefix}${err.msg()}')

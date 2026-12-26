@@ -16,6 +16,5 @@ fn main() {
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/', hello)!
 	})!
-	app.listen('127.0.0.1:8080')
-	app.run(fast.new())!
+	app.run(fast.new(addr: '127.0.0.1:8080'))!
 }

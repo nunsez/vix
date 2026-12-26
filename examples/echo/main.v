@@ -168,5 +168,5 @@ fn build() !&vix.App {
 
 fn main() {
 	app := build()!
-	app.listen('127.0.0.1:8080').run(fast.new())!
+	app.run(fast.new(addr: '127.0.0.1:8080'))!
 }

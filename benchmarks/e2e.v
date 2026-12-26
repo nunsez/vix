@@ -150,9 +150,8 @@ fn execute() ! {
 fn run_transport(name string) ! {
 	mut app := build()!
 	addr := wire.free_addr()!
-	app.listen(addr)
 	mut done := chan string{}
-	spawn run_server(mut app, name, done)
+	spawn run_server(mut app, name, addr, done)
 	wire.wait_listening(addr, 5 * time.second)!
 	mut conn := wire.dial(addr, 5 * time.second)!
 	// The first pass is discarded: it pays for the CPU frequency ramp and for the
@@ -177,12 +176,12 @@ fn run_transport(name string) ! {
 	}
 }
 
-fn run_server(mut app vix.App, name string, done chan string) {
+fn run_server(mut app vix.App, name string, addr string, done chan string) {
 	mut message := ''
 	if name == 'viper' {
-		app.run(viper.new()) or { message = err.msg() }
+		app.run(viper.new(addr: addr)) or { message = err.msg() }
 	} else {
-		app.run(fast.new()) or { message = err.msg() }
+		app.run(fast.new(addr: addr)) or { message = err.msg() }
 	}
 	done <- message
 }

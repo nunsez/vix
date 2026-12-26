@@ -65,9 +65,9 @@ fn free_addr() !string {
 	return addr.str()
 }
 
-fn run_server(app &vix.App, done chan string) {
+fn run_server(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(fast.new()) or { message = err.msg() }
+	app.run(fast.new(addr: addr)) or { message = err.msg() }
 	done <- message
 }
 
@@ -101,9 +101,8 @@ fn start_ws_opts(handler WsHandler, opts hub.HubOpts) !(&vix.App, string, chan s
 			r.get('/ws', new_on(loop, handler))!
 		})!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
-		spawn run_server(app, done)
+		spawn run_server(app, addr, done)
 		if wait_listening(addr, done)! {
 			return app, addr, done
 		}
@@ -123,9 +122,8 @@ fn start_ws_churn(handler WsHandler) !(&vix.App, string, chan string) {
 			r.get('/churn', churn_handler)!
 		})!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
-		spawn run_server(app, done)
+		spawn run_server(app, addr, done)
 		if wait_listening(addr, done)! {
 			return app, addr, done
 		}

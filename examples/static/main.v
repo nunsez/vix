@@ -35,6 +35,5 @@ fn main() {
 	// `@DIR` is resolved at compile time, so the binary finds its assets wherever
 	// it is started from.
 	app := build(@DIR + '/public')!
-	app.listen('127.0.0.1:8080')
-	app.run(fast.new())!
+	app.run(fast.new(addr: '127.0.0.1:8080'))!
 }

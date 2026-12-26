@@ -255,9 +255,8 @@ fn test_a_trusted_proxy_reads_the_peer_address() {
 		})!
 	})!
 	addr := free_addr()!
-	app.listen(addr)
 	mut done := chan string{}
-	spawn run_server(app, done)
+	spawn run_server(app, addr, done)
 	if !wait_listening(addr, done)! {
 		app.stop()!
 		return
@@ -616,9 +615,8 @@ fn test_a_shutdown_timeout_is_an_error() {
 	app := build_state(vix.Limits{}, state)!
 	app.configure(shutdown_timeout: 20 * time.millisecond)
 	addr := free_addr()!
-	app.listen(addr)
 	mut done := chan string{}
-	spawn run_server(app, done)
+	spawn run_server(app, addr, done)
 	assert wait_listening(addr, done)!, 'the fast server did not listen'
 	mut conn := net.dial_tcp(addr)!
 	conn.set_read_timeout(5 * time.second)
@@ -649,9 +647,11 @@ fn stop_server(app &vix.App, finished chan string) {
 	finished <- message
 }
 
-fn run_server(app &vix.App, done chan string) {
+fn run_server(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(new()) or { message = err.msg() }
+	app.run(new(Options{
+		addr: addr
+	})) or { message = err.msg() }
 	done <- message
 }
 
@@ -900,9 +900,8 @@ fn start_with(limits vix.Limits, state &State) !(&vix.App, string, chan string) 
 	for _ in 0 .. 5 {
 		app := build_state(limits, state)!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
-		spawn run_server(app, done)
+		spawn run_server(app, addr, done)
 		if wait_listening(addr, done)! {
 			return app, addr, done
 		}
@@ -1077,16 +1076,19 @@ fn test_chunk_size_rejects_a_chunk_larger_than_the_remaining_body() {
 }
 
 fn test_shutdown_before_run_returns() {
-	mut transport := new()
+	addr := free_addr()!
+	mut transport := new(Options{
+		addr: addr
+	})
 	transport.shutdown(time.second)!
 	app := build(vix.Limits{})!
 	opts := vix.Options{
-		addr:             free_addr()!
+		addr:             addr
 		shutdown_timeout: 200 * time.millisecond
 		limits:           vix.Limits{}.resolved()
 	}
 	mut done := chan bool{}
-	spawn fn [transport, app, opts, done] () {
+	spawn fn [mut transport, app, opts, done] () {
 		transport.run(app, opts) or {}
 		done <- true
 	}()
@@ -1546,7 +1548,7 @@ fn test_parse_addr() {
 		AddrCase{':8080', '', 8080, ''},
 		AddrCase{'127.0.0.1:3000', '127.0.0.1', 3000, ''},
 		AddrCase{'[::1]:9000', '::1', 9000, ''},
-		AddrCase{'', '', 0, 'no listen address'},
+		AddrCase{'', '', 0, 'Options.addr'},
 		AddrCase{'localhost', '', 0, 'cannot parse listen address'},
 		AddrCase{':0', '', 0, 'out of range'},
 		AddrCase{':http', '', 0, 'cannot parse the port'},
@@ -1596,9 +1598,8 @@ fn test_app_stop_closes_a_hub_connection() {
 		})!
 	})!
 	addr := free_addr()!
-	app.listen(addr)
 	mut done := chan string{}
-	spawn run_server(app, done)
+	spawn run_server(app, addr, done)
 	assert wait_listening(addr, done)!
 	mut conn := net.dial_tcp(addr)!
 	conn.write_string('GET /hub HTTP/1.1\r\nHost: localhost\r\n\r\n')!
@@ -1624,4 +1625,17 @@ fn test_app_stop_closes_a_hub_connection() {
 	conn.close()!
 	message := <-done
 	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+fn test_missing_addr_is_an_error() {
+	mut transport := new(Options{})
+	app := build(vix.Limits{})!
+	mut failed := false
+	transport.run(app, vix.Options{
+		limits: vix.Limits{}.resolved()
+	}) or {
+		assert err.msg().contains('Options.addr'), err.msg()
+		failed = true
+	}
+	assert failed, 'a fast transport without addr must fail before binding'
 }

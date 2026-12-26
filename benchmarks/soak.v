@@ -346,9 +346,8 @@ fn execute() ! {
 	args := parse_args()!
 	app := build()!
 	addr := wire.free_addr()!
-	app.listen(addr)
 	mut done := chan string{}
-	spawn run_server(app, done)
+	spawn run_server(app, addr, done)
 	wire.wait_listening(addr, 5 * time.second)!
 	mut conn := wire.dial(addr, 5 * time.second)!
 	run := soak(mut conn, args)!
@@ -373,8 +372,8 @@ fn execute() ! {
 	}
 }
 
-fn run_server(app &vix.App, done chan string) {
+fn run_server(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(fast.new()) or { message = err.msg() }
+	app.run(fast.new(addr: addr)) or { message = err.msg() }
 	done <- message
 }

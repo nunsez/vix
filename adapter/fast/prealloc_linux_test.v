@@ -68,9 +68,8 @@ fn start() !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
 		app := build_prealloc()!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
-		spawn serve(app, done)
+		spawn serve(app, addr, done)
 		if wait_listening(addr, done)! {
 			return app, addr, done
 		}
@@ -78,9 +77,9 @@ fn start() !(&vix.App, string, chan string) {
 	return error('could not bind a free port after 5 attempts')
 }
 
-fn serve(app &vix.App, done chan string) {
+fn serve(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(fast.new()) or { message = err.msg() }
+	app.run(fast.new(addr: addr)) or { message = err.msg() }
 	done <- message
 }
 
@@ -307,9 +306,8 @@ fn start_logged() !(&vix.App, string, chan string) {
 	for _ in 0 .. 5 {
 		app := build_logged()!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
-		spawn serve(app, done)
+		spawn serve(app, addr, done)
 		if wait_listening(addr, done)! {
 			return app, addr, done
 		}
