@@ -1,6 +1,5 @@
 module hub
 
-import os
 import sync.stdatomic
 import time
 
@@ -172,7 +171,7 @@ fn (mut h Hub) enqueue_publish(p Publish) {
 	grow_heap(mut h.publishes, h.publishes.len + 1)
 	h.publishes << p
 	scope.end()
-	os.fd_write(h.wake_write, 'x')
+	h.wake_locked()
 	h.wake_lock.unlock()
 }
 

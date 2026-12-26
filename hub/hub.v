@@ -114,6 +114,7 @@ mut:
 	free_bufs        [][]u8
 	next_id          u64 = 1
 	wake_lock        sync.Mutex
+	wake_pending     u64
 	wake_ids         []u64
 	wake_taken       []u64
 	sub_lock         sync.Mutex
@@ -233,13 +234,16 @@ pub fn (mut h Hub) post(cb fn (mut h Hub)) {
 		return
 	}
 	h.post_lock.lock()
+	was_empty := h.posts.len == 0
 	grow_heap(mut h.posts, h.posts.len + 1)
 	h.posts << Post{
 		cb: cb
 	}
 	stdatomic.store_u64(&h.has_posts, 1)
 	h.post_lock.unlock()
-	h.wake_loop()
+	if was_empty {
+		h.wake_loop()
+	}
 }
 
 // post_from_loop queues `cb` on the loop thread without waking the loop. It is
@@ -331,19 +335,26 @@ pub fn (mut h Hub) stop() {
 		return
 	}
 	h.wake_lock.lock()
-	if h.wake_write >= 0 {
-		os.fd_write(h.wake_write, 'x')
-	}
+	h.wake_locked()
 	h.wake_lock.unlock()
+}
+
+// wake_locked writes one wake byte unless the pipe already holds one the loop
+// has not consumed. The caller holds wake_lock, so a wake never reaches a
+// descriptor close has released.
+fn (mut h Hub) wake_locked() {
+	if h.wake_write < 0 || h.wake_pending != 0 {
+		return
+	}
+	h.wake_pending = 1
+	os.fd_write(h.wake_write, 'x')
 }
 
 // wake_loop writes one byte to the self-pipe under the lock that close takes
 // before it releases the pipe, so a wake never reaches a reused descriptor.
 fn (mut h Hub) wake_loop() {
 	h.wake_lock.lock()
-	if h.wake_write >= 0 {
-		os.fd_write(h.wake_write, 'x')
-	}
+	h.wake_locked()
 	h.wake_lock.unlock()
 }
 
@@ -496,19 +507,20 @@ fn (mut h Hub) flush_loop_writes() {
 }
 
 // drain_wake consumes every wake-up byte, delivers the publishes the wake named
-// and flushes the connections whose queues changed.
+// and flushes the connections whose queues changed. A wake that arrives while
+// the queues are being drained writes its own byte and is handled on the next
+// turn, so nothing queued during this turn is lost.
 fn (mut h Hub) drain_wake() {
 	h.drain_pipe()
 	h.flush_publishes()
-	// A publish writes into the clients' queues through `write`, which wakes the
-	// pipe again; consuming that byte here keeps a broadcast in one turn.
-	h.drain_pipe()
 	h.flush_wakes()
 }
 
-// drain_pipe consumes every wake-up byte. Both ends of the pipe are
-// non-blocking, so the loop reads until the pipe reports empty instead of
-// leaving a byte that would wake the next turn.
+// drain_pipe consumes every wake-up byte and clears the pending mark under the
+// same lock writers use, so a writer that arrives after the drain writes a new
+// byte and one that arrives before it is covered by this turn. Both ends of the
+// pipe are non-blocking, so the loop reads until the pipe reports empty instead
+// of leaving a byte that would wake the next turn.
 fn (mut h Hub) drain_pipe() {
 	if h.wake_read < 0 {
 		return
@@ -516,6 +528,7 @@ fn (mut h Hub) drain_pipe() {
 	// The loop thread drains the pipe on every wake. `os.fd_read` allocates a
 	// 256-byte buffer per call and returns it as a string, which under `-prealloc`
 	// is a permanent leak per wake; a stack buffer keeps the drain allocation-free.
+	h.wake_lock.lock()
 	mut buf := [256]u8{}
 	for {
 		n := C.read(h.wake_read, &buf[0], 256)
@@ -526,6 +539,8 @@ fn (mut h Hub) drain_pipe() {
 			break
 		}
 	}
+	h.wake_pending = 0
+	h.wake_lock.unlock()
 }
 
 // wake_nonblocking makes both ends of the self-pipe non-blocking, so a full pipe
@@ -586,6 +601,7 @@ pub fn (mut h Hub) close() {
 	// enqueuing into a loop that is already closing.
 	wake_write := h.wake_write
 	h.wake_write = -1
+	h.wake_pending = 0
 	pending := h.publishes
 	h.publishes = []Publish{}
 	h.wake_lock.unlock()

@@ -49,6 +49,9 @@ fn socket_app() !&vix.App {
 			time.sleep(150 * time.millisecond)
 			c.resp.text('slow')
 		})!
+		r.get('/loop', fn (mut c vix.Ctx) ! {
+			c.resp.text('${u64(c.serving_loop())}')
+		})!
 		r.get('/stream', fn (mut c vix.Ctx) ! {
 			c.resp.body = vix.Stream{
 				produce: fn (mut w io.Writer) ! {
@@ -356,6 +359,34 @@ fn test_max_conns_zero_is_unlimited_and_untracked() {
 	t.stop()!
 }
 
+// test_worker_listeners_follow_the_platform pins the listener topology:
+// Linux gives every worker its own SO_REUSEPORT socket so accepts scale across
+// loops, while a platform without balanced SO_REUSEPORT keeps one listener for
+// the fallback accept loop. Shutdown closes every listener.
+fn test_worker_listeners_follow_the_platform() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 2)!
+	assert t.server.workers.len == 2
+	$if linux {
+		first := t.server.workers[0].listener_fd
+		second := t.server.workers[1].listener_fd
+		assert first >= 0 && second >= 0, 'both workers must have a listener'
+		assert first != second, 'Linux workers must each bind their own SO_REUSEPORT listener'
+	} $else {
+		assert t.server.listener_fd >= 0, 'the fallback accept loop must have a listener'
+		for w in t.server.workers {
+			assert w.listener_fd == -1, 'workers must not own a listener on this platform'
+		}
+	}
+	t.stop()!
+	for w in t.server.workers {
+		assert w.listener_fd == -1, 'shutdown must close every worker listener'
+	}
+	$if !linux {
+		assert t.server.listener_fd == -1, 'shutdown must close the fallback listener'
+	}
+}
+
 fn test_responses_carry_one_transport_date() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
@@ -660,8 +691,26 @@ fn test_a_header_block_at_the_limit_plus_a_request_line_is_served() {
 fn test_two_workers_serve_two_requests_at_once() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 2)!
+	// Connections are accepted by the loops themselves and the kernel decides
+	// which loop gets which connection, so open keep-alive clients until one sits
+	// on each loop (the `/loop` route names the loop that served it).
 	mut first := open(t.server.bound_addr())!
-	mut second := open(t.server.bound_addr())!
+	first.write('GET /loop HTTP/1.1\r\nHost: a\r\n\r\n')!
+	first_loop := first.response(false)!.body
+	mut second := first
+	mut found := false
+	for _ in 0 .. 127 {
+		mut c := open(t.server.bound_addr())!
+		c.write('GET /loop HTTP/1.1\r\nHost: a\r\n\r\n')!
+		loop_id := c.response(false)!.body
+		if loop_id != first_loop {
+			second = c
+			found = true
+			break
+		}
+		c.close()
+	}
+	assert found, 'no connection reached the second worker'
 	started := time.now()
 	first.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
 	second.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!

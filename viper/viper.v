@@ -1,15 +1,12 @@
 module viper
 
 import hub
-import net
 import sync
 import sync.stdatomic
 import time
 import vix
-import vix.adapter.kit
 import vix.internal.addr as vaddr
 import vix.internal.cpu
-import vix.internal.heap as vheap
 
 const err_prefix = 'vix/viper: '
 
@@ -115,8 +112,9 @@ pub fn new(opts Options) vix.Server {
 
 // server is the transport `App.run` drives. It is internal: the public entry
 // point is `new`, because viper's settings are the transport's own and not the
-// adapter contract's. `run` owns the accept loop and `shutdown` closes the
-// listener, which unblocks it.
+// adapter contract's. On Linux the loops accept from the listeners they watch and
+// `run` waits for shutdown; on a platform without balanced SO_REUSEPORT `run`
+// keeps the dedicated accept loop. `shutdown` closes the listeners.
 @[heap]
 struct Server {
 mut:
@@ -125,8 +123,14 @@ mut:
 	opts            Options
 	limits          vix.Limits
 	body_buffer_max int
-	listener        &net.TcpListener = unsafe { nil }
-	stopping        u64
+	// bound is the address the listeners bound to, reported by bound_addr once
+	// prepare has bound them and empty before that.
+	bound    string
+	stopping u64
+	// listener_fd is the fallback accept loop's blocking listener on a platform
+	// whose SO_REUSEPORT does not balance connections. On Linux it stays -1 and
+	// every worker owns its own listener.
+	listener_fd int = -1
 	// workers are the event loops, each on its own thread, and each owning the
 	// connections it accepted. A connection is handed to one of them and never
 	// moves, so its state is touched by one thread.
@@ -139,19 +143,18 @@ mut:
 	loops_started bool
 	drain_started bool
 	quiesced      bool
+	// stop_cond wakes run when shutdown sets stopping. It is created under mu
+	// before the loops start, so a shutdown can always broadcast to it.
+	stop_cond &sync.Cond = unsafe { nil }
 }
 
 // bound_addr returns the address the transport listens on, which a test needs
 // when it asked for a port the operating system chose.
 fn (mut s Server) bound_addr() string {
 	s.mu.lock()
-	listener := s.listener
+	bound := s.bound
 	s.mu.unlock()
-	if isnil(listener) {
-		return ''
-	}
-	addr := listener.addr() or { return '' }
-	return addr.str()
+	return bound
 }
 
 // live returns how many connections the transport is still serving when it has a
@@ -161,9 +164,10 @@ fn (s &Server) live() int {
 }
 
 // reserve_conn takes a connection slot when the transport has a limit. It reports
-// whether the connection may be served. The accept loop is the only writer of
-// `conns`, so one add-first operation reserves the slot and rolls it back when
-// the limit is already reached; an unlimited transport reserves nothing.
+// whether the connection may be served. Accepts run on every worker loop, so the
+// add-first atomic is the admission point shared by all of them; it rolls the
+// slot back when the limit is already reached. An unlimited transport reserves
+// nothing.
 fn (mut s Server) reserve_conn() bool {
 	if s.opts.max_conns <= 0 {
 		return true
@@ -182,9 +186,13 @@ fn (mut s Server) release_conn() {
 	}
 }
 
-// prepare binds the listener and creates the workers without starting the loops.
-// `App.run` calls it before it starts the hub thread, so every shared loop gets
-// its transport while it is still idle; `run` also calls it for direct users.
+// prepare binds the listeners and creates the workers without starting the loops.
+// On Linux every worker binds its own SO_REUSEPORT listener, so each loop accepts
+// on its own socket and the kernel spreads connections across loops without a
+// cross-thread queue. On a platform without balanced SO_REUSEPORT one listener is
+// bound for the fallback accept loop. `App.run` calls it before it starts the hub
+// thread, so every shared loop gets its transport while it is still idle; `run`
+// also calls it for direct users.
 fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 	s.mu.lock()
 	if s.prepared {
@@ -241,27 +249,94 @@ fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 		return err
 	}
 	// Bind after the TLS configurations loaded, so a bad certificate or key is
-	// reported before a port is taken.
-	listener := listen(addr) or {
-		s.mu.unlock()
-		s.close_prepared_workers()
-		return err
+	// reported before a port is taken. On Linux every worker gets its own
+	// SO_REUSEPORT listener, so the kernel spreads connections across loops with
+	// no shared socket lock. A platform whose SO_REUSEPORT does not balance
+	// connections (macOS) keeps the dedicated accept loop and hands accepted
+	// sockets to the workers' queues; the loops do not watch the listener there.
+	$if linux {
+		reuse_port := count > 1
+		mut bind_addr := addr
+		for mut w in s.workers {
+			fd, bound := listen_socket(bind_addr, reuse_port) or {
+				s.mu.unlock()
+				s.close_prepared_workers()
+				return err
+			}
+			w.listener_fd = fd
+			if s.bound == '' {
+				s.bound = bound
+				// Every worker must bind the same resolved address and port.
+				if reuse_port {
+					bind_addr = bound
+				}
+			}
+		}
+		// Register the listeners while the loops are still idle: a shared loop is
+		// not running yet and an owned loop starts in run.
+		for mut w in s.workers {
+			w.loop.watch(hub.Watch{
+				id:      viper_listener_id
+				fd:      w.listener_fd
+				read:    true
+				on_read: worker_on_listener
+			}) or {
+				s.mu.unlock()
+				s.close_prepared_workers()
+				return err
+			}
+			w.listener_registered = true
+		}
+	} $else {
+		fd, bound := listen_socket(addr, false) or {
+			s.mu.unlock()
+			s.close_prepared_workers()
+			return err
+		}
+		set_listener_blocking(fd) or {
+			close_fd(fd)
+			s.mu.unlock()
+			s.close_prepared_workers()
+			return err
+		}
+		s.listener_fd = fd
+		if s.bound == '' {
+			s.bound = bound
+		}
 	}
-	s.listener = listener
 	s.prepared = true
 	s.mu.unlock()
 }
 
-// close_prepared_workers releases loops created before `run` started them. Shared
-// loops belong to the application's hub and are left untouched.
+// close_prepared_workers releases loops and listeners created before `run`
+// started them. Shared loops belong to the application's hub and are left
+// untouched; their listener watches are removed before the sockets close.
 fn (mut s Server) close_prepared_workers() {
+	s.close_server_listener()
 	for w in s.workers {
+		if w.listener_fd >= 0 {
+			w.close_listener(mut w.loop)
+		}
 		if w.owned_loop {
 			w.loop.close()
 		}
 		w.free_tls()
 	}
 	s.workers.clear()
+	s.bound = ''
+}
+
+// close_server_listener closes the fallback accept loop's listener, if one was
+// bound. It takes the descriptor under the lock so shutdown and a failed prepare
+// cannot close it twice.
+fn (mut s Server) close_server_listener() {
+	s.mu.lock()
+	fd := s.listener_fd
+	s.listener_fd = -1
+	s.mu.unlock()
+	if fd >= 0 {
+		close_fd(fd)
+	}
 }
 
 fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
@@ -275,13 +350,15 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		s.mu.unlock()
 		return error('${err_prefix}server is already running')
 	}
-	listener := s.listener
-	if isnil(listener) {
+	if s.workers.len == 0 {
 		s.mu.unlock()
 		return error('${err_prefix}server is not prepared')
 	}
 	s.running = true
 	s.loops_started = true
+	if isnil(s.stop_cond) {
+		s.stop_cond = sync.new_cond(&s.mu)
+	}
 	mut workers := []&Worker{cap: s.workers.len}
 	for w in s.workers {
 		workers << w
@@ -293,57 +370,51 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		}
 	}
 	defer {
-		listener.close() or {}
 		s.mu.lock()
 		s.running = false
 		s.mu.unlock()
 	}
-	mut next := 0
-	mut backoff := time.Duration(0)
-	for {
-		// The accepted `TcpConn` outlives the accept loop call and is freed when the
-		// connection closes, so under `-prealloc` it must live on the ordinary heap.
-		mut scope := vheap.begin()
-		mut conn := listener.accept() or {
-			scope.end()
+	$if linux {
+		// The listeners are watched by the loops themselves, so run has no accept
+		// loop to unblock: it waits for shutdown to announce that accepting stopped.
+		s.mu.lock()
+		for stdatomic.load_u64(&s.stopping) == 0 {
+			s.stop_cond.wait()
+		}
+		s.mu.unlock()
+	} $else {
+		// The fallback accept loop runs on this thread and hands each connection
+		// to a worker in turn. Shutdown closes the listener to unblock accept.
+		listener_fd := s.listener_fd
+		mut next := 0
+		mut backoff := time.Duration(0)
+		for {
 			if stdatomic.load_u64(&s.stopping) != 0 {
 				return
 			}
-			// An accept can fail for a transient reason (a descriptor limit, a
-			// connection aborted before accept). Back off instead of spinning on the
-			// same error, and reset the delay after a successful accept.
-			backoff = next_accept_backoff(backoff)
-			time.sleep(backoff)
-			continue
-		}
-		scope.end()
-		backoff = 0
-		// A handler that takes the connection reads it through `net`, which waits
-		// for the socket with its timeout only when the connection is marked
-		// non-blocking; the descriptor itself is made non-blocking on the worker.
-		conn.is_blocking = false
-		if !s.reserve_conn() {
-			if s.opts.tls_cert == '' {
-				mut out := []u8{cap: s.opts.write_buffer}
-				mut date := kit.DateCache{}
-				write_error(mut out, vix.fail(
-					status:  503
-					code:    'too_many_connections'
-					message: 'the server is at its connection limit'
-				), date.refresh())
-				conn.write(out) or {}
+			mut ip_buf := [64]u8{}
+			mut ip_len := 0
+			fd := accept_fd(listener_fd, &ip_buf[0], 64, &ip_len)
+			if fd < 0 {
+				if C.errno == C.EINTR {
+					continue
+				}
+				if stdatomic.load_u64(&s.stopping) != 0 {
+					return
+				}
+				backoff = next_accept_backoff(backoff)
+				time.sleep(backoff)
+				continue
 			}
-			// A TLS listener cannot answer a refused connection in plaintext: the
-			// bytes would corrupt the client's handshake, so close it instead.
-			conn.close() or {}
-			vheap.release_ptr(conn)
-			continue
+			backoff = 0
+			if !s.reserve_conn() {
+				refuse_fd(fd, s.opts)
+				continue
+			}
+			w := workers[next % workers.len]
+			next++
+			w.enqueue_conn(fd, ip_buf, ip_len)
 		}
-		w := workers[next % workers.len]
-		next++
-		// The connection is registered on the loop's own thread: the backend is
-		// watched by that thread, so the descriptor enters it where it turns.
-		w.enqueue_conn(conn)
 	}
 }
 
@@ -369,10 +440,13 @@ fn (mut s Server) stop_workers() {
 }
 
 // shutdown stops accepting and joins every loop, which closes its connections
-// and returns. A request that is being served when the shutdown arrives finishes
-// first: the close runs on the loop's thread, and the loop only reaches it between
-// events. Under a future M:N scheduler the same wait is the join of the request
-// tasks owned by the loop, not a thread handshake.
+// and returns. On Linux a listener is closed on its loop thread by close_all, so
+// a descriptor the loop may still be waiting on is never closed under it; the
+// fallback accept loop's listener is closed here to unblock accept. A request
+// that is being served when the shutdown arrives finishes first: the close runs
+// on the loop's thread, and the loop only reaches it between events. Under a
+// future M:N scheduler the same wait is the join of the request tasks owned by
+// the loop, not a thread handshake.
 //
 // The wait is bounded by `timeout`; an expired deadline returns an error and
 // leaves the workers and their request memory allocated, because a handler may
@@ -385,18 +459,21 @@ fn (mut s Server) shutdown(timeout time.Duration) ! {
 		s.mu.unlock()
 		return
 	}
-	listener := s.listener
 	mut workers := []&Worker{cap: s.workers.len}
 	for w in s.workers {
 		workers << w
 	}
 	if !s.loops_started {
 		s.quiesced = true
-		s.mu.unlock()
-		if !isnil(listener) {
-			listener.close() or {}
+		if !isnil(s.stop_cond) {
+			s.stop_cond.broadcast()
 		}
+		s.mu.unlock()
+		s.close_server_listener()
 		for w in workers {
+			if w.listener_fd >= 0 {
+				w.close_listener(mut w.loop)
+			}
 			if w.owned_loop {
 				w.loop.close()
 			}
@@ -406,10 +483,11 @@ fn (mut s Server) shutdown(timeout time.Duration) ! {
 	}
 	post := !s.drain_started
 	s.drain_started = true
-	s.mu.unlock()
-	if !isnil(listener) {
-		listener.close() or {}
+	if !isnil(s.stop_cond) {
+		s.stop_cond.broadcast()
 	}
+	s.mu.unlock()
+	s.close_server_listener()
 	if post {
 		for w in workers {
 			w.loop.post(fn [w] (mut h hub.Hub) {
@@ -434,7 +512,7 @@ fn (mut s Server) shutdown(timeout time.Duration) ! {
 }
 
 // next_accept_backoff doubles the delay after a failed accept, bounded so a
-// persistent error does not spin the accept loop or delay shutdown for long.
+// persistent error does not spin a listener or delay shutdown for long.
 fn next_accept_backoff(current time.Duration) time.Duration {
 	if current <= 0 {
 		return accept_backoff_min
@@ -444,24 +522,6 @@ fn next_accept_backoff(current time.Duration) time.Duration {
 		return accept_backoff_max
 	}
 	return next
-}
-
-// listen binds the transport's address. An empty host means every interface; a
-// host with a colon is an IPv6 literal.
-fn listen(addr string) !&net.TcpListener {
-	if addr == '' {
-		return error('${err_prefix}Options.addr is required; pass it to viper.new')
-	}
-	host, port := split_addr(addr)!
-	if host == '' {
-		return net.listen_tcp(.ip, '0.0.0.0:${port}', net.ListenOptions{
-			backlog: listen_backlog
-		})
-	}
-	family := if host.contains(':') { net.AddrFamily.ip6 } else { net.AddrFamily.ip }
-	return net.listen_tcp(family, '${host}:${port}', net.ListenOptions{
-		backlog: listen_backlog
-	})
 }
 
 // split_addr splits a listen address into a host and a port. The port is always

@@ -17,8 +17,15 @@ import vix.internal.heap as vheap
 
 // viper_id_bit keeps the transport's registration ids out of the range the hub
 // hands to its own clients. A shared loop keeps both kinds in one id map, so
-// the two counters must never meet.
+// the two counters must never meet. The listener registration uses the bit with
+// no connection number, and connections start at one.
 const viper_id_bit = u64(1) << 63
+const viper_listener_id = viper_id_bit
+
+// accept_batch is how many connections one listener event accepts before the
+// loop turns to timers and the other descriptors, so a connection burst cannot
+// starve them.
+const accept_batch = 64
 
 // stream_terminator ends a chunked body, and its absence is how a client learns
 // that a producer failed after the head was already on the wire.
@@ -30,7 +37,6 @@ const max_request_line_size = 8 * 1024
 
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
-fn C.fcntl(fd i32, cmd i32, arg voidptr) i32
 fn C.shutdown(fd i32, how i32) i32
 fn C.vix_tls_poll(fd int, write int, timeout_ms int) int
 
@@ -72,11 +78,27 @@ mut:
 	// free holds the connections that finished, buffers and all, so the next one
 	// that arrives reuses them instead of allocating a read buffer per request.
 	free    []&LoopConn
-	next_id u64
+	next_id u64 = 1
 	// made counts the connection objects this worker allocated, so a test can see
 	// that a later connection reused the buffers of an earlier one.
 	made    int
 	stopped u64
+	// listener_fd is the listening socket this worker accepts from on Linux,
+	// where every worker has its own SO_REUSEPORT socket. It stays -1 on a
+	// platform whose accept loop hands connections to the workers through
+	// `incoming`.
+	listener_fd         int = -1
+	listener_registered bool
+	listener_paused     bool
+	accept_backoff      time.Duration
+	// incoming is the fallback handoff for a platform whose SO_REUSEPORT does not
+	// balance connections: the accept thread appends accepted descriptors and
+	// posts one persistent wake closure, and the loop drains the queue. On Linux
+	// the loops accept directly and this queue is never used.
+	incoming_lock sync.Mutex
+	incoming      []Incoming
+	incoming_off  int
+	wake_attach   fn (mut hub.Hub) = unsafe { nil }
 	// date is the worker's `Date` header cache, refreshed once per event from the
 	// loop clock and copied into every response this worker writes.
 	date kit.DateCache
@@ -84,13 +106,15 @@ mut:
 	// request at a time, so every connection on it shares the store sequentially
 	// and the core enters and leaves it per request without a lock.
 	scratch_store vix.ScratchStore
-	// incoming hands accepted connections from the accept thread to the loop
-	// without a closure per connection. The accept thread appends and posts one
-	// persistent wake closure; the loop drains the queue.
-	incoming_lock sync.Mutex
-	incoming      []&net.TcpConn
-	incoming_off  int
-	wake_attach   fn (mut hub.Hub) = unsafe { nil }
+}
+
+// Incoming is one accepted descriptor waiting for its worker on a platform
+// that hands connections across threads. The peer IP travels with it, so the
+// worker attaches the connection without a getpeername call.
+struct Incoming {
+	fd     int
+	ip     [64]u8
+	ip_len int
 }
 
 // LoopConn is one connection on a worker's loop: the bytes read but not yet
@@ -536,8 +560,8 @@ fn new_worker(srv &Server) !&Worker {
 // run a loop of its own; a loop from the application's pool is run by the
 // application and shared with WebSocket connections.
 fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
-	// The worker and the persistent wake closure are GC roots for the pooled
-	// LoopConns and the incoming connections; they must live on the ordinary heap.
+	// The worker and its loop callbacks are GC roots for the pooled LoopConns;
+	// they must live on the ordinary heap.
 	mut scope := vheap.begin()
 	mut w := &Worker{
 		srv:   srv
@@ -569,23 +593,48 @@ fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 	// receives the loop and an id and nothing else. The transport hook releases
 	// the detached connection view after the hub closes its descriptor.
 	w.loop.set_transport(voidptr(w), release_viper_conn)
-	mut cscope := vheap.begin()
-	w.wake_attach = fn [w] (mut h hub.Hub) {
-		w.drain_incoming(mut h)
+	$if !linux {
+		mut cscope := vheap.begin()
+		w.wake_attach = fn [w] (mut h hub.Hub) {
+			w.drain_incoming(mut h)
+		}
+		cscope.end()
 	}
-	cscope.end()
 	return w
 }
 
-// enqueue_conn hands an accepted connection to the loop thread. The persistent
-// wake closure drains the whole queue, so accepting a connection creates no
-// closure and allocates only the queue slot.
-fn (mut w Worker) enqueue_conn(conn &net.TcpConn) {
+// enqueue_conn hands an accepted descriptor to the loop thread on a platform
+// that uses the fallback accept loop. The persistent wake closure drains the
+// whole queue, so accepting a connection creates no closure and allocates only
+// the queue slot.
+fn (mut w Worker) enqueue_conn(fd int, ip_buf [64]u8, ip_len int) {
 	w.incoming_lock.lock()
 	vheap.grow(mut w.incoming, w.incoming.len + 1)
-	w.incoming << conn
+	w.incoming << Incoming{
+		fd:     fd
+		ip:     ip_buf
+		ip_len: ip_len
+	}
 	w.incoming_lock.unlock()
 	w.loop.post(w.wake_attach)
+}
+
+// drain_incoming attaches every connection the fallback accept loop queued for
+// this worker.
+fn (mut w Worker) drain_incoming(mut h hub.Hub) {
+	for {
+		w.incoming_lock.lock()
+		if w.incoming_off >= w.incoming.len {
+			w.incoming.clear()
+			w.incoming_off = 0
+			w.incoming_lock.unlock()
+			break
+		}
+		inc := w.incoming[w.incoming_off]
+		w.incoming_off++
+		w.incoming_lock.unlock()
+		w.attach_fd(mut h, inc.fd, inc.ip, inc.ip_len) or {}
+	}
 }
 
 // set_conn and del_conn keep the connection map storage on the ordinary heap so
@@ -600,22 +649,6 @@ fn (mut w Worker) del_conn(id u64) {
 	mut scope := vheap.begin()
 	w.conns.delete(id)
 	scope.end()
-}
-
-fn (mut w Worker) drain_incoming(mut h hub.Hub) {
-	for {
-		w.incoming_lock.lock()
-		if w.incoming_off >= w.incoming.len {
-			w.incoming.clear()
-			w.incoming_off = 0
-			w.incoming_lock.unlock()
-			break
-		}
-		conn := w.incoming[w.incoming_off]
-		w.incoming_off++
-		w.incoming_lock.unlock()
-		w.attach(mut h, conn) or {}
-	}
 }
 
 // worker_of returns the worker a loop was created for.
@@ -643,35 +676,179 @@ fn worker_on_timeout(mut h hub.Hub, id u64) {
 	w.on_timeout(mut h, id)
 }
 
+// worker_on_listener accepts a batch of connections on the worker's own loop.
+fn worker_on_listener(mut h hub.Hub, id u64) {
+	if id != viper_listener_id {
+		return
+	}
+	w := worker_of(h)
+	w.on_listener(mut h)
+}
+
+// worker_on_listener_retry re-arms a listener that was paused after a failed
+// accept. The backoff is a timer on the loop, never a sleep on its thread.
+fn worker_on_listener_retry(mut h hub.Hub, id u64) {
+	if id != viper_listener_id {
+		return
+	}
+	w := worker_of(h)
+	w.on_listener_retry(mut h)
+}
+
 // run drives the loop until the worker is told to stop.
 fn (mut w Worker) run() {
 	w.loop.run() or { eprintln('${err_prefix}worker loop: ${err.msg()}') }
 	stdatomic.store_u64(&w.stopped, 1)
 }
 
-// attach registers an accepted connection with this worker's loop and arms the
-// idle timer. It runs on the worker thread, because a connection that arrives
-// while the loop is turning would otherwise register a descriptor the backend is
-// not watching yet.
-fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
-	fd := conn.sock.handle
-	if C.fcntl(fd, C.F_SETFL, voidptr(C.O_NONBLOCK)) != 0 {
-		conn.close() or {}
-		vheap.release_ptr(conn)
-		w.srv.release_conn()
-		return error('viper: could not make a connection non-blocking')
+// reset_tcp_conn points a `net` connection object at a freshly accepted
+// descriptor. The loop reuses the object across connections, so every field the
+// `net` methods consult is reset to the accepted-connection state.
+fn reset_tcp_conn(mut conn &net.TcpConn, fd int) {
+	unsafe {
+		*conn = net.TcpConn{
+			sock:          net.tcp_socket_from_handle_raw(fd)
+			handle:        fd
+			read_timeout:  net.tcp_default_read_timeout
+			write_timeout: net.tcp_default_write_timeout
+			is_blocking:   false
+		}
 	}
+}
+
+// new_tcp_conn wraps an accepted descriptor in the `net` connection a handler
+// sees if it takes the connection. The descriptor is already non-blocking and
+// configured by the accept call, so no socket option syscall runs here.
+fn new_tcp_conn(fd int) &net.TcpConn {
+	mut scope := vheap.begin()
+	mut conn := &net.TcpConn{}
+	reset_tcp_conn(mut conn, fd)
+	scope.end()
+	return conn
+}
+
+// refuse_fd answers a connection over the transport's limit and releases it.
+// The refusal is best effort and never waits: accept runs on the loop thread, so
+// a peer that does not read its 503 must not hold the loop in a write wait. A
+// TLS listener cannot answer in plaintext: the bytes would corrupt the client's
+// handshake, so it closes the connection instead.
+fn refuse_fd(fd int, opts Options) {
+	if opts.tls_cert == '' {
+		mut out := []u8{cap: opts.write_buffer}
+		mut date := kit.DateCache{}
+		write_error(mut out, vix.fail(
+			status:  503
+			code:    'too_many_connections'
+			message: 'the server is at its connection limit'
+		), date.refresh())
+		write_all(fd, out)
+	}
+	close_fd(fd)
+}
+
+// on_listener accepts up to accept_batch connections from this worker's
+// listener. The listener is non-blocking, so EAGAIN is the normal end of a
+// batch. A transient error pauses the watch and arms a timer with the growing
+// backoff instead of spinning the loop.
+fn (mut w Worker) on_listener(mut h hub.Hub) {
+	if w.listener_fd < 0 {
+		return
+	}
+	if stdatomic.load_u64(&w.srv.stopping) != 0 {
+		w.close_listener(mut h)
+		return
+	}
+	for _ in 0 .. accept_batch {
+		mut ip_buf := [64]u8{}
+		mut ip_len := 0
+		fd := accept_fd(w.listener_fd, &ip_buf[0], 64, &ip_len)
+		if fd < 0 {
+			code := C.errno
+			if code == C.EINTR {
+				continue
+			}
+			if code == C.EAGAIN || code == C.EWOULDBLOCK {
+				w.accept_backoff = 0
+				return
+			}
+			w.accept_backoff = next_accept_backoff(w.accept_backoff)
+			w.pause_listener(mut h)
+			return
+		}
+		w.accept_backoff = 0
+		if !w.srv.reserve_conn() {
+			refuse_fd(fd, w.srv.opts)
+			continue
+		}
+		w.attach_fd(mut h, fd, ip_buf, ip_len) or {}
+	}
+}
+
+// pause_listener removes the listener's read interest and schedules a retry
+// after the current backoff. The timer reuses the listener's registration id,
+// which is not a connection id.
+fn (mut w Worker) pause_listener(mut h hub.Hub) {
+	if w.listener_paused {
+		return
+	}
+	w.listener_paused = true
+	h.set_interest(viper_listener_id, false, false) or {}
+	h.add_timer(viper_listener_id, h.now() + ms_of(w.accept_backoff), worker_on_listener_retry)
+}
+
+// on_listener_retry re-arms the listener and tries again; another transient
+// failure pauses it again with the next backoff.
+fn (mut w Worker) on_listener_retry(mut h hub.Hub) {
+	w.listener_paused = false
+	h.set_interest(viper_listener_id, true, false) or {
+		w.pause_listener(mut h)
+		return
+	}
+	w.on_listener(mut h)
+}
+
+// close_listener closes this worker's listener from the loop thread, or from the
+// server thread while the loop has not started. Unwatching first keeps the
+// backend from referring to a closed descriptor.
+fn (mut w Worker) close_listener(mut h hub.Hub) {
+	if w.listener_fd < 0 {
+		return
+	}
+	h.remove_timer(viper_listener_id)
+	if w.listener_registered {
+		h.unwatch(viper_listener_id) or {}
+		w.listener_registered = false
+	}
+	fd := w.listener_fd
+	w.listener_fd = -1
+	w.listener_paused = false
+	close_fd(fd)
+}
+
+// attach_fd registers an accepted descriptor with this worker's loop and arms
+// the idle timer. It runs on the loop thread as part of accepting or draining
+// the fallback queue. A recycled connection keeps its `net` object, so ordinary
+// connection churn does not allocate one per connection; a connection a handler
+// detached leaves the pool with that object and the next attach allocates a
+// fresh one.
+fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! {
 	mut c := if w.free.len > 0 { w.free.pop() } else { w.new_conn() }
+	mut conn := c.conn
+	if isnil(conn) {
+		conn = new_tcp_conn(fd)
+		c.conn = conn
+	} else {
+		reset_tcp_conn(mut conn, fd)
+	}
 	c.id = viper_id_bit | w.next_id
 	w.next_id++
-	c.conn = conn
 	c.fd = fd
 	c.last = h.now()
 	c.tls = unsafe { nil }
 	if !isnil(w.tls) {
 		tls := new_tls_conn(w.tls, fd, w.srv.opts.read_buffer) or {
 			conn.close() or {}
-			vheap.release_ptr(conn)
+			w.recycle(mut c)
 			w.srv.release_conn()
 			return err
 		}
@@ -679,7 +856,9 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	}
 	c.st.raw.loop = voidptr(w.loop)
 	c.st.raw.scratch = &w.scratch_store
-	c.st.raw.remote_addr = peer_addr(conn)
+	mut hscope := vheap.begin()
+	c.st.raw.remote_addr = if ip_len > 0 { ip_buf[..ip_len].bytestr() } else { '' }
+	hscope.end()
 	if isnil(c.vconn) {
 		c.vconn = new_viper_conn()
 	}
@@ -1253,10 +1432,12 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	h.remove_timer(c.id)
 	free_loop_tls(mut c)
 	// A handler that closed the connection through the view already released the
-	// `net` object, so the transport must not close or free it a second time.
+	// `net` object, so the transport must not close it a second time and must not
+	// keep the dangling pointer for reuse.
 	if isnil(c.vconn) || !isnil(c.vconn.conn) {
 		c.conn.close() or {}
-		vheap.release_ptr(c.conn)
+	} else {
+		c.conn = unsafe { nil }
 	}
 	c.ctx.reset()
 	w.recycle(mut c)
@@ -1266,8 +1447,9 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 // recycle resets a connection object and returns it to the worker's free list.
 // The connection view `vconn` is separate from the transport object so a
 // detached connection keeps its own view while the parser buffers are reused.
+// A closed `conn` stays on the object for reuse; a detached one was cleared by
+// `take` before recycling.
 fn (mut w Worker) recycle(mut c LoopConn) {
-	c.conn = unsafe { nil }
 	c.fd = 0
 	c.tls = unsafe { nil }
 	c.filled = 0
@@ -1320,6 +1502,8 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 		// the hub, so no loop will release its view.
 		vheap.release_ptr(c.vconn)
 	}
+	// The detached view owns the `net` object now, or it was closed above.
+	c.conn = unsafe { nil }
 	c.vconn = unsafe { nil }
 	w.recycle(mut c)
 	if in_conns {
@@ -1415,10 +1599,12 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 	w.take(mut h, mut c, true)
 }
 
-// close_all ends every connection this worker serves and stops its loop. It runs
-// on the worker thread, so no request is ever in flight when it is called: a
-// handler that was running when the shutdown was posted has already answered.
+// close_all ends every connection this worker serves, closes its listener and
+// stops its loop. It runs on the loop thread, so no request is ever in flight
+// when it is called: a handler that was running when the shutdown was posted has
+// already answered.
 fn (mut w Worker) close_all(mut h hub.Hub) {
+	w.close_listener(mut h)
 	ids := w.conns.keys()
 	for id in ids {
 		mut c := w.conns[id] or { continue }

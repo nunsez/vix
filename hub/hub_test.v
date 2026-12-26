@@ -282,6 +282,23 @@ fn test_poll_once_returns_after_the_timeout() ! {
 	assert elapsed < 2 * time.second, 'expected the wait to be bounded, got ${elapsed}'
 }
 
+fn test_wake_loop_coalesces_writes_until_drained() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	h.wake_loop()
+	h.wake_loop()
+	h.wake_loop()
+	mut buf := [16]u8{}
+	mut n := C.read(h.wake_read, &buf[0], 16)
+	assert n == 1, 'expected one coalesced wake byte, got ${n}'
+	h.drain_wake()
+	h.wake_loop()
+	n = C.read(h.wake_read, &buf[0], 16)
+	assert n == 1, 'expected a wake after the drain, got ${n}'
+}
+
 fn test_wake_pipe_drains_to_empty() ! {
 	mut h := new()!
 	defer {

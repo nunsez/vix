@@ -3,7 +3,6 @@ module hub
 #include <sys/socket.h>
 #include <errno.h>
 
-import os
 import sync
 import sync.stdatomic
 import time
@@ -478,9 +477,7 @@ fn (mut h Hub) request_write(id u64) {
 	h.wake_lock.lock()
 	grow_heap(mut h.wake_ids, h.wake_ids.len + 1)
 	h.wake_ids << id
-	if h.wake_write >= 0 {
-		os.fd_write(h.wake_write, 'x')
-	}
+	h.wake_locked()
 	h.wake_lock.unlock()
 }
 
