@@ -340,15 +340,27 @@ fn test_gzip_reuses_scratch_across_requests() {
 	mut app := vix.new(&GzipState{})
 	app.use(new(level: 1))
 	app.routes(fn (mut r vix.Router) ! {
-		r.get('/short', fn (mut c vix.Ctx) ! {
+		r.get('/text-short', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
 		})!
-		r.get('/long', fn (mut c vix.Ctx) ! {
+		r.get('/text-long', fn (mut c vix.Ctx) ! {
 			c.resp.text('b'.repeat(2000))
+		})!
+		r.get('/bytes-short', fn (mut c vix.Ctx) ! {
+			c.resp.html_bytes(fn (mut out []u8) ! {
+				out << 'c'.repeat(400).bytes()
+			})!
+		})!
+		r.get('/bytes-long', fn (mut c vix.Ctx) ! {
+			c.resp.html_bytes(fn (mut out []u8) ! {
+				out << 'd'.repeat(2000).bytes()
+			})!
 		})!
 	})!
 	mut client := test.new(app)
-	cases := [GzipVaryCase{'/short', 'a'.repeat(400)}, GzipVaryCase{'/long', 'b'.repeat(2000)}]
+	cases := [GzipVaryCase{'/text-short', 'a'.repeat(400)},
+		GzipVaryCase{'/text-long', 'b'.repeat(2000)}, GzipVaryCase{'/bytes-short', 'c'.repeat(400)},
+		GzipVaryCase{'/bytes-long', 'd'.repeat(2000)}]
 	for _ in 0 .. 3 {
 		for c in cases {
 			r := client.header(.accept_encoding, 'gzip').get(c.path)
@@ -358,6 +370,38 @@ fn test_gzip_reuses_scratch_across_requests() {
 			assert plain.bytestr() == c.value, '${c.path}: the decompressed body does not match'
 		}
 	}
+}
+
+fn test_gzip_scratch_buffer_limit_drops_oversized_buffers() {
+	mut capped := CompressorScratch{
+		scratch_buffer_max: 16
+		out:                []u8{len: 32}
+	}
+	capped.reset()
+	assert capped.out.len == 0 && capped.out.cap == 0, 'expected the oversized buffer to be dropped, got cap ${capped.out.cap}'
+
+	mut kept := CompressorScratch{
+		scratch_buffer_max: 64
+		out:                []u8{len: 32}
+	}
+	ptr := kept.out.data
+	kept.reset()
+	assert kept.out.len == 0, 'expected the buffer to be cleared, got len ${kept.out.len}'
+	assert kept.out.cap >= 32 && kept.out.data == ptr, 'expected the in-limit buffer to keep its capacity'
+
+	mut unbounded := CompressorScratch{
+		out: []u8{len: 32}
+	}
+	unbounded.reset()
+	assert unbounded.out.len == 0 && unbounded.out.cap >= 32, 'expected zero to keep the buffer unbounded'
+}
+
+fn test_gzip_rejects_a_negative_scratch_buffer_max() {
+	mut panicked := false
+	panics(&panicked, fn () {
+		_ := new(scratch_buffer_max: -1)
+	})
+	assert panicked, 'expected a panic for a negative scratch_buffer_max'
 }
 
 fn test_gzip_rejects_an_invalid_level() {

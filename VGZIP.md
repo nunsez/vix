@@ -2,9 +2,9 @@
 
 Context: `vix.middleware.gzip` reuses a `compress.deflate.Compressor` per request scratch slot
 and writes the RFC 1952 framing into `Response.body_buf`. On V 0.5.3 (`7cc1990`) the
-middleware still allocates ~3 008 B/op for a 4 KiB response because the DEFLATE encoder creates
-a fresh output buffer on every call. Reusing the compressor tables already removed ~69 400
-B/op; this note lists the remaining upstream change.
+middleware allocated ~3 008 B/op for a 4 KiB response because the DEFLATE encoder created a
+fresh output buffer on every call. The upstream change below was merged in
+vlang/v#35987; the middleware now uses `compress_gzip_into` directly (D231).
 
 ## Where the allocation happens
 
@@ -71,6 +71,5 @@ B/op; this note lists the remaining upstream change.
 - Add tests in `vlib/compress/deflate/deflate_test.v` for buffer reuse, shrinking input and
   the level/XFL/trailer rows.
 
-With this in place, `vix.middleware.gzip` can compress straight into `Response.body_buf` with
-no per-request allocation from the codec; until then the middleware keeps the reusable tables
-and the response buffer, and pays only `compress_raw`'s output allocation.
+With this in place, `vix.middleware.gzip` compresses straight into `Response.body_buf` with
+no per-request allocation from the codec; the reusable tables and the response buffer stay.
