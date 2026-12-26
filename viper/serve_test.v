@@ -134,12 +134,16 @@ fn free_addr() !string {
 // start_server runs the accept loop on its own thread and waits for it to listen.
 // `workers` is the number of loops, and zero lets the application decide.
 fn start_server(app &vix.App, limits vix.Limits, workers int, opts Options) !TestServer {
+	mut server_opts := opts
+	if server_opts.addr == '' {
+		server_opts.addr = free_addr()!
+	}
 	mut s := &Server{
-		opts: opts.resolved()
+		opts: server_opts.resolved()
 	}
 	mut flag := &Flag{}
 	app_opts := vix.Options{
-		addr:             free_addr()!
+		addr:             server_opts.addr
 		shutdown_timeout: 2 * time.second
 		workers:          workers
 		limits:           limits
@@ -332,7 +336,7 @@ fn test_stop_workers_closes_the_started_loops() {
 }
 
 fn test_new_builds_the_transport_for_app_run() {
-	mut transport := new(max_conns: 8, read_buffer: 8192)
+	mut transport := new(addr: free_addr()!, max_conns: 8, read_buffer: 8192)
 	transport.shutdown(time.second)!
 }
 
@@ -874,11 +878,12 @@ fn test_accept_backoff_grows_and_is_bounded() {
 }
 
 fn test_shutdown_before_run_returns() {
-	mut transport := new(max_conns: 8)
+	addr := free_addr()!
+	mut transport := new(addr: addr, max_conns: 8)
 	transport.shutdown(time.second)!
 	app := vix.new(&SocketApp{})
 	opts := vix.Options{
-		addr:             free_addr()!
+		addr:             addr
 		shutdown_timeout: 200 * time.millisecond
 		limits:           vix.Limits{}.resolved()
 	}

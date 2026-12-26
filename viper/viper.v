@@ -28,10 +28,11 @@ const listen_backlog = 4096
 const accept_backoff_max = 100 * time.millisecond
 
 // Options is the transport's configuration. It carries only what the transport
-// decides: the buffers it owns, how many connections it serves at once, and how
-// long it waits. The deployment settings — the address, the workers, the limits
-// and the shutdown timeout — belong to the application and reach the transport
-// through `App.run`, so there is one source for each value.
+// decides: the listener address, the buffers it owns, how many connections it
+// serves at once, how long it waits and the TLS certificate pair. The deployment
+// settings — the workers, the limits and the shutdown timeout — belong to the
+// application and reach the transport through `App.run`, so there is one source
+// for each value.
 @[params]
 pub struct Options {
 pub mut:
@@ -53,6 +54,14 @@ pub mut:
 	max_conns      int
 	idle_timeout   time.Duration
 	header_timeout time.Duration
+	// addr is the listener address, for example `:8080` or `127.0.0.1:8080`.
+	// It is required; `App.listen` is for adapters that read the application's
+	// address.
+	addr string
+	// tls_cert is the PEM certificate chain path. Empty disables TLS.
+	tls_cert string
+	// tls_key is the PEM private key path. Required when tls_cert is set.
+	tls_key string
 }
 
 // resolved returns `o` with every unset field replaced by its default.
@@ -76,14 +85,28 @@ fn (o Options) resolved() Options {
 	return r
 }
 
+// validate_opts checks the listener address and the TLS pair before a listener
+// is bound.
+fn validate_opts(opts Options) ! {
+	if opts.addr == '' {
+		return error('${err_prefix}Options.addr is required; pass it to viper.new')
+	}
+	if (opts.tls_cert == '') != (opts.tls_key == '') {
+		if opts.tls_cert == '' {
+			return error('${err_prefix}Options.tls_key requires Options.tls_cert')
+		}
+		return error('${err_prefix}Options.tls_cert requires Options.tls_key')
+	}
+}
+
 // new returns the viper transport for `App.run`, configured with `opts`:
 //
-//	app.listen(':8080').run(viper.new(max_conns: 2048))!
+//	app.run(viper.new(addr: ':8080', max_conns: 2048))!
 //
-// The application keeps the settings it owns — `App.listen`, `App.configure`, the
-// environment, the signals, the graceful stop and the hub loop — and passes them
-// to `App.run`; `Options` carries only the transport's own buffers, connection
-// limit and timeouts.
+// The application keeps the settings it owns — `App.configure`, the environment,
+// the signals, the graceful stop and the hub loop — and passes them to `App.run`;
+// `Options` carries the transport's listener address, buffers, connection limit,
+// timeouts and TLS certificate pair.
 pub fn new(opts Options) vix.Server {
 	return &Server{
 		opts: opts.resolved()
@@ -91,7 +114,7 @@ pub fn new(opts Options) vix.Server {
 }
 
 // server is the transport `App.run` drives. It is internal: the public entry
-// point is `serve`, because viper's settings are the transport's own and not the
+// point is `new`, because viper's settings are the transport's own and not the
 // adapter contract's. `run` owns the accept loop and `shutdown` closes the
 // listener, which unblocks it.
 @[heap]
@@ -172,23 +195,14 @@ fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 		s.mu.unlock()
 		return
 	}
-	s.mu.unlock()
-	mut listener := listen(opts.addr)!
-	s.mu.lock()
-	if stdatomic.load_u64(&s.stopping) != 0 {
+	validate_opts(s.opts) or {
 		s.mu.unlock()
-		listener.close() or {}
-		return
+		return err
 	}
-	if s.prepared {
-		s.mu.unlock()
-		listener.close() or {}
-		return
-	}
+	addr := s.opts.addr
 	s.app = app
 	s.limits = opts.limits
 	s.body_buffer_max = opts.body_buffer_max
-	s.listener = listener
 	// One loop per worker, and the application's worker count decides how many.
 	// When the application created a hub pool, its loops are these workers: HTTP
 	// and WebSocket then share the same event loops and the same cores. A pool
@@ -222,12 +236,18 @@ fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 		s.workers << w
 	}
 	if err := start_failure {
-		s.listener = unsafe { nil }
 		s.mu.unlock()
-		listener.close() or {}
 		s.close_prepared_workers()
 		return err
 	}
+	// Bind after the TLS configurations loaded, so a bad certificate or key is
+	// reported before a port is taken.
+	listener := listen(addr) or {
+		s.mu.unlock()
+		s.close_prepared_workers()
+		return err
+	}
+	s.listener = listener
 	s.prepared = true
 	s.mu.unlock()
 }
@@ -239,6 +259,7 @@ fn (mut s Server) close_prepared_workers() {
 		if w.owned_loop {
 			w.loop.close()
 		}
+		w.free_tls()
 	}
 	s.workers.clear()
 }
@@ -302,14 +323,18 @@ fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 		// non-blocking; the descriptor itself is made non-blocking on the worker.
 		conn.is_blocking = false
 		if !s.reserve_conn() {
-			mut out := []u8{cap: s.opts.write_buffer}
-			mut date := kit.DateCache{}
-			write_error(mut out, vix.fail(
-				status:  503
-				code:    'too_many_connections'
-				message: 'the server is at its connection limit'
-			), date.refresh())
-			conn.write(out) or {}
+			if s.opts.tls_cert == '' {
+				mut out := []u8{cap: s.opts.write_buffer}
+				mut date := kit.DateCache{}
+				write_error(mut out, vix.fail(
+					status:  503
+					code:    'too_many_connections'
+					message: 'the server is at its connection limit'
+				), date.refresh())
+				conn.write(out) or {}
+			}
+			// A TLS listener cannot answer a refused connection in plaintext: the
+			// bytes would corrupt the client's handshake, so close it instead.
 			conn.close() or {}
 			vheap.release_ptr(conn)
 			continue
@@ -336,6 +361,9 @@ fn (mut s Server) stop_workers() {
 		for stdatomic.load_u64(&w.stopped) == 0 {
 			time.sleep(time.millisecond)
 		}
+	}
+	for w in s.workers {
+		w.free_tls()
 	}
 	s.workers.clear()
 }
@@ -372,6 +400,7 @@ fn (mut s Server) shutdown(timeout time.Duration) ! {
 			if w.owned_loop {
 				w.loop.close()
 			}
+			w.free_tls()
 		}
 		return
 	}
@@ -399,6 +428,9 @@ fn (mut s Server) shutdown(timeout time.Duration) ! {
 	s.mu.lock()
 	s.quiesced = true
 	s.mu.unlock()
+	for w in workers {
+		w.free_tls()
+	}
 }
 
 // next_accept_backoff doubles the delay after a failed accept, bounded so a
@@ -414,11 +446,11 @@ fn next_accept_backoff(current time.Duration) time.Duration {
 	return next
 }
 
-// listen binds the address the application asked for. An empty host means every
-// interface; a host with a colon is an IPv6 literal, as `App.listen` documents.
+// listen binds the transport's address. An empty host means every interface; a
+// host with a colon is an IPv6 literal.
 fn listen(addr string) !&net.TcpListener {
 	if addr == '' {
-		return error('${err_prefix}no listen address; call App.listen or set VIX_ADDR')
+		return error('${err_prefix}Options.addr is required; pass it to viper.new')
 	}
 	host, port := split_addr(addr)!
 	if host == '' {

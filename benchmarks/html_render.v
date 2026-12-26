@@ -511,6 +511,5 @@ fn run_server(addr string, cfg BenchConfig) ! {
 	spec25 := page_spec(target_25k)
 	spec100 := page_spec(target_100k)
 	mut app := build(spec25, spec100, cfg)!
-	app.listen(addr)
-	app.run(viper.new())!
+	app.run(viper.new(addr: addr))!
 }

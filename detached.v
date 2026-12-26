@@ -56,9 +56,11 @@ pub fn (mut a App) release_detached(id u64) {
 		return
 	}
 	if entry.closed {
-		// The shutdown already closed it, so there is nothing left to wait for.
+		// The shutdown already closed it; the handler has returned now, so the
+		// adapter-owned handle can be released.
 		a.detached_conns.delete(id)
 		a.detached_mu.unlock()
+		release_conn(entry.conn)
 		return
 	}
 	a.detached_conns[id] = DetachedConn{
@@ -68,6 +70,7 @@ pub fn (mut a App) release_detached(id u64) {
 	a.detached_mu.unlock()
 	mut c := entry.conn
 	c.close() or { eprintln('${err_prefix}detached connection: ${err.msg()}') }
+	release_conn(entry.conn)
 	a.detached_mu.lock()
 	a.detached_conns.delete(id)
 	a.detached_mu.unlock()

@@ -31,6 +31,8 @@ const max_request_line_size = 8 * 1024
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.fcntl(fd i32, cmd i32, arg voidptr) i32
+fn C.shutdown(fd i32, how i32) i32
+fn C.vix_tls_poll(fd int, write int, timeout_ms int) int
 
 fn new_viper_conn() &ViperConn {
 	mut scope := vheap.begin()
@@ -54,6 +56,10 @@ fn release_viper_conn(conn hub.Conn) {
 struct Worker {
 mut:
 	srv &Server
+	// tls is this worker's TLS configuration, nil when TLS is disabled. It is
+	// created before the loop starts and freed after the loop stops, so the
+	// handshake path owns the RNG and the certificate without a lock.
+	tls &TlsConfig = unsafe { nil }
 	// loop is the hub this worker runs. Its callbacks run on this worker's thread,
 	// so the maps below are touched by one thread at a time.
 	loop &hub.Hub = unsafe { nil }
@@ -117,60 +123,308 @@ mut:
 	// no copy of the socket.
 	vconn   &ViperConn = unsafe { nil }
 	closing bool
+	// tls is the session of a TLS connection; nil for plaintext. It is owned by
+	// the loop until a handler takes or detaches the connection, then moved to
+	// vconn.
+	tls &TlsConn = unsafe { nil }
 }
 
-// ViperConn is the connection of a request as a handler sees it. It delegates to
-// the `net` connection the transport accepted, which waits for the socket with its
-// 30 s read and write timeouts instead of blocking, so a handler that took the
-// connection cannot hang a worker for ever.
+// ViperConn is the connection of a request as a handler sees it. For plaintext
+// it delegates to the `net` connection the transport accepted; for TLS it drives
+// the non-blocking session with the same 30 s read and write timeouts, so a
+// handler that took the connection cannot hang a worker for ever.
 struct ViperConn {
 mut:
-	conn &net.TcpConn = unsafe { nil }
+	conn          &net.TcpConn = unsafe { nil }
+	tls           &TlsConn     = unsafe { nil }
+	tls_owned     bool
+	tls_live      u64
+	fd            int
+	lock          sync.Mutex
+	active        int
+	closing       u64
+	released      u64
+	closed        bool
+	read_timeout  time.Duration = net.tcp_default_read_timeout
+	write_timeout time.Duration = net.tcp_default_write_timeout
+}
+
+fn (mut c ViperConn) finalize_locked() {
+	if c.closed {
+		return
+	}
+	c.closed = true
+	stdatomic.store_u64(&c.closing, 1)
+	stdatomic.store_u64(&c.tls_live, 0)
+	tls := c.tls
+	c.tls = unsafe { nil }
+	conn := c.conn
+	c.conn = unsafe { nil }
+	if !isnil(tls) && c.tls_owned {
+		tls.close_notify()
+		tls.free()
+		vheap.release_ptr(tls)
+	}
+	if !isnil(conn) {
+		conn.close() or {}
+		vheap.release_ptr(conn)
+	}
+}
+
+// end_io decrements the in-flight operation count and finalizes a connection a
+// concurrent close asked to stop once the last operation has left.
+fn (mut c ViperConn) end_io() {
+	c.lock.lock()
+	c.active--
+	if c.active == 0 && stdatomic.load_u64(&c.closing) != 0 && !c.closed {
+		c.finalize_locked()
+	}
+	c.lock.unlock()
 }
 
 fn (mut c ViperConn) read(mut buf []u8) !int {
+	if !isnil(c.tls) {
+		return c.read_tls(mut buf)
+	}
 	if isnil(c.conn) {
 		return error('viper: connection is closed')
 	}
 	return c.conn.read(mut buf)
 }
 
+fn (mut c ViperConn) read_tls(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	c.lock.lock()
+	if c.closed || stdatomic.load_u64(&c.closing) != 0 || isnil(c.tls) {
+		c.lock.unlock()
+		return error('viper: connection is closed')
+	}
+	c.active++
+	c.lock.unlock()
+	defer {
+		c.end_io()
+	}
+	timeout := c.read_timeout
+	deadline := if timeout > 0 { time.sys_mono_now() + u64(timeout) } else { u64(0) }
+	for {
+		c.lock.lock()
+		if c.closed || stdatomic.load_u64(&c.closing) != 0 || isnil(c.tls) {
+			c.lock.unlock()
+			return error('viper: connection is closed')
+		}
+		res := c.tls.read_into(&u8(buf.data), buf.len)
+		fd := c.fd
+		c.lock.unlock()
+		match res.status {
+			.ok {
+				return res.n
+			}
+			.eof {
+				return io.Eof{}
+			}
+			.want_read, .want_write {
+				ms := tls_remaining_ms(deadline)
+				if ms == -2 {
+					return error('viper: read timed out')
+				}
+				write := if res.status == .want_write { 1 } else { 0 }
+				if C.vix_tls_poll(fd, write, ms) < 0 {
+					return error('viper: connection is closed')
+				}
+				if deadline != 0 && time.sys_mono_now() >= deadline {
+					return error('viper: read timed out')
+				}
+			}
+			else {
+				return error('viper: TLS read failed')
+			}
+		}
+	}
+}
+
 fn (mut c ViperConn) write(data []u8) !int {
+	if !isnil(c.tls) {
+		return c.write_tls(data)
+	}
 	if isnil(c.conn) {
 		return error('viper: connection is closed')
 	}
 	return c.conn.write(data)
 }
 
+fn (mut c ViperConn) write_tls(data []u8) !int {
+	if data.len == 0 {
+		return 0
+	}
+	c.lock.lock()
+	if c.closed || stdatomic.load_u64(&c.closing) != 0 || isnil(c.tls) {
+		c.lock.unlock()
+		return error('viper: connection is closed')
+	}
+	c.active++
+	c.lock.unlock()
+	defer {
+		c.end_io()
+	}
+	timeout := c.write_timeout
+	deadline := if timeout > 0 { time.sys_mono_now() + u64(timeout) } else { u64(0) }
+	mut sent := 0
+	for sent < data.len {
+		c.lock.lock()
+		if c.closed || stdatomic.load_u64(&c.closing) != 0 || isnil(c.tls) {
+			c.lock.unlock()
+			return error('viper: connection is closed')
+		}
+		res := c.tls.write_from(unsafe { &u8(data.data) + sent }, data.len - sent)
+		fd := c.fd
+		c.lock.unlock()
+		match res.status {
+			.ok {
+				if res.n <= 0 {
+					c.close() or {}
+					return error('viper: TLS write failed')
+				}
+				sent += res.n
+			}
+			.want_write, .want_read {
+				ms := tls_remaining_ms(deadline)
+				if ms == -2 {
+					c.close() or {}
+					return error('viper: write timed out')
+				}
+				write := if res.status == .want_write { 1 } else { 0 }
+				if C.vix_tls_poll(fd, write, ms) < 0 {
+					c.close() or {}
+					return error('viper: connection is closed')
+				}
+				if deadline != 0 && time.sys_mono_now() >= deadline {
+					c.close() or {}
+					return error('viper: write timed out')
+				}
+			}
+			else {
+				// A TLS write that failed may have a pending record inside mbedtls;
+				// closing keeps a later write from reusing that state with new bytes.
+				c.close() or {}
+				return error('viper: TLS write failed')
+			}
+		}
+	}
+	return sent
+}
+
 fn (mut c ViperConn) close() ! {
-	if isnil(c.conn) {
+	c.lock.lock()
+	if c.closed {
+		c.lock.unlock()
 		return
 	}
-	conn := c.conn
-	c.conn = unsafe { nil }
-	defer {
-		vheap.release_ptr(conn)
+	if c.active == 0 {
+		c.finalize_locked()
+		c.lock.unlock()
+		return
 	}
-	return conn.close()
+	stdatomic.store_u64(&c.closing, 1)
+	fd := c.fd
+	c.lock.unlock()
+	if fd >= 0 {
+		C.shutdown(fd, C.SHUT_RDWR)
+	}
+}
+
+// codec returns the hub codec of a TLS connection. A plaintext view returns a
+// nil interface so the hub keeps its raw socket path; the check runs once at
+// attach, not per event.
+fn (c &ViperConn) codec() hub.Codec {
+	if stdatomic.load_u64(&c.tls_live) == 0 {
+		return hub.Codec(unsafe { nil })
+	}
+	return hub.Codec(c)
+}
+
+// read_nonblock is the hub.Codec read step: it decrypts as much plaintext as the
+// socket already has, without blocking the loop.
+fn (mut c ViperConn) read_nonblock(mut buf []u8) hub.CodecResult {
+	if buf.len == 0 {
+		return hub.CodecResult{ status: .want_read }
+	}
+	c.lock.lock()
+	if c.closed || stdatomic.load_u64(&c.closing) != 0 || isnil(c.tls) {
+		c.lock.unlock()
+		return hub.CodecResult{ status: .failed }
+	}
+	res := c.tls.read_into(&u8(buf.data), buf.len)
+	c.lock.unlock()
+	return res
+}
+
+// write_nonblock is the hub.Codec write step. A partial acceptance is reported
+// as `ok` with the count, and the next call reports would-block.
+fn (mut c ViperConn) write_nonblock(data []u8) hub.CodecResult {
+	if data.len == 0 {
+		return hub.CodecResult{ status: .ok }
+	}
+	c.lock.lock()
+	if c.closed || stdatomic.load_u64(&c.closing) != 0 || isnil(c.tls) {
+		c.lock.unlock()
+		return hub.CodecResult{ status: .failed }
+	}
+	res := c.tls.write_from(data.data, data.len)
+	c.lock.unlock()
+	return res
+}
+
+fn (mut c ViperConn) has_pending() bool {
+	c.lock.lock()
+	if c.closed || isnil(c.tls) {
+		c.lock.unlock()
+		return false
+	}
+	pending := c.tls.has_pending()
+	c.lock.unlock()
+	return pending
+}
+
+fn (mut c ViperConn) want_read() bool {
+	c.lock.lock()
+	if c.closed || isnil(c.tls) {
+		c.lock.unlock()
+		return false
+	}
+	want := c.tls.want_read
+	c.lock.unlock()
+	return want
+}
+
+fn (mut c ViperConn) want_write() bool {
+	c.lock.lock()
+	if c.closed || isnil(c.tls) {
+		c.lock.unlock()
+		return false
+	}
+	want := c.tls.want_write
+	c.lock.unlock()
+	return want
 }
 
 // fd returns the descriptor the connection reads and writes. A loop watches a
 // connection by its number, so a handler that detached it can hand it to `hub`
 // and the loop owns the socket from then on.
 fn (c &ViperConn) fd() int {
-	if isnil(c.conn) {
-		return -1
-	}
-	return c.conn.sock.handle
+	return c.fd
 }
 
 fn (mut c ViperConn) set_read_timeout(d time.Duration) {
+	c.read_timeout = d
 	if !isnil(c.conn) {
 		c.conn.set_read_timeout(d)
 	}
 }
 
 fn (mut c ViperConn) set_write_timeout(d time.Duration) {
+	c.write_timeout = d
 	if !isnil(c.conn) {
 		c.conn.set_write_timeout(d)
 	}
@@ -178,6 +432,10 @@ fn (mut c ViperConn) set_write_timeout(d time.Duration) {
 
 // release returns the heap handle after the hub has closed the descriptor.
 fn (mut c ViperConn) release() {
+	if !stdatomic.compare_and_swap_u64(&c.released, 0, 1) {
+		return
+	}
+	c.close() or {}
 	vheap.release_ptr(&c)
 }
 
@@ -186,8 +444,10 @@ fn (mut c ViperConn) release() {
 // body ends.
 struct StreamWriter {
 mut:
-	fd  int
-	buf []u8
+	fd      int
+	tls     &TlsConn = unsafe { nil }
+	timeout time.Duration
+	buf     []u8
 }
 
 // write sends one chunk and reports it as written. A zero-length chunk would end
@@ -203,7 +463,11 @@ fn (mut w StreamWriter) write(chunk []u8) !int {
 	unsafe { w.buf.push_many(chunk.data, chunk.len) }
 	w.buf << `\r`
 	w.buf << `\n`
-	if !write_all(w.fd, w.buf) {
+	if !isnil(w.tls) {
+		if !w.tls.write_all_blocking(w.buf, w.timeout) {
+			return error('viper: the client is gone')
+		}
+	} else if !write_all(w.fd, w.buf) {
 		return error('viper: the client is gone')
 	}
 	return chunk.len
@@ -254,6 +518,15 @@ fn stream_frame(mut writer StreamWriter, produce vix.StreamProducer, completed &
 	}
 }
 
+// free_tls releases this worker's TLS configuration after the loop stopped.
+fn (mut w Worker) free_tls() {
+	tls := w.tls
+	w.tls = unsafe { nil }
+	if !isnil(tls) {
+		tls.release()
+	}
+}
+
 // new_worker creates a worker with its own loop.
 fn new_worker(srv &Server) !&Worker {
 	return new_worker_on(srv, unsafe { &hub.Hub(nil) })
@@ -274,11 +547,23 @@ fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 	if isnil(loop) {
 		w.loop = hub.new(hub.HubOpts{
 			user_data: voidptr(w)
-		})!
+		}) or {
+			vheap.release_ptr(w)
+			return err
+		}
 		w.owned_loop = true
 	} else {
 		w.loop = loop
 		w.owned_loop = false
+	}
+	if srv.opts.tls_cert != '' {
+		w.tls = new_tls_config(srv.opts.tls_cert, srv.opts.tls_key) or {
+			if w.owned_loop {
+				w.loop.close()
+			}
+			vheap.release_ptr(w)
+			return err
+		}
 	}
 	// The loop hands its own worker back to every callback, because a callback
 	// receives the loop and an id and nothing else. The transport hook releases
@@ -382,6 +667,16 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 	c.conn = conn
 	c.fd = fd
 	c.last = h.now()
+	c.tls = unsafe { nil }
+	if !isnil(w.tls) {
+		tls := new_tls_conn(w.tls, fd, w.srv.opts.read_buffer) or {
+			conn.close() or {}
+			vheap.release_ptr(conn)
+			w.srv.release_conn()
+			return err
+		}
+		c.tls = tls
+	}
 	c.st.raw.loop = voidptr(w.loop)
 	c.st.raw.scratch = &w.scratch_store
 	c.st.raw.remote_addr = peer_addr(conn)
@@ -389,6 +684,14 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 		c.vconn = new_viper_conn()
 	}
 	c.vconn.conn = conn
+	c.vconn.tls = c.tls
+	c.vconn.tls_owned = false
+	c.vconn.fd = fd
+	c.vconn.active = 0
+	c.vconn.closed = false
+	c.vconn.released = 0
+	stdatomic.store_u64(&c.vconn.closing, 0)
+	stdatomic.store_u64(&c.vconn.tls_live, if isnil(c.tls) { 0 } else { 1 })
 	c.st.raw.conn = vix.Conn(c.vconn)
 	w.set_conn(c)
 	h.watch(hub.Watch{
@@ -401,7 +704,12 @@ fn (mut w Worker) attach(mut h hub.Hub, conn &net.TcpConn) ! {
 		w.finish(mut h, mut c)
 		return err
 	}
-	h.add_timer(c.id, c.last + ms_of(w.srv.opts.idle_timeout), worker_on_timeout)
+	timeout := if !isnil(c.tls) && c.tls.handshaking {
+		w.srv.opts.header_timeout
+	} else {
+		w.srv.opts.idle_timeout
+	}
+	h.add_timer(c.id, c.last + ms_of(timeout), worker_on_timeout)
 }
 
 // new_conn allocates a connection and the buffers it keeps for as long as the
@@ -433,6 +741,10 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 	mut c := w.conns[id] or { return }
 	if c.closing {
 		w.finish(mut h, mut c)
+		return
+	}
+	if !isnil(c.tls) {
+		w.on_read_tls(mut h, mut c)
 		return
 	}
 	mut space := c.read.len - c.filled
@@ -489,10 +801,133 @@ fn (mut w Worker) grow(mut c LoopConn) bool {
 	return true
 }
 
+// tls_handshake_step drives one handshake step. It returns 1 when the
+// handshake is done, 0 while waiting for the socket, and -1 when the connection
+// failed and was finished.
+fn (mut w Worker) tls_handshake_step(mut h hub.Hub, mut c LoopConn) int {
+	c.tls.readable()
+	match c.tls.handshake_step() {
+		.done {
+			// The idle timer starts when the handshake ends, not when the socket
+			// was accepted: a slow handshake is bounded by header_timeout.
+			now := h.now()
+			c.last = now
+			h.add_timer(c.id, now + ms_of(w.srv.opts.idle_timeout), worker_on_timeout)
+			return 1
+		}
+		.want_read, .want_write {
+			w.set_tls_interest(mut h, mut c)
+			return 0
+		}
+		.failed {
+			w.finish(mut h, mut c)
+			return -1
+		}
+	}
+}
+
+// set_tls_interest arms the read direction while the connection is open and
+// the write direction when the session or the output needs it.
+fn (mut w Worker) set_tls_interest(mut h hub.Hub, mut c LoopConn) {
+	if isnil(c.tls) {
+		return
+	}
+	write := c.tls.want_write || c.sent < c.out.len
+	h.set_interest(c.id, !c.closing, write) or { w.finish(mut h, mut c) }
+}
+
+// on_read_tls handles readable events for a TLS connection: first the
+// handshake, then decrypted plaintext drained into the request buffer.
+fn (mut w Worker) on_read_tls(mut h hub.Hub, mut c LoopConn) {
+	if c.tls.handshaking {
+		step := w.tls_handshake_step(mut h, mut c)
+		if step < 0 {
+			return
+		}
+		if step == 0 {
+			return
+		}
+		c.last = h.now()
+	}
+	for {
+		if c.closing {
+			w.finish(mut h, mut c)
+			return
+		}
+		if c.filled >= c.read.len {
+			if !w.grow(mut c) {
+				w.date.update_ms(h.now())
+				w.refuse(mut h, mut c)
+				return
+			}
+		}
+		avail := c.read.len - c.filled
+		res := c.tls.read_into(unsafe { &u8(c.read.data) + c.filled }, avail)
+		match res.status {
+			.ok {
+				c.filled += res.n
+				now := h.now()
+				c.last = now
+				w.serve(mut h, mut c, now)
+				if c.id !in w.conns {
+					return
+				}
+				if c.closing {
+					w.finish(mut h, mut c)
+					return
+				}
+				if c.sent < c.out.len {
+					if !w.flush(mut h, mut c) {
+						return
+					}
+					if c.id !in w.conns {
+						return
+					}
+				}
+				if !c.tls.has_pending() {
+					break
+				}
+			}
+			.want_read {
+				break
+			}
+			.want_write {
+				w.set_tls_interest(mut h, mut c)
+				return
+			}
+			.eof, .failed {
+				w.finish(mut h, mut c)
+				return
+			}
+		}
+	}
+	w.set_tls_interest(mut h, mut c)
+}
+
+// on_write_tls flushes the session and then drives a pending read, because a
+// mbedTLS write may need read and a read may need write (KeyUpdate control).
+fn (mut w Worker) on_write_tls(mut h hub.Hub, mut c LoopConn) {
+	if !w.flush_tls(mut h, mut c) {
+		return
+	}
+	if c.id !in w.conns {
+		return
+	}
+	if c.closing {
+		w.finish(mut h, mut c)
+		return
+	}
+	w.on_read_tls(mut h, mut c)
+}
+
 // on_write finishes a response the socket could not take at once and then
 // answers whatever the peer pipelined behind it.
 fn (mut w Worker) on_write(mut h hub.Hub, id u64) {
 	mut c := w.conns[id] or { return }
+	if !isnil(c.tls) {
+		w.on_write_tls(mut h, mut c)
+		return
+	}
 	if !w.flush(mut h, mut c) {
 		return
 	}
@@ -510,7 +945,13 @@ fn (mut w Worker) on_write(mut h hub.Hub, id u64) {
 // again, it re-arms itself for the connection's current deadline.
 fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 	mut c := w.conns[id] or { return }
-	timeout := if c.filled > 0 { w.srv.opts.header_timeout } else { w.srv.opts.idle_timeout }
+	timeout := if !isnil(c.tls) && c.tls.handshaking {
+		w.srv.opts.header_timeout
+	} else if c.filled > 0 {
+		w.srv.opts.header_timeout
+	} else {
+		w.srv.opts.idle_timeout
+	}
 	deadline := c.last + ms_of(timeout)
 	if h.now() < deadline {
 		h.add_timer(id, deadline, worker_on_timeout)
@@ -681,6 +1122,9 @@ fn release_arena(mut c LoopConn, arena voidptr) {
 // flush writes what the socket takes and re-arms the interest. It reports whether
 // the output is empty, which is when the caller may serve the next request.
 fn (mut w Worker) flush(mut h hub.Hub, mut c LoopConn) bool {
+	if !isnil(c.tls) {
+		return w.flush_tls(mut h, mut c)
+	}
 	for c.sent < c.out.len {
 		sent := int(C.send(c.fd, unsafe { &u8(c.out.data) + c.sent }, uint(c.out.len - c.sent),
 			C.MSG_NOSIGNAL))
@@ -704,6 +1148,45 @@ fn (mut w Worker) flush(mut h hub.Hub, mut c LoopConn) bool {
 		c.sent = 0
 	}
 	h.set_interest(c.id, !c.closing, !done) or { w.finish(mut h, mut c) }
+	return done
+}
+
+// flush_tls writes queued plaintext through the session. It returns whether the
+// output is empty; a handshake still waiting or a socket that needs the other
+// direction returns false after arming the interest.
+fn (mut w Worker) flush_tls(mut h hub.Hub, mut c LoopConn) bool {
+	if c.tls.handshaking {
+		step := w.tls_handshake_step(mut h, mut c)
+		if step < 0 {
+			return false
+		}
+		if step == 0 {
+			return false
+		}
+		c.last = h.now()
+	}
+	for c.sent < c.out.len {
+		res := c.tls.write_from(unsafe { &u8(c.out.data) + c.sent }, c.out.len - c.sent)
+		match res.status {
+			.ok {
+				c.sent += res.n
+			}
+			.want_write, .want_read {
+				w.set_tls_interest(mut h, mut c)
+				return false
+			}
+			else {
+				w.finish(mut h, mut c)
+				return false
+			}
+		}
+	}
+	done := c.sent >= c.out.len
+	if done {
+		c.out.clear()
+		c.sent = 0
+	}
+	w.set_tls_interest(mut h, mut c)
 	return done
 }
 
@@ -742,6 +1225,23 @@ fn (mut w Worker) error(mut h hub.Hub, mut c LoopConn, err vix.HttpError) {
 	}
 }
 
+// free_loop_tls releases a TLS session still owned by the loop. A handler that
+// closed the view before taking it left the session here to be freed once.
+fn free_loop_tls(mut c LoopConn) {
+	if isnil(c.tls) {
+		return
+	}
+	tls := c.tls
+	c.tls = unsafe { nil }
+	if !isnil(c.vconn) && c.vconn.tls == tls {
+		c.vconn.tls = unsafe { nil }
+		stdatomic.store_u64(&c.vconn.tls_live, 0)
+	}
+	tls.close_notify()
+	tls.free()
+	vheap.release_ptr(tls)
+}
+
 // finish releases a connection: it leaves the loop, the socket closes and the
 // object, with its buffers, waits for the next connection to arrive.
 fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
@@ -751,6 +1251,7 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	}
 	w.del_conn(c.id)
 	h.remove_timer(c.id)
+	free_loop_tls(mut c)
 	// A handler that closed the connection through the view already released the
 	// `net` object, so the transport must not close or free it a second time.
 	if isnil(c.vconn) || !isnil(c.vconn.conn) {
@@ -768,6 +1269,7 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 fn (mut w Worker) recycle(mut c LoopConn) {
 	c.conn = unsafe { nil }
 	c.fd = 0
+	c.tls = unsafe { nil }
 	c.filled = 0
 	c.out.clear()
 	c.sent = 0
@@ -795,20 +1297,25 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 	if in_conns {
 		w.del_conn(c.id)
 	}
+	// Move the session to the view that leaves the loop. A view the handler
+	// already closed no longer needs it; the loop frees it here.
+	if !isnil(c.vconn) && !c.vconn.closed && !isnil(c.tls) {
+		c.vconn.tls = c.tls
+		c.vconn.tls_owned = true
+		stdatomic.store_u64(&c.vconn.tls_live, 1)
+		c.tls = unsafe { nil }
+	} else {
+		free_loop_tls(mut c)
+	}
 	if close {
-		if !isnil(c.vconn) && isnil(c.vconn.conn) {
-			// The handler already closed the connection through the view, which
-			// released the `net` object; only the view itself is left.
+		if !isnil(c.vconn) {
+			c.vconn.close() or {}
 			vheap.release_ptr(c.vconn)
 		} else {
 			c.conn.close() or {}
 			vheap.release_ptr(c.conn)
-			if !isnil(c.vconn) {
-				c.vconn.conn = unsafe { nil }
-				vheap.release_ptr(c.vconn)
-			}
 		}
-	} else if !isnil(c.vconn) && isnil(c.vconn.conn) {
+	} else if !isnil(c.vconn) && c.vconn.closed {
 		// The handler detached and closed the connection without handing it to
 		// the hub, so no loop will release its view.
 		vheap.release_ptr(c.vconn)
@@ -864,6 +1371,29 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 		if w.flush(mut h, mut c) && c.closing {
 			w.finish(mut h, mut c)
 		}
+		return
+	}
+	if !isnil(c.tls) {
+		// A TLS stream cannot go back to a blocking descriptor: the session is
+		// driven through the same non-blocking writes, polling between them.
+		timeout := net.tcp_default_write_timeout
+		if !c.tls.write_all_blocking(c.out[c.sent..], timeout)
+			|| !c.tls.write_all_blocking(head_bytes, timeout) {
+			kit.arena_leave(arena)
+			w.take(mut h, mut c, true)
+			return
+		}
+		mut tls_writer := StreamWriter{
+			fd:      c.fd
+			tls:     c.tls
+			timeout: timeout
+			buf:     []u8{cap: 1024}
+		}
+		if produce_guarded(mut tls_writer, produce) {
+			c.tls.write_all_blocking(stream_terminator.bytes(), timeout)
+		}
+		kit.arena_leave(arena)
+		w.take(mut h, mut c, true)
 		return
 	}
 	net.set_blocking(c.fd, true) or {}

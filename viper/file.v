@@ -5,6 +5,7 @@ module viper
 import hub
 import net
 import os
+import time
 import vix
 import vix.adapter.kit
 import vix.internal.http as ihttp
@@ -88,6 +89,21 @@ fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn, arena voidptr) bool {
 		c.out << head_bytes
 		return true
 	}
+	if !isnil(c.tls) {
+		timeout := net.tcp_default_write_timeout
+		if !c.tls.write_all_blocking(c.out[c.sent..], timeout)
+			|| !c.tls.write_all_blocking(head_bytes, timeout) {
+			w.take(mut h, mut c, true)
+			return false
+		}
+		c.out.clear()
+		c.sent = 0
+		if !send_file_tls(mut c.tls, path, start, length, timeout) {
+			w.take(mut h, mut c, true)
+			return false
+		}
+		return true
+	}
 	// The body is written from this thread, so the descriptor goes back to blocking
 	// while it is sent: the loop cannot turn until the file is out, and the
 	// alternative — queueing the file in the loop — would hold it in memory.
@@ -102,6 +118,30 @@ fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn, arena voidptr) bool {
 	if !ok {
 		w.take(mut h, mut c, true)
 		return false
+	}
+	return true
+}
+
+// send_file_tls sends a file body through a TLS session in fixed chunks, since
+// the kernel's copy primitive only speaks plaintext descriptors.
+fn send_file_tls(mut t TlsConn, path string, start i64, length i64, timeout time.Duration) bool {
+	mut file := os.open(path) or { return false }
+	defer {
+		file.close()
+	}
+	mut buf := []u8{len: 64 * 1024}
+	mut sent := i64(0)
+	for sent < length {
+		left := length - sent
+		want := int(if left < buf.len { left } else { buf.len })
+		n := file.read_bytes_into(u64(start + sent), mut buf[..want]) or { return false }
+		if n == 0 {
+			return false
+		}
+		if !t.write_all_blocking(buf[..n], timeout) {
+			return false
+		}
+		sent += n
 	}
 	return true
 }

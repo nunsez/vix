@@ -755,3 +755,151 @@ fn test_a_hook_reads_the_request_headers() {
 	assert miss.status == 404, 'expected 404, got ${miss.status}'
 	assert server_body_text(miss) == '404 for application/json', server_body_text(miss)
 }
+
+// MultiFakeServer is a controllable adapter for the multi-listener tests: it
+// records prepare/run/shutdown and can fail on run, so the coordination of
+// `App.run` is tested without a socket.
+struct MultiFakeServer {
+mut:
+	started   chan bool
+	closed    chan bool
+	prepared  bool
+	fail      bool
+	shutdowns u64
+}
+
+fn (mut m MultiFakeServer) prepare(_ &App, _ Options) ! {
+	m.prepared = true
+}
+
+fn (mut m MultiFakeServer) run(_ &App, _ Options) ! {
+	m.started <- true
+	if m.fail {
+		return error('multi fake failed')
+	}
+	_ := <-m.closed
+}
+
+fn (mut m MultiFakeServer) shutdown(_ time.Duration) ! {
+	if stdatomic.fetch_add_u64(&m.shutdowns, 1) == 0 {
+		m.closed <- true
+	}
+}
+
+fn test_run_rejects_an_empty_list() {
+	mut app := server_app(&ServerState{})!
+	app.run() or {
+		assert err.msg().contains('at least one'), err.msg()
+		return
+	}
+	assert false, 'an empty server list must be an error'
+}
+
+fn test_run_prepares_runs_and_stops_every_adapter() {
+	mut app := server_app(&ServerState{})!
+	mut one := &MultiFakeServer{
+		started: chan bool{cap: 1}
+		closed:  chan bool{cap: 1}
+	}
+	mut two := &MultiFakeServer{
+		started: chan bool{cap: 1}
+		closed:  chan bool{cap: 1}
+	}
+	done := chan bool{cap: 1}
+	spawn fn [mut app, one, two, done] () {
+		app.run(one, two) or {}
+		done <- true
+	}()
+	one_started := <-one.started
+	two_started := <-two.started
+	assert one_started
+	assert two_started
+	assert one.prepared && two.prepared, 'every adapter must be prepared'
+	app.stop()!
+	finished := <-done
+	assert finished
+	assert stdatomic.load_u64(&one.shutdowns) == 1
+	assert stdatomic.load_u64(&two.shutdowns) == 1
+}
+
+// BarrierState makes two shutdowns prove they ran in parallel: the first waits
+// for the second, so a sequential stop would hit the timeout.
+struct BarrierState {
+mut:
+	count u64
+}
+
+struct BarrierServer {
+mut:
+	state     &BarrierState
+	started   chan bool
+	closed    chan bool
+	shutdowns u64
+}
+
+fn (mut b BarrierServer) prepare(_ &App, _ Options) ! {}
+
+fn (mut b BarrierServer) run(_ &App, _ Options) ! {
+	b.started <- true
+	_ := <-b.closed
+}
+
+fn (mut b BarrierServer) shutdown(_ time.Duration) ! {
+	stdatomic.add_u64(&b.state.count, 1)
+	deadline := time.sys_mono_now() + u64(500 * time.millisecond)
+	for stdatomic.load_u64(&b.state.count) < 2 {
+		if time.sys_mono_now() >= deadline {
+			return error('shutdown was not parallel')
+		}
+		time.sleep(time.millisecond)
+	}
+	if stdatomic.fetch_add_u64(&b.shutdowns, 1) == 0 {
+		b.closed <- true
+	}
+}
+
+fn test_stop_shuts_down_every_listener_in_parallel() {
+	mut app := server_app(&ServerState{})!
+	state := &BarrierState{}
+	mut one := &BarrierServer{
+		state:   state
+		started: chan bool{cap: 1}
+		closed:  chan bool{cap: 1}
+	}
+	mut two := &BarrierServer{
+		state:   state
+		started: chan bool{cap: 1}
+		closed:  chan bool{cap: 1}
+	}
+	done := chan bool{cap: 1}
+	spawn fn [mut app, one, two, done] () {
+		app.run(one, two) or {}
+		done <- true
+	}()
+	one_started := <-one.started
+	two_started := <-two.started
+	assert one_started
+	assert two_started
+	app.stop()!
+	finished := <-done
+	assert finished
+	assert stdatomic.load_u64(&one.shutdowns) == 1
+	assert stdatomic.load_u64(&two.shutdowns) == 1
+}
+
+fn test_run_stops_the_rest_when_one_fails() {
+	mut app := server_app(&ServerState{})!
+	mut bad := &MultiFakeServer{
+		started: chan bool{cap: 1}
+		closed:  chan bool{cap: 1}
+		fail:    true
+	}
+	mut good := &MultiFakeServer{
+		started: chan bool{cap: 1}
+		closed:  chan bool{cap: 1}
+	}
+	mut failure := ''
+	app.run(bad, good) or { failure = err.msg() }
+	assert failure.contains('multi fake failed'), failure
+	assert stdatomic.load_u64(&good.shutdowns) >= 1, 'the other adapter must be shut down'
+}

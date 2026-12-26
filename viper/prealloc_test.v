@@ -302,10 +302,10 @@ fn start_prealloc_server_with_transport() !(&vix.App, &Server, string, chan stri
 	for _ in 0 .. 5 {
 		mut app := pre_app()!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
 		srv := &Server{
 			opts: Options{
+				addr:      addr
 				max_conns: 1024
 			}.resolved()
 		}
@@ -409,8 +409,11 @@ fn test_an_arena_file_path_is_copied_before_the_scope_is_freed() {
 // leaves the live request's arena intact until the handler finishes, and a second
 // shutdown then observes quiescence instead of freeing memory under the handler.
 fn test_shutdown_timeout_keeps_a_live_request_arena_valid() {
+	addr := free_addr()!
 	mut srv := &Server{
-		opts: Options{}.resolved()
+		opts: Options{
+			addr: addr
+		}.resolved()
 	}
 	entered := chan bool{}
 	release := chan bool{cap: 1}
@@ -425,7 +428,6 @@ fn test_shutdown_timeout_keeps_a_live_request_arena_valid() {
 			c.resp.text('slow')
 		})!
 	})!
-	addr := free_addr()!
 	opts := vix.Options{
 		addr:             addr
 		shutdown_timeout: 20 * time.millisecond

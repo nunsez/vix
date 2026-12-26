@@ -29,6 +29,24 @@ mut:
 	set_write_timeout(d time.Duration)
 }
 
+// ConnReleaser is the optional adapter cleanup for a connection object that owns
+// a heap handle outside the socket. The core calls it after the connection is
+// closed and its last owner has returned, so a detached connection is released
+// exactly once. `&net.TcpConn` does not implement it; a transport that allocates
+// its own view does.
+pub interface ConnReleaser {
+mut:
+	release()
+}
+
+// release_conn hands an adapter-owned connection handle back after close.
+fn release_conn(conn Conn) {
+	mut c := conn
+	if mut c is ConnReleaser {
+		c.release()
+	}
+}
+
 // Takeover records what a handler did with the connection of its request. The
 // mark is a field of `Response` and not of `Ctx`, so it fits the padding the
 // response already had: the takeover mark adds no bytes to the context or the response.

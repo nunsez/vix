@@ -46,6 +46,7 @@ fn (mut p Pair) close() {
 struct FakeConn {
 mut:
 	closes        u64
+	releases      u64
 	read_timeout  time.Duration
 	write_timeout time.Duration
 	on_close      fn () = unsafe { nil }
@@ -75,6 +76,10 @@ fn (mut c FakeConn) set_read_timeout(d time.Duration) {
 
 fn (mut c FakeConn) set_write_timeout(d time.Duration) {
 	c.write_timeout = d
+}
+
+fn (mut c FakeConn) release() {
+	stdatomic.add_u64(&c.releases, 1)
 }
 
 // wait_for polls `condition` until it holds or the deadline passes, so a test
@@ -245,7 +250,27 @@ fn test_a_shutdown_and_a_release_close_the_connection_once() ! {
 	done := <-stopped
 	assert done, 'the shutdown must return once the handler releases'
 	assert stdatomic.load_u64(&conn.closes) == 1, 'the release must not close the connection a second time'
+	assert stdatomic.load_u64(&conn.releases) == 1, 'the adapter handle must be released once'
 	assert app.detached() == 0, 'the handler must be released'
+}
+
+// test_a_normal_release_hands_the_adapter_handle_back proves a detached handler
+// that returns without a shutdown still releases the adapter-owned connection
+// object once, after the close.
+fn test_a_normal_release_hands_the_adapter_handle_back() ! {
+	app := vix.new(&RtState{})
+	conn := &FakeConn{}
+	release := chan bool{}
+	serve(app, conn, fn [release] (mut conn vix.Conn) ! {
+		<-release
+	})!
+	release <- true
+	released := wait_for(fn [app] () bool {
+		return app.detached() == 0
+	}, time.second)
+	assert released, 'the handler must release its connection'
+	assert stdatomic.load_u64(&conn.closes) == 1, 'release_detached must close the connection'
+	assert stdatomic.load_u64(&conn.releases) == 1, 'release_detached must release the adapter handle once'
 }
 
 // test_a_handler_that_outlives_the_timeout_is_reported proves the other side of

@@ -41,6 +41,48 @@ mut:
 	close() !
 }
 
+// CodecStatus is the result of one non-blocking codec operation.
+pub enum CodecStatus {
+	ok
+	want_read
+	want_write
+	eof
+	failed
+}
+
+// CodecResult is one codec step: a status and, for `ok`, the byte count.
+pub struct CodecResult {
+pub:
+	status CodecStatus
+	n      int
+}
+
+// Codec is the optional transport seam for a connection whose plaintext is not
+// the socket's bytes, such as TLS. The hub calls it on its loop thread only;
+// every method is non-blocking and reports partial counts explicitly.
+pub interface Codec {
+mut:
+	// has_pending reports decrypted bytes already buffered without a socket read.
+	has_pending() bool
+	// want_read reports that the next step needs the socket readable.
+	want_read() bool
+	// want_write reports that the next step needs the socket writable.
+	want_write() bool
+	// read_nonblock reads plaintext without blocking.
+	read_nonblock(mut buf []u8) CodecResult
+	// write_nonblock writes plaintext without blocking.
+	write_nonblock(data []u8) CodecResult
+}
+
+// CodecProvider is the optional seam an adapter's hub.Conn implements when the
+// connection needs a codec. A plaintext connection returns a nil Codec and stays
+// on the hub's raw socket path, so the check happens once at attach, never per
+// event.
+pub interface CodecProvider {
+	// codec returns the connection's codec, or a nil interface for plaintext.
+	codec() Codec
+}
+
 // ConnState is the lifecycle of a connection the hub owns. `open` writes and
 // reads; `closing` has been asked to close and waits for its output to drain and
 // the peer to close; `closed` is done and its descriptor is released.
@@ -70,6 +112,8 @@ pub mut:
 mut:
 	hub               &Hub = unsafe { nil }
 	conn              Conn
+	codec             Codec
+	has_codec         bool
 	handler           Handler
 	topics            []string
 	state_raw         u64
@@ -339,13 +383,22 @@ fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 	}
 	read_buf := h.take_buffer()
 	mut scope := heap_scope()
-	c := &Client{
+	mut c := &Client{
 		id:       id
 		data:     handler.data
 		hub:      h
 		conn:     conn
+		codec:    unsafe { Codec(nil) }
 		handler:  handler
 		read_buf: read_buf
+	}
+	if conn is CodecProvider {
+		provider := conn as CodecProvider
+		codec := provider.codec()
+		if codec != Codec(unsafe { nil }) {
+			c.codec = codec
+			c.has_codec = true
+		}
 	}
 	scope.end()
 	return c
@@ -483,6 +536,10 @@ fn (mut h Hub) read_conn(mut c Client) {
 		h.finish(mut c)
 		return
 	}
+	if c.has_codec {
+		h.read_conn_codec(mut c)
+		return
+	}
 	n := unsafe { C.recv(c.fd(), c.read_buf.data, uint(c.read_buf.len), 0) }
 	if n > 0 {
 		if state == .open && !h.call_data(mut c, c.read_buf[..n]) {
@@ -501,6 +558,153 @@ fn (mut h Hub) read_conn(mut c Client) {
 	h.finish(mut c)
 }
 
+// read_conn_codec reads plaintext through an optional codec. It drains pending
+// plaintext in the same event and leaves the read interest on, arming the write
+// direction when the codec asks for it.
+fn (mut h Hub) read_conn_codec(mut c Client) {
+	for {
+		state := c.state()
+		if state == .closed {
+			h.finish(mut c)
+			return
+		}
+		res := c.codec.read_nonblock(mut c.read_buf)
+		match res.status {
+			.ok {
+				if res.n <= 0 {
+					h.finish(mut c)
+					return
+				}
+				if state == .open && !h.call_data(mut c, c.read_buf[..res.n]) {
+					h.finish(mut c)
+					return
+				}
+				if c.id !in h.conns {
+					return
+				}
+				if !c.codec.has_pending() {
+					break
+				}
+			}
+			.want_read {
+				break
+			}
+			.want_write {
+				if c.id in h.conns {
+					h.set_interest(c.id, true, true) or { h.finish(mut c) }
+				}
+				return
+			}
+			.eof, .failed {
+				h.finish(mut c)
+				return
+			}
+		}
+	}
+	if c.id !in h.conns {
+		return
+	}
+	if c.codec.want_write() || (stdatomic.load_u64(&c.ext_pending) > 0 && !c.codec.want_read())
+		|| (c.loop_out.len > c.loop_out_off && !c.codec.want_read()) {
+		h.flush(mut c)
+		return
+	}
+	h.set_interest(c.id, true, c.codec.want_write()) or { h.finish(mut c) }
+}
+
+// flush_codec is flush for a connection with an optional codec: the queued
+// plaintext is handed to the codec, which reports partial acceptance and the
+// direction it needs next.
+fn (mut h Hub) flush_codec(mut c Client) {
+	if c.state() == .closed {
+		h.finish(mut c)
+		return
+	}
+	mut failed := false
+	mut ext_pending := stdatomic.load_u64(&c.ext_pending)
+	if ext_pending > 0 {
+		c.lock.lock()
+		for c.out.len > c.out_off {
+			res := c.codec.write_nonblock(c.out[c.out_off..])
+			if res.status == .ok {
+				if res.n <= 0 {
+					failed = true
+					break
+				}
+				c.out_off += res.n
+				c.consume_writes(res.n)
+				if c.out_off == c.out.len {
+					c.out.clear()
+					c.out_off = 0
+				}
+				stdatomic.store_u64(&c.ext_pending, u64(c.out.len - c.out_off))
+				stdatomic.store_u64(&c.ext_items, u64(c.writes.len - c.writes_off))
+				continue
+			}
+			if res.status == .want_write || res.status == .want_read {
+				break
+			}
+			failed = true
+			c.set_state(.closed)
+			break
+		}
+		c.queued = false
+		ext_pending = u64(c.out.len - c.out_off)
+		stdatomic.store_u64(&c.ext_pending, ext_pending)
+		stdatomic.store_u64(&c.ext_items, u64(c.writes.len - c.writes_off))
+		c.lock.unlock()
+	}
+	if !failed && ext_pending == 0 {
+		for c.loop_out.len > c.loop_out_off {
+			res := c.codec.write_nonblock(c.loop_out[c.loop_out_off..])
+			if res.status == .ok {
+				if res.n <= 0 {
+					failed = true
+					break
+				}
+				c.loop_out_off += res.n
+				c.consume_loop_writes(res.n)
+				if c.loop_out_off == c.loop_out.len {
+					c.loop_out.clear()
+					c.loop_out_off = 0
+				}
+				stdatomic.store_u64(&c.loop_pending, u64(c.loop_out.len - c.loop_out_off))
+				stdatomic.store_u64(&c.loop_items, u64(c.loop_writes.len - c.loop_writes_off))
+				continue
+			}
+			if res.status == .want_write || res.status == .want_read {
+				break
+			}
+			failed = true
+			c.set_state(.closed)
+			break
+		}
+	}
+	empty := stdatomic.load_u64(&c.ext_pending) == 0 && c.loop_out.len == c.loop_out_off
+	state := c.state()
+	shutting_down := state == .closing && empty && !c.shutdown_sent
+	arm := shutting_down && !c.timer_armed
+	if shutting_down {
+		c.shutdown_sent = true
+	}
+	if arm {
+		c.timer_armed = true
+	}
+	c.loop_queued = false
+	if failed {
+		h.finish(mut c)
+		return
+	}
+	if shutting_down {
+		C.shutdown(c.fd(), C.SHUT_WR)
+		if arm {
+			h.add_timer(c.id, h.now() + duration_ms(h.opts.close_timeout), conn_on_timeout)
+		}
+	}
+	write := c.codec.want_write() || (!empty && !c.codec.want_read())
+	h.set_interest(c.id, true, write) or { h.finish(mut c) }
+}
+
 // flush writes what the socket takes from the output buffer and re-arms the
 // interest. A partial write advances the sent offset and keeps the writable
 // interest, so the next writable event continues where this one stopped. A
@@ -509,6 +713,10 @@ fn (mut h Hub) read_conn(mut c Client) {
 fn (mut h Hub) flush(mut c Client) {
 	if c.state() == .closed {
 		h.finish(mut c)
+		return
+	}
+	if c.has_codec {
+		h.flush_codec(mut c)
 		return
 	}
 	fd := c.fd()

@@ -52,7 +52,9 @@ mut:
 	// closing connections is a promise the caller was given and did not get.
 	stopped u64
 	env     Env // resolved run mode, read by the error renderer
-	server  Server
+	// servers are the listeners registered by run. One App may serve several:
+	// a plaintext port and a TLS port share the router, limits and hooks.
+	servers []Server
 	// hub_loop is the optional event loop of phase 9, opaque to the core: the
 	// platform glue in `app_hub_bsd.v`/`app_hub_linux.v` owns the `hub.Pool` and
 	// fills the three calls. It is nil until `hub` creates it, and `run` starts it
@@ -417,21 +419,30 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 	}
 }
 
-// run serves the application with `server` and returns when the adapter stops.
-// The settings are resolved from the environment here, after the values written
-// in code, and handed to the adapter; the adapter owns the transport, so its own
-// configuration is the constructor's job:
+// run serves the application with one or more adapters and returns when they
+// stop. The settings are resolved from the environment here, after the values
+// written in code, and handed to the adapters; an adapter owns its transport, so
+// its own configuration is the constructor's job:
 //
-//	app.listen(':8080').run(fast.new())!
+//	app.run(fast.new(addr: ':8080'))!
+//	app.run(viper.new(addr: ':8080'), viper.new(addr: ':8443', tls_cert: cert, tls_key: key))!
 //
-// `run` also handles `SIGTERM` and `SIGINT`: the signal raises a flag, a watcher
-// goroutine calls `stop`, and the adapter is told to stop accepting while the
-// in-flight requests finish. `run` then waits for that shutdown to finish, so a
-// caller that returns from `main` on `run` does not end the process under it. A
-// shutdown that outlives `shutdown_timeout` is logged, not fatal — the adapter has
-// already been told to stop. If `hub` created an event loop, `run` starts it before
-// the adapter accepts and `stop` closes it after the adapter stops accepting.
-pub fn (mut a App) run(server Server) ! {
+// All adapters share one signal watcher, one resolved Options and one shutdown
+// deadline. `run` handles `SIGTERM` and `SIGINT`: the signal raises a flag, a
+// watcher goroutine calls `stop`, and every adapter is told to stop accepting
+// while the in-flight requests finish. `run` then waits for that shutdown to
+// finish, so a caller that returns from `main` on `run` does not end the process
+// under it. A shutdown that outlives `shutdown_timeout` is logged, not fatal — the
+// adapters have already been told to stop. If `hub` created an event loop, `run`
+// starts it before the adapters accept and `stop` closes it after they stop.
+//
+// A call with no adapters is an error. Every adapter is prepared before the
+// shared hub thread starts, and an adapter that fails to run makes the others
+// shut down before the first error is returned.
+pub fn (mut a App) run(servers ...Server) ! {
+	if servers.len == 0 {
+		return vix_error('App.run requires at least one server')
+	}
 	if a.trusted_err != '' {
 		return error(a.trusted_err)
 	}
@@ -455,7 +466,7 @@ pub fn (mut a App) run(server Server) ! {
 	if stdatomic.load_u64(&a.stopping) != 0 {
 		return
 	}
-	a.server = server
+	a.servers = servers.clone()
 	stdatomic.store_u64(&a.signaled, 0)
 	a.install_signals()!
 	stdatomic.store_u64(&a.serving, 1)
@@ -486,15 +497,21 @@ pub fn (mut a App) run(server Server) ! {
 	}
 	// The interface methods are mutable, and a mutable method cannot be called on
 	// an immutable binding.
-	mut adapter := server
-	mut stopper := server
-	if adapter is HubPreparer {
-		mut prepared := adapter as HubPreparer
-		prepared.prepare(a, a.opts) or { return err }
-		if stdatomic.load_u64(&a.stopping) != 0 {
-			stopper.shutdown(a.opts.shutdown_timeout) or {}
-			return
+	for i in 0 .. a.servers.len {
+		mut adapter := a.servers[i]
+		if adapter is HubPreparer {
+			mut prepared := adapter as HubPreparer
+			prepared.prepare(a, a.opts) or {
+				deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+				a.shutdown_servers(a.servers[..i], deadline) or {}
+				return err
+			}
 		}
+	}
+	if stdatomic.load_u64(&a.stopping) != 0 {
+		deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+		a.shutdown_servers(a.servers, deadline) or {}
+		return
 	}
 	app := &a
 	spawn watch_signals(app)
@@ -507,7 +524,63 @@ pub fn (mut a App) run(server Server) ! {
 			stdatomic.store_u64(&app.hub_running, 0)
 		}()
 	}
-	return adapter.run(a, a.opts)
+	done := chan string{cap: a.servers.len}
+	for i in 0 .. a.servers.len {
+		srv := a.servers[i]
+		spawn run_server(app, srv, a.opts, done)
+	}
+	mut first := ''
+	for _ in 0 .. a.servers.len {
+		message := <-done
+		if message != '' && first == '' {
+			first = message
+			deadline := time.sys_mono_now() + u64(a.opts.shutdown_limit())
+			a.shutdown_servers(a.servers, deadline) or {}
+		}
+	}
+	if first != '' {
+		return error(first)
+	}
+}
+
+// run_server runs one adapter on its own goroutine and reports the failure
+// message on done, empty on a clean stop.
+fn run_server(app &App, server Server, opts Options, done chan string) {
+	mut adapter := server
+	mut message := ''
+	adapter.run(app, opts) or { message = err.msg() }
+	done <- message
+}
+
+// shutdown_server stops one adapter and reports the first failure message on
+// done, empty on success. It lets every listener share one deadline in parallel.
+fn shutdown_server(server Server, timeout time.Duration, done chan string) {
+	mut adapter := server
+	mut message := ''
+	adapter.shutdown(timeout) or { message = err.msg() }
+	done <- message
+}
+
+// shutdown_servers stops every server in parallel against one deadline. A stuck
+// listener consumes only its own goroutine, not the time the others need to drain.
+fn (a &App) shutdown_servers(servers []Server, deadline u64) ! {
+	if servers.len == 0 {
+		return
+	}
+	done := chan string{cap: servers.len}
+	for srv in servers {
+		spawn shutdown_server(srv, a.remaining(deadline), done)
+	}
+	mut failure := ?IError(none)
+	for _ in 0 .. servers.len {
+		message := <-done
+		if message != '' && failure == none {
+			failure = vix_error(message)
+		}
+	}
+	if err := failure {
+		return err
+	}
 }
 
 // request_stop starts the graceful shutdown on a goroutine of its own and returns
@@ -555,8 +628,11 @@ pub fn (mut a App) stop() ! {
 	a.shutdown_err = ''
 	if stdatomic.load_u64(&a.stopped) == 0 {
 		if stdatomic.load_u64(&a.serving) != 0 {
-			mut adapter := a.server
-			adapter.shutdown(a.remaining(deadline)) or { failure = err }
+			a.shutdown_servers(a.servers, deadline) or {
+				if failure == none {
+					failure = err
+				}
+			}
 		}
 		a.settle(deadline) or {
 			if failure == none {

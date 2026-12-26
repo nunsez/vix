@@ -21,9 +21,9 @@ fn free_addr() !string {
 	return addr.str()
 }
 
-fn serve_trust(mut app vix.App, done chan string) {
+fn serve_trust(mut app vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(new()) or { message = err.msg() }
+	app.run(new(addr: addr)) or { message = err.msg() }
 	done <- message
 }
 
@@ -58,9 +58,8 @@ fn start_app(trusted []string) !(&vix.App, string, chan string) {
 			})!
 		})!
 		addr := free_addr()!
-		app.listen(addr)
 		mut done := chan string{}
-		spawn serve_trust(mut app, done)
+		spawn serve_trust(mut app, addr, done)
 		if wait_listening(addr, done)! {
 			return app, addr, done
 		}
