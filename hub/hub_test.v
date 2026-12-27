@@ -238,6 +238,53 @@ fn test_a_removed_timer_does_not_fire() ! {
 	assert sink.ids.len == 0, 'expected the cancelled timer not to run, got ${sink.ids}'
 }
 
+fn timer_index_noop(mut _ Hub, _ u64) {}
+
+fn test_timer_index_does_not_grow_with_unique_id_churn() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	for i in 0 .. 64 {
+		h.add_timer(u64(i + 1), 60_000, timer_index_noop)
+	}
+	for i in 0 .. 5000 {
+		id := u64(1000 + i)
+		h.add_timer(id, 60_000, timer_index_noop)
+		h.remove_timer(id)
+	}
+	assert h.timers.index_len == 64
+	assert h.timers.vals.len <= 256, 'timer index grew to ${h.timers.vals.len} slots for 64 live timers'
+}
+
+fn test_replacing_a_timer_keeps_the_new_deadline() ! {
+	mut clock := &Clock{
+		ms: 1000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ms
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut sink := &Sink{}
+	h.add_timer(7, 1020, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	h.add_timer(7, 1050, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	assert h.timers.index_len == 1
+	clock.set(1020)
+	assert h.poll_once(0)! == 0
+	assert sink.ids.len == 0, 'expected the replaced timer not to fire at its old deadline, got ${sink.ids}'
+	clock.set(1050)
+	assert h.poll_once(0)! == 1
+	assert sink.ids == [u64(7)]
+}
+
 fn test_removing_a_middle_timer_preserves_the_heap() ! {
 	mut clock := &Clock{
 		ms: 1000
