@@ -499,9 +499,7 @@ fn (mut h Hub) flush_loop_writes() {
 	h.loop_dirty.clear()
 	for id in h.loop_dirty_taken {
 		mut c := h.conns[id] or { continue }
-		c.lock.lock()
 		c.loop_queued = false
-		c.lock.unlock()
 		h.flush(mut c)
 	}
 }
