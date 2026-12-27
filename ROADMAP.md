@@ -1,8 +1,8 @@
 # vix — Roadmap
 
-`v0.1.0` is released; `v0.2.0` is prepared. Phases 0–18 and 20–22 are complete except the open
-items below; the detailed history lives in `CHANGELOG.md` and `SPECIFICATION.md`. Phase 19
-stays a library over `vix.pool`.
+`v0.4.0` is prepared; `v0.1.0`–`v0.3.1` are released. Phases 0–18 and 20–22 are complete
+except the open items below; the detailed history lives in `CHANGELOG.md` and
+`SPECIFICATION.md`. Phase 19 stays a library over `vix.pool`.
 
 Decisions are `D*`, measured facts `E*` in `SPECIFICATION.md`. Gate: `v make.vsh check` plus
 the example build; a regression over 20% in a benchmark blocks the change.

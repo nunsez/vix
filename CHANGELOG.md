@@ -7,59 +7,71 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-27
 
 ### Added
 
-- **`vix.jsondoc` reuses a document across requests.** `Doc.parse` fills an existing document
-  and keeps its buffers, `Doc.encode_append` writes the JSON into a caller's byte buffer
-  instead of returning a new string, and `Doc.reset` clears the document while keeping the
-  capacities. `Doc` implements the scratch contract, so one slot per concurrent request can be
-  registered with `App.scratch`; after the first request, parse and encode allocate nothing.
-- **Middleware factories receive the application.** `vix.Middleware` is now a factory
-  `fn (app &App) Layer` called once at registration by `App.use`, `Group.use`, `Router.pipeline`
-  and route middleware. `vix.Layer` is the handler wrapper `fn (next Handler) Handler`;
+- **`vix.jsondoc` reuses a document across requests.** `Doc.parse` reuses buffers,
+  `Doc.encode_append` writes into a caller's buffer, and `Doc.reset` keeps capacities. `Doc`
+  implements the scratch contract; after warmup parse and encode allocate nothing.
+- **Native TLS in `viper`.** `viper.Options.tls_cert`/`tls_key` enable TLS 1.2/1.3 with AEAD
+  suites; Linux uses kTLS when available (`VIX_NO_KTLS=1` disables it). `takeover`, `detach`,
+  `rt.serve`, WebSocket and SSE work over TLS through `hub.Codec`, `hub.CodecProvider`,
+  `vix.ConnReleaser` and `Ctx.serving_loop()`.
+- **`vix.hub.Pool` spreads connections over several loops.** `hub.new_pool(opts)` creates
+  `HubOpts.workers` loops; `App.hub` returns `&hub.Pool`. `ws.new(handler)` uses the serving
+  loop, `ws.new_on(pool, handler)` names a pool explicitly, and `ws.broadcast`/`sse.attach`
+  take `&hub.Pool`. `viper` shares the application's pool loops.
+- **Middleware factories receive the application.** `vix.Middleware` is `fn (app &App) Layer`;
   `vix.middleware(layer)` wraps a stateless layer, `vix.before` returns a `Middleware`,
-  `vix.compose(chain, app, handler)` resolves factories once, and
-  `vix.compose_layers(chain, handler)` composes already resolved layers without an application.
-  Existing raw middleware functions must be wrapped with `vix.middleware(...)`, and `compose`
-  takes the application. A standalone `new_router()` has no application: stateless layers work
-  there, while app-aware factories such as gzip require an `App`-owned router.
-- **`vix.middleware.gzip` reuses its compressor.** `gzip.new(level: 6)` registers a per-request
-  compressor slot through `App.scratch` inside its middleware factory, accepts a DEFLATE level
-  from 0 to 9, and writes the compressed body into the response's reusable buffer. The call is
-  `app.use(gzip.new())`; the app is supplied by the framework at registration.
-- **`Request.body_i64`.** Parses the request body strictly as a signed 64-bit integer,
-  ignoring surrounding ASCII whitespace; a malformed or overflowing body is a `400
-  invalid_body`. A buffered body is parsed in place and a streamed one is scanned under the
-  body limit.
-- **Fixed-width typed accessors and `form_str`.** `query_i32`, `query_i64`, `query_u32`,
-  `query_u64`, `query_f32`, `query_f64`, `param_i32`, `param_i64`, `param_u32`, `param_u64`,
-  `param_f32`, `param_f64`, `form_i32`, `form_i64`, `form_u32`, `form_u64`, `form_f32` and
-  `form_f64` return an `HttpError` (`invalid_query`, `invalid_path`, `invalid_form`) instead
-  of a plain error that rendered as a 500. `Request.form_str` is the permissive single-field
-  read, while `form_value` keeps an absent field (`none`) apart from an empty one (`some('')`).
+  `compose(chain, app, handler)` resolves once, and `compose_layers(chain, handler)` composes
+  resolved layers. Raw middleware functions need `vix.middleware(...)`; app-aware factories
+  such as gzip need an `App`-owned router.
+- **`vix.middleware.gzip` reuses its compressor.** `gzip.new()` registers per-request scratch
+  through `App.scratch`, accepts level 0-9, and compresses through `compress_gzip_into` into
+  the response buffer. `GzipOpts.scratch_buffer_max` caps the retained `Bytes` output buffer
+  (zero unbounded, negative rejected).
+- **`Request.body_i64`.** Strict signed 64-bit body parse; malformed or overflowing input is
+  `400 invalid_body`.
+- **Fixed-width typed accessors and `form_str`.** `query_i32`/`query_i64` and matching
+  `param_*`/`form_*` accessors return an `HttpError` and replace `query_int`, `param_int` and
+  `form_int`. `form_str` reads one field permissively; `form_value` still distinguishes absent
+  from empty.
 
 ### Changed
 
-- **`Limits.max_concurrent` is removed.** For `viper` the worker pool is the concurrency bound;
-  `adapter/fast` and in-process `serve` have no core limit, so an application that needs load
-  shedding adds middleware.
-- **Shutdown drains by ownership, not a core request counter.** `InflightCounter` is removed;
-  the request path keeps no counter, mutex or RMW, only the `stopping` check. Each transport
-  owns its request and connection tasks and joins them during shutdown. Direct in-process
-  `serve`/`serve_into` calls are caller-owned and not tracked by `App.stop`.
-- **`Server.shutdown` takes the remaining deadline and reports a timeout.** The signature is
-  `shutdown(timeout time.Duration) !`; it stops accepting, waits for every request handler and
-  connection task it owns, and returns success only when quiescent. An expired deadline returns
-  an error and leaves live task memory allocated for `-gc none -prealloc` safety.
+- **Transport constructors take the listener address; `App.run` takes one or more servers.**
+  `viper.Options.addr` and `fast.Options.addr` are required; `App.listen`/`Options.addr` no
+  longer feed either transport. `App.run(servers ...Server)` launches plain and TLS listeners
+  together.
+- **`viper` accepts on worker loops on Linux.** Each worker binds its own `SO_REUSEPORT`
+  listener with a 4096-entry backlog; accepted sockets are non-blocking, close-on-exec and
+  `TCP_NODELAY`. macOS and the BSDs keep the accept loop.
+- **`viper.Options.max_conns` is opt-in.** Zero means unlimited and skips the connection
+  counter; a positive value enforces the limit with 503.
+- **Per-lane request scratch.** `ScratchStore` replaces the process-wide leased pool; each
+  adapter lane owns one store, so the request path takes no lock.
+- **`Limits.max_concurrent` is removed.** The `viper` worker pool is the concurrency bound;
+  other transports use middleware for load shedding.
+- **Shutdown drains by ownership.** `InflightCounter` is removed; each transport joins its own
+  request and connection tasks. Direct `serve`/`serve_into` calls are not tracked by `App.stop`.
+- **`Server.shutdown` takes a deadline and reports a timeout.** Signature is
+  `shutdown(timeout time.Duration) !`; it returns success only when quiescent.
+- **Header-handling middleware avoids copies.** CORS, request-id and gzip scan headers in place
+  instead of copying values they inspect or echo.
+- **Hub timer index and loop writes.** Timers use an open-addressing table instead of a map,
+  and loop-owned writes flush without `Client.lock`.
 
 ### Fixed
 
-- **Default worker count respects the process affinity mask.** On Linux a zero worker count
-  now resolves from `sched_getaffinity`, so `taskset` and a container cpuset do not
-  oversubscribe the allowed CPUs; `App.run` resolves the count once for the hub pool and the
-  adapter.
+- **Default worker count respects the process affinity mask.** Linux resolves it from
+  `sched_getaffinity`, other platforms from `runtime.nr_cpus()`; counts above `max_workers` are
+  rejected.
+- **`viper` connection ids no longer collide with hub client ids on a shared loop.**
+- **`viper` releases connection memory under `-prealloc`.** Accepted `net.TcpConn` objects and
+  peer addresses are freed on close or recycle.
+- **The hub default clock reads UTC.** This avoids the `localtime_r` lock under concurrent
+  workers; deadlines remain epoch milliseconds.
 
 ## [0.3.1] - 2026-12-19
 
