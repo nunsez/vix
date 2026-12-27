@@ -10,7 +10,7 @@ non-obvious choice has a decision id (`D*`) and every measured fact has a fact i
 
 ## Requirements
 
-- V 0.5.3, commit `e205066a` or newer (`v version`). vix builds and runs on the ordinary
+- V 0.5.3, commit `b95e3f08f` or newer (`v version`). vix builds and runs on the ordinary
   heap; a `-prealloc` build fails at compile time (D234).
 - No dependencies. The root module imports only the V standard library; `adapter/fast`
   imports `fasthttp` and nothing else. A new dependency needs a decision in

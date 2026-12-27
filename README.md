@@ -18,7 +18,7 @@ vix is designed around a few ideas:
 
 ## Install
 
-V 0.5.3 (`e205066a` or newer), and nothing else: the core and `vix.viper` import only the V
+V 0.5.3 (`b95e3f08f` or newer), and nothing else: the core and `vix.viper` import only the V
 standard library, and the optional `fasthttp` adapter imports `fasthttp` and no other module.
 
 ```sh
