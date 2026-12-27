@@ -26,7 +26,7 @@ import time
 // has returned or will return without accepting another connection. If the
 // timeout expires first, it returns an error; it must then leave every object a
 // live task can still touch allocated, because freeing it would be a use-after-free
-// under `-gc none -prealloc`. A second or concurrent call is safe: each caller
+// under `-gc none`. A second or concurrent call is safe: each caller
 // waits for the same quiescence with its own timeout, and a call after quiescence
 // returns success. A call before `run` is remembered, so a later `run` returns
 // without serving.

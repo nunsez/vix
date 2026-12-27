@@ -9,6 +9,11 @@ the example build; a regression over 20% in a benchmark blocks the change.
 
 ## Open work
 
+### Phase 23 — Heap-only request path and lane buffers
+
+- [x] **23.1 Remove `-prealloc` and pool `viper` buffers** — D234, D235, E232–E236.
+  Done when the gate and example build are green and the 60 s soak passes.
+
 ### Phase 2 — deferred
 
 - [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.

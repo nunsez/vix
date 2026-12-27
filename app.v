@@ -88,11 +88,21 @@ mut:
 	next_detached  u64 // the id of the last registration, guarded by detached_mu
 }
 
+// require_no_prealloc rejects the V `-prealloc` flag at compile time. The flag
+// makes V hand out preallocated blocks that cannot be released by the framework's
+// explicit release paths, so vix does not support it.
+fn require_no_prealloc() {
+	$if prealloc {
+		$compile_error('vix: -prealloc is not supported; build without -prealloc')
+	}
+}
+
 // new returns an application whose handler state is the user's struct, reachable
 // from a handler as `ctx.app[T]()`. The pointer is stored and anchored by a
 // closure, so the garbage collector keeps the struct alive even when the caller
 // holds only the `App`; the struct itself must be `@[heap]`.
 pub fn new[A](app &A) &App {
+	require_no_prealloc()
 	mut a := &App{
 		user_state_ptr: voidptr(app)
 		router:         new_router()
@@ -440,6 +450,7 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 // shared hub thread starts, and an adapter that fails to run makes the others
 // shut down before the first error is returned.
 pub fn (mut a App) run(servers ...Server) ! {
+	require_no_prealloc()
 	if servers.len == 0 {
 		return vix_error('App.run requires at least one server')
 	}
@@ -841,9 +852,9 @@ fn (a &App) core_setup() Layer {
 			mut store := unsafe { &ScratchStore(nil) }
 			if a.scratch_factories.len > 0 {
 				store = raw.scratch
-				if isnil(store) || !store.enter(a.scratch_factories.len, true) {
+				if isnil(store) || !store.enter(a.scratch_factories.len) {
 					store = &ScratchStore{}
-					store.enter(a.scratch_factories.len, false)
+					store.enter(a.scratch_factories.len)
 				}
 				c.req.scratch_ptr = store
 			}
@@ -875,6 +886,7 @@ fn (a &App) core_setup() Layer {
 // sees the request and can add to the response.
 //
 pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
+	require_no_prealloc()
 	c.reset()
 	c.req.app_ptr = a
 	c.req.raw = raw
@@ -894,9 +906,6 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 	}
 	defer {
 		if msg := recover() {
-			$if prealloc {
-				c.heap.end()
-			}
 			a.panic_response(mut c, msg)
 		}
 	}
@@ -914,13 +923,6 @@ pub fn (a &App) serve_into(mut c Ctx, raw &RawRequest) {
 // the mark. A handler that took the connection away produced no response, so the
 // hook is skipped: there is nothing on the wire for it to rewrite.
 fn (a &App) finish(mut c Ctx) {
-	// A detached request switched to the ordinary heap and the transport frees the
-	// arena when this returns: the scope is closed here, on the thread that opened
-	// it, because this is the single path out of a request. A build without
-	// `-prealloc` has no arena and no scope.
-	$if prealloc {
-		c.heap.end()
-	}
 	if a.status_fns.len > 0 && c.resp.takeover == .none {
 		a.status_guarded(mut c)
 	}

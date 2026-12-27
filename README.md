@@ -679,8 +679,8 @@ the router.
 
 `0.4.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
 body, limits, shutdown and the in-process test client), the framework's own `viper` HTTP/1.1
-server with native TLS and the `fasthttp` adapter (serializer, file and stream responses, the
-request arena), eight middleware packages (logger, request ids, CORS, timeout, session, CSRF,
+server with native TLS and the `fasthttp` adapter (serializer, file and stream responses), eight
+middleware packages (logger, request ids, CORS, timeout, session, CSRF,
 auth, gzip), the `vix.jsondoc` document module, the `assets` plugin for static files, the worker
 pool and the long-lived-connection runtimes (`vix.rt`, `vix.hub` with its multi-loop pool and
 the `ws` and `sse` plugins) are implemented, and every example builds. `CHANGELOG.md` records

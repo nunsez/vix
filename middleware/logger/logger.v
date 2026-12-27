@@ -247,9 +247,7 @@ fn log_text_into(e &LogEntry, mut sb strings.Builder) {
 // a collector sees one schema.
 // The object is assembled field by field
 // rather than by encoding a struct: the struct encoder initializes a field cache on
-// its first call, and under `-prealloc` a first call inside a request puts that cache
-// in the request arena, which is freed with the response. Encoding a string does not
-// touch that cache.
+// its first call, and encoding a string does not touch that cache.
 //
 //	sink: logger.log_json, out: os.stdout()
 pub fn log_json(e &LogEntry, mut out io.Writer) {

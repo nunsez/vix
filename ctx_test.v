@@ -60,15 +60,58 @@ fn testsuite_begin() {
 }
 
 fn test_ctx_size() {
-	// The context is two named halves plus the detach scope: the request carries the
-	// borrowed data, the response carries the body and the header block, and the
-	// private scope is the allocation policy a detached request switched to. A new
-	// field has to be paid for here, and the halves must tile the context without
-	// padding. The parsed form pointer moved the budget from 384 to 392, the detach
-	// scope from 392 to 400, and the reusable response body buffer from 400 to 448.
-	assert sizeof(Ctx) <= 448
+	// The context is two named halves: the request carries the borrowed data and
+	// the response carries the body and the header block. A new field has to be
+	// paid for here, and the halves must tile the context without padding. The
+	// parsed form pointer moved the budget from 384 to 392, the reusable response
+	// body buffer from 400 to 448, and removing the heap scope took it to 440.
+	assert sizeof(Ctx) == 440
 	assert sizeof(Request) == 264
-	assert sizeof(Ctx) - sizeof(Request) - sizeof(Response) == 8
+	assert sizeof(Ctx) == sizeof(Request) + sizeof(Response)
+}
+
+// test_clear_after_response_drops_the_request_and_keeps_the_guard pins the
+// adapter contract: after a response is serialized the context keeps no body,
+// cached string, borrowed slice or raw pointer, while the expiry guard stays armed.
+fn test_clear_after_response_drops_the_request_and_keeps_the_guard() {
+	mut c := Ctx{}
+	c.req.raw = &RawRequest{}
+	c.req.method = .post
+	c.req.route = '/large'
+	c.req.cached_path = '/large?x=1'
+	c.req.cached_body = 'x'.repeat(4096)
+	c.req.params << ParamKV{
+		key:   'id'
+		value: '1'
+	}
+	c.req.headers << HeaderKV{
+		key:   'Host'
+		value: 'example.com'
+	}
+	c.req.state << StateKV{
+		key:   'user'
+		typ:   'User'
+		value: unsafe { nil }
+	}
+	c.resp.headers << 'X-Test: yes\r\n'.bytes()
+	c.resp.text('x'.repeat(4096))
+	c.resp.status = 201
+	c.resp.takeover = .detach
+	c.clear_after_response()
+	assert c.req.expired
+	assert isnil(c.req.raw)
+	assert c.req.method == .get
+	assert c.req.route == '' && c.req.cached_path == '' && c.req.cached_body == ''
+	assert c.req.params.len == 0 && c.req.headers.len == 0 && c.req.state.len == 0
+	assert c.resp.headers.len == 0 && c.resp.body_buf.len == 0
+	assert c.resp.status == 200 && c.resp.content_type == ''
+	assert c.resp.takeover == .none
+	body := c.resp.body
+	if body is Text {
+		assert body.value == ''
+	} else {
+		assert false, 'clear_after_response must reset the body to Text'
+	}
 }
 
 fn test_raw_request_size() {
@@ -768,9 +811,8 @@ fn test_raw_accessors_panic_after_the_request() {
 }
 
 // has_collector reports whether a GC-managed heap exists to measure: with
-// `-gc none` there is none, and with `-prealloc` the GC keeps its define but
-// nothing goes through the heap, so the allocation measurements below are
-// meaningless in both.
+// `-gc none` there is none, so the allocation measurements below are
+// meaningless there.
 fn has_collector() bool {
 	$if vgc ? {
 		return heap_is_accounted()

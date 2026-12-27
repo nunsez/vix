@@ -628,8 +628,8 @@ fn test_a_route_detaches_into_a_stream() {
 }
 
 // test_a_stream_survives_the_request_that_opened_it churns the worker's request
-// arena after the detach, then sends through the handle: under `-prealloc` the
-// stream outlives the request that created it and has to be outside that arena.
+// memory after the detach, then sends through the handle: the stream outlives
+// the request that created it.
 fn test_a_stream_survives_the_request_that_opened_it() {
 	app, addr, done := start_sse_churn()!
 	defer {

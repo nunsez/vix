@@ -1,5 +1,8 @@
 module viper
 
+#include <sys/socket.h>
+
+import hub
 import io
 import net
 import os
@@ -7,6 +10,15 @@ import strconv
 import sync.stdatomic
 import time
 import vix
+
+fn C.setsockopt(fd i32, level i32, opt i32, val voidptr, len u32) i32
+
+// set_small_send_buffer shrinks a socket's send buffer, so a backpressure test
+// reaches EAGAIN after a few writes instead of megabytes of payload.
+fn set_small_send_buffer(fd int, bytes int) {
+	mut size := bytes
+	C.setsockopt(fd, C.SOL_SOCKET, C.SO_SNDBUF, &size, u32(sizeof(int)))
+}
 
 // The socket tests run the transport as a client sees it: a server on a real
 // port, a client that writes bytes and reads the bytes that come back. They do
@@ -88,6 +100,18 @@ fn socket_app() !&vix.App {
 			}
 		})!
 		r.get('/detach', fn (mut c vix.Ctx) ! {
+			mut conn := c.detach()!
+			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbye'.bytes())!
+		})!
+		r.get('/take-dirty', fn (mut c vix.Ctx) ! {
+			_ = c.req.header_custom('X-Test')
+			c.resp.text('x'.repeat(64 * 1024))
+			mut conn := c.takeover()!
+			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nraw!'.bytes())!
+		})!
+		r.get('/detach-dirty', fn (mut c vix.Ctx) ! {
+			_ = c.req.header_custom('X-Test')
+			c.resp.text('x'.repeat(64 * 1024))
 			mut conn := c.detach()!
 			conn.write('HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbye'.bytes())!
 		})!
@@ -607,6 +631,91 @@ fn test_an_error_response_survives_backpressure() {
 	t.stop()!
 }
 
+// test_a_partial_flush_holds_the_output_lease_until_flushed drives a real
+// non-blocking socket with a tiny send buffer: a write that cannot finish keeps
+// the output lease, and the lease returns only after the peer drains the rest.
+fn test_a_partial_flush_holds_the_output_lease_until_flushed() {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	addr := listener.addr()!.str()
+	mut peer := net.dial_tcp(addr)!
+	mut server := listener.accept()!
+	defer {
+		peer.close() or {}
+		server.close() or {}
+		listener.close() or {}
+	}
+	set_small_send_buffer(server.handle, 4096)
+	net.set_blocking(server.handle, false) or {}
+	mut h := hub.new(hub.HubOpts{})!
+	defer {
+		h.unwatch(1) or {}
+		h.close()
+	}
+	h.watch(hub.Watch{
+		id:    1
+		fd:    server.handle
+		write: true
+	})!
+	mut s := &Server{
+		opts: Options{}.resolved()
+	}
+	mut w := &Worker{
+		srv:       s
+		read_pool: new_byte_pool()
+		out_pool:  new_byte_pool()
+	}
+	mut c := w.new_conn()
+	c.id = 1
+	c.fd = server.handle
+	w.acquire_out(mut c)
+	c.out << []u8{len: 64 * 1024}
+	done := w.flush(mut h, mut c)
+	assert !done, 'a 64 KiB write fit in a 4 KiB send buffer'
+	assert c.out_held, 'a partial flush released its output lease'
+	assert c.sent > 0 && c.sent < c.out.len
+	mut drained := []u8{len: 8192}
+	peer.set_read_timeout(2 * time.second)
+	for c.sent < c.out.len {
+		n := peer.read(mut drained)!
+		assert n > 0
+		if w.flush(mut h, mut c) {
+			break
+		}
+	}
+	assert !c.out_held, 'a completed flush still holds its output lease'
+	assert c.out.len == 0 && c.sent == 0
+}
+
+// test_takeover_and_detach_clear_the_request_context covers the upgrade paths
+// WebSocket and SSE use: a handler that built a large body and materialized
+// request headers before detaching or taking the connection leaves no response
+// body, borrowed slices or raw views behind on the recycled connection.
+fn test_takeover_and_detach_clear_the_request_context() {
+	for route in ['/take-dirty', '/detach-dirty'] {
+		app := socket_app()!
+		t := start_server(app, vix.Limits{}.resolved(), 1)!
+		mut c := open(t.server.bound_addr())!
+		c.write('GET ${route} HTTP/1.1\r\nHost: a\r\nX-Test: value\r\n\r\n')!
+		served := c.response(false)!
+		assert served.status() == 'HTTP/1.1 200 OK', served.head
+		expected := if route == '/take-dirty' { 'raw!' } else { 'bye' }
+		assert served.body == expected, served.body
+		time.sleep(10 * time.millisecond)
+		mut w := t.server.workers[0]
+		assert w.conns.len == 0, '${route} left its connection in the loop'
+		assert w.free.len >= 1, '${route} did not recycle its connection object'
+		conn := w.free[w.free.len - 1]
+		assert conn.ctx.resp.body is vix.Text
+		assert conn.ctx.resp.headers.len == 0 && conn.ctx.resp.body_buf.len == 0
+		assert conn.ctx.req.params.len == 0 && conn.ctx.req.headers.len == 0
+			&& conn.ctx.req.state.len == 0
+		assert conn.st.raw.method.len == 0 && conn.st.raw.path.len == 0
+			&& conn.st.raw.query.len == 0 && conn.st.raw.headers.len == 0
+		c.close()
+		t.stop()!
+	}
+}
+
 fn test_a_body_larger_than_the_read_buffer_is_served() {
 	app := socket_app()!
 	// The transport reads one default buffer at a time, so a body over it grows the
@@ -733,7 +842,7 @@ fn write_test_file() ! {
 fn test_a_file_body_is_sent_with_its_length() {
 	write_test_file()!
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	t := start_server(app, vix.Limits{}.resolved(), 1)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /file HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(false)!
@@ -741,6 +850,17 @@ fn test_a_file_body_is_sent_with_its_length() {
 	assert served.head.contains('Content-Length: 11'), served.head
 	assert served.head.contains('Accept-Ranges: bytes'), served.head
 	assert served.body == 'hello world', served.body
+	time.sleep(10 * time.millisecond)
+	mut w := t.server.workers[0]
+	assert w.conns.len == 1
+	for id in w.conns.keys() {
+		conn := w.conns[id] or { continue }
+		assert !conn.read_held && !conn.out_held
+		assert conn.ctx.resp.body is vix.Text
+		assert conn.ctx.resp.headers.len == 0 && conn.ctx.resp.body_buf.len == 0
+		assert conn.ctx.req.params.len == 0 && conn.ctx.req.headers.len == 0
+			&& conn.ctx.req.state.len == 0
+	}
 	// A file response leaves the connection in the loop, so the next request on it
 	// is served as usual.
 	c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
@@ -831,12 +951,14 @@ fn test_a_missing_file_is_a_500() {
 
 fn test_a_stream_body_is_chunked() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	t := start_server(app, vix.Limits{}.resolved(), 1)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /stream HTTP/1.1\r\nHost: a\r\n\r\n')!
 	raw := c.read_to_end()
 	assert raw.contains('Transfer-Encoding: chunked'), raw
 	assert raw.contains('\r\n\r\n3\r\none\r\n3\r\ntwo\r\n5\r\nthree\r\n0\r\n\r\n'), raw
+	time.sleep(10 * time.millisecond)
+	assert t.server.workers[0].conns.len == 0, 'a closed stream connection was not recycled'
 	c.close()
 	t.stop()!
 }
@@ -856,7 +978,7 @@ fn test_a_head_stream_does_not_leave_the_request_in_the_buffer() {
 
 fn test_a_taken_connection_is_written_by_the_handler() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	t := start_server(app, vix.Limits{}.resolved(), 1)!
 	mut c := open(t.server.bound_addr())!
 	c.write('GET /take HTTP/1.1\r\nHost: a\r\n\r\n')!
 	// The transport writes no response of its own: every byte here is the handler's.
@@ -864,13 +986,15 @@ fn test_a_taken_connection_is_written_by_the_handler() {
 	assert served.status() == 'HTTP/1.1 200 OK', served.head
 	assert served.body == 'raw!', served.body
 	assert c.eof(), 'a takeover closes the connection when the handler returns'
+	time.sleep(10 * time.millisecond)
+	assert t.server.workers[0].conns.len == 0, 'a taken connection stayed in the loop'
 	c.close()
 	t.stop()!
 }
 
 fn test_a_detached_connection_stays_open() {
 	app := socket_app()!
-	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	t := start_server(app, vix.Limits{}.resolved(), 1)!
 	mut c := open(t.server.bound_addr())!
 	c.conn.set_read_timeout(200 * time.millisecond)
 	c.write('GET /detach HTTP/1.1\r\nHost: a\r\n\r\n')!
@@ -880,6 +1004,8 @@ fn test_a_detached_connection_stays_open() {
 	// transport neither writes nor closes it: the client sees a connection that
 	// stays open instead of an end of stream.
 	assert !c.eof(), 'a detached connection was closed by the transport'
+	time.sleep(10 * time.millisecond)
+	assert t.server.workers[0].conns.len == 0, 'a detached connection stayed in the loop'
 	c.close()
 	t.stop()!
 }
@@ -912,6 +1038,64 @@ fn test_a_soak_reuses_the_buffers_of_finished_connections() {
 	// reused them instead of allocating again.
 	made := t.server.workers[0].made
 	assert made <= conns, 'the soak allocated ${made} connection objects for ${conns} at a time'
+	t.stop()!
+}
+
+// test_an_idle_connection_releases_its_buffers pins the lending contract: once a
+// keep-alive request is answered and the peer is idle, the connection holds no
+// read, output or scratch buffer; the lane pool owns them.
+fn test_an_idle_connection_releases_its_buffers() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 1, max_conns: 8)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
+	ok_hello(c.response(false)!)!
+	time.sleep(10 * time.millisecond)
+	mut w := t.server.workers[0]
+	assert w.conns.len == 1
+	for id in w.conns.keys() {
+		conn := w.conns[id] or { continue }
+		assert !conn.read_held, 'an idle connection still holds a read buffer'
+		assert !conn.out_held, 'an idle connection still holds an output buffer'
+		assert conn.read.len == 0 && conn.out.len == 0
+		assert conn.filled == 0 && conn.sent == 0
+		assert conn.ctx.resp.headers.len == 0 && conn.ctx.resp.body_buf.len == 0
+		body := conn.ctx.resp.body
+		if body is vix.Text {
+			assert body.value == '', 'an idle connection retained the previous body'
+		} else {
+			assert false, 'clear_after_response must reset the body to Text'
+		}
+	}
+	c.close()
+	t.stop()!
+}
+
+// test_a_partial_request_keeps_its_read_buffer_until_complete checks that a
+// connection mid-request keeps the read lease, then returns it once the request
+// is answered and the connection is idle again.
+fn test_a_partial_request_keeps_its_read_buffer_until_complete() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 1, max_conns: 8)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /hello HTTP/1.1\r\nHost: a')!
+	time.sleep(10 * time.millisecond)
+	mut w := t.server.workers[0]
+	assert w.conns.len == 1
+	for id in w.conns.keys() {
+		conn := w.conns[id] or { continue }
+		assert conn.read_held, 'a partial request dropped its read buffer'
+		assert conn.filled > 0
+	}
+	c.write('\r\n\r\n')!
+	ok_hello(c.response(false)!)!
+	time.sleep(10 * time.millisecond)
+	for id in w.conns.keys() {
+		conn := w.conns[id] or { continue }
+		assert !conn.read_held && !conn.out_held
+		assert conn.filled == 0 && conn.sent == 0
+	}
+	c.close()
 	t.stop()!
 }
 

@@ -10,8 +10,8 @@ non-obvious choice has a decision id (`D*`) and every measured fact has a fact i
 
 ## Requirements
 
-- V 0.5.3, commit `e205066a` or newer (`v version`): `Ctx.detach` uses the prealloc heap
-  scope added after the earlier 0.5.3 snapshot.
+- V 0.5.3, commit `e205066a` or newer (`v version`). vix builds and runs on the ordinary
+  heap; a `-prealloc` build fails at compile time (D234).
 - No dependencies. The root module imports only the V standard library; `adapter/fast`
   imports `fasthttp` and nothing else. A new dependency needs a decision in
   `SPECIFICATION.md` first.
@@ -29,11 +29,10 @@ that order; the flows are listed by `v make.vsh help`. `no-thread-state` fails o
 `@[thread_local]` and `-enable-globals` in the tree: request state belongs to a request or an
 application value, never to the thread that happens to run it (D65).
 
-A test that needs a compilation mode declares it on the file, as V's own suite does: a
-`// vtest vflags: -prealloc` line makes the runner add the flag for that file only. The gate
-does not run the suite in other modes. A test that measures allocations asks the heap whether
-it is accounted at all: `-gc none` and `-prealloc` report 0 bytes (E85), so the measurement
-would be a false pass and the test skips instead.
+A test that needs a compilation mode declares it on the file, as V's own suite does; the gate
+runs the default mode and does not run the suite in other modes. A test that measures
+allocations asks the heap whether it is accounted at all: `-gc none` reports 0 bytes (E85), so
+the measurement would be a false pass and the test skips instead.
 
 `v test .` is recursive and already covers `adapter/`, `middleware/`, `examples/` and
 `benchmarks/`. Do not write `v test ./...` — V does not accept it.

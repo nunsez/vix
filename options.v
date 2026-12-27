@@ -59,9 +59,8 @@ const max_workers = 4096
 // serialized, a worker drops the buffer when its capacity is above the limit, so
 // one large answer does not stay resident on every connection or worker forever.
 // Zero resolves to 256 KiB; a negative value fails `App.run`. The field has no
-// environment variable, and it does nothing under `-prealloc`, where the buffer
-// lives in the request arena. A producer that knows the body size can reserve it
-// with `out.ensure_cap` inside the producer, which works per route in both builds.
+// environment variable. A producer that knows the body size can reserve it with
+// `out.ensure_cap` inside the producer, which works per route.
 @[params]
 pub struct Options {
 pub mut:

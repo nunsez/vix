@@ -105,12 +105,10 @@ fn new_tls_config(cert_path string, key_path string) !&TlsConfig {
 		}
 		return error('${err_prefix}${message}')
 	}
-	mut scope := vheap.begin()
 	cfg := &TlsConfig{
 		raw:  raw
 		refs: 1
 	}
-	scope.end()
 	return cfg
 }
 
@@ -171,14 +169,12 @@ fn new_tls_conn(config &TlsConfig, fd int, read_buffer int) !&TlsConn {
 	} else {
 		read_buffer
 	}
-	mut scope := vheap.begin()
 	mut t := &TlsConn{
 		config:      config
 		fd:          fd
 		read_ahead:  read_ahead
 		handshaking: true
 	}
-	scope.end()
 	C.vix_tls_ssl_ctx_init(&t.ssl)
 	t.ssl_ready = true
 	if C.vix_tls_ssl_setup(&t.ssl, config.raw) != 0 {
@@ -234,9 +230,7 @@ fn (mut t TlsConn) after_handshake() bool {
 fn (mut t TlsConn) fallback_after_handshake() {
 	C.vix_tls_wipe_secrets(&t.secrets)
 	if t.inbuf.len == 0 {
-		mut scope := vheap.begin()
 		t.inbuf = []u8{len: t.read_ahead}
-		scope.end()
 	}
 	C.vix_tls_bio_set_buf(&t.bio, t.inbuf.data, u64(t.inbuf.len))
 }

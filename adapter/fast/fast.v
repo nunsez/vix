@@ -71,9 +71,8 @@ struct Endpoint {
 struct Worker {
 mut:
 	raw vix.RawRequest
-	// scratch is the request scratch the kit owns — the response header block, the
-	// three request slices and the file-path buffer — so the adapter only
-	// decides when to seed and store it.
+	// scratch is the request scratch the kit owns — the response header block and
+	// the three request slices — so the adapter only decides when to seed and store it.
 	scratch kit.Worker
 	// scratch_store is the worker's reusable request scratch, handed to every
 	// request this worker serves through the raw request.
@@ -179,16 +178,7 @@ fn peer_addr(fd int) string {
 // run builds the fasthttp server from the resolved options and blocks until it
 // stops. The application reaches the request handler through `user_data`, because
 // a fasthttp handler is a plain function and cannot capture a pointer.
-//
-// A `-prealloc` build is refused on the kqueue backend, which hands the append
-// handler a fresh output buffer per request and opens no request scope, so that
-// buffer is never reclaimed. A default build or the Linux backend is unaffected.
 fn (mut f Fast) run(app &vix.App, opts vix.Options) ! {
-	$if prealloc {
-		$if macos || freebsd || openbsd || netbsd {
-			return error('vix/fast: -prealloc needs a persistent per-connection write buffer, which the kqueue backend does not have; build without -prealloc on this platform')
-		}
-	}
 	host, port := parse_addr(f.opts.addr)!
 	endpoint := &Endpoint{
 		app:             app
@@ -302,12 +292,6 @@ fn (mut f Fast) shutdown(timeout time.Duration) ! {
 // reused `RawRequest`, serves it through the application and writes the response
 // into the connection's output buffer. A `File` and a `Stream` body need the
 // response control and the connection, so each has its own writer.
-//
-// Under `-prealloc` the whole request runs inside one `prealloc_scope` arena: the
-// context, the params, the materialized headers and the encoded body come from a
-// bump pointer and are freed together after the response is written. The arena is
-// left before the response is serialized, so the connection buffer grows on the
-// normal heap instead of in the scope that is about to be freed.
 fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ctl fasthttp.ResponseControl) fasthttp.Step {
 	endpoint := unsafe { &Endpoint(req.user_data) }
 	mut w := unsafe { &Worker(worker) }
@@ -320,8 +304,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	date := w.date.refresh()
 	conn := w.conn_for(req.client_conn_fd)
 	// The mapping allocates nothing — it borrows the transport's bytes and decodes a
-	// chunked body in place — so it runs before the arena opens, which keeps the
-	// rejection below on the normal heap.
+	// chunked body in place.
 	map_request(mut w.raw, req, conn) or {
 		mut bad := vix.Ctx{}
 		bad.resp.status = 400
@@ -329,23 +312,18 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		kit.write_response_dated(mut out, &bad, w.raw.method, date)
 		return .done
 	}
-	arena := kit.arena_begin()
-	// The peer lookup allocates the string `net` renders, so it runs inside the arena:
-	// under `-prealloc` an allocation outside the scope is never reclaimed, and a
-	// per-request leak is the one thing the arena exists to prevent.
 	if endpoint.resolve_peer {
 		w.raw.remote_addr = peer_addr(req.client_conn_fd)
 	}
 	mut ctx := vix.Ctx{}
 	// The header block and the request slices come from the worker, so a fresh
-	// context allocates neither. Under `-prealloc` the kit seeds nothing, because
-	// an array grown inside the scope dies with the request.
+	// context allocates neither.
 	w.scratch.seed(mut ctx)
 	w.raw.scratch = &w.scratch_store
 	endpoint.app.serve_into(mut ctx, &w.raw)
 	w.scratch.store(&ctx)
-	// The address lives in the arena, so the reused request drops it before the
-	// scope is freed and the next request starts from a clean field.
+	// The reused request drops the address so the next request starts from a clean
+	// field.
 	w.raw.remote_addr = ''
 	served := &ctx
 	mode := served.resp.takeover_mode()
@@ -354,9 +332,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		// connection buffer stays empty and the serializer never runs. A takeover
 		// ends the connection, which the reactor closes once this handler returns; a
 		// detach hands it to whoever the handler chose, so the reactor gives the
-		// descriptor up and the worker must not reuse the wrapper. The arena is freed
-		// in both modes, so a detached handler has to copy anything it keeps.
-		kit.arena_leave(arena)
+		// descriptor up and the worker must not reuse the wrapper.
 		ctl.takeover_mode = if mode == .detach { .manual } else { .reusable }
 		ctl.should_close = mode == .takeover
 		// The wrapper does not survive the request in either mode: a detached handler
@@ -364,38 +340,25 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 		// hand to a new connection, which must not inherit the wrapper's state.
 		w.conn = unsafe { nil }
 		w.raw.conn = vix.Conn(unsafe { nil })
-		kit.arena_free_after(arena)
 		return .done
 	}
 	match served.resp.body {
 		vix.File {
-			// The reactor opens the file after this function returns, so a path that
-			// lives in the arena is copied into the worker buffer before the scope is
-			// freed.
-			kit.arena_leave(arena)
-			path := w.scratch.stable_path(arena, served.resp.body.path)
-			write_file(mut out, served, &w.raw, mut ctl, path, date)
+			write_file(mut out, served, &w.raw, mut ctl, served.resp.body.path, date)
 			if ctl.takeover_mode != .none {
 				w.conn = unsafe { nil }
 				w.raw.conn = vix.Conn(unsafe { nil })
 			}
-			kit.arena_free_after(arena)
 		}
 		vix.Stream {
-			// The writer leaves the arena itself when it appends a head to the
-			// connection buffer and keeps it current while a takeover producer runs,
-			// so the producer's allocations are freed with the request.
-			write_stream(mut out, served, w.raw.method, req, mut ctl, arena, date)
+			write_stream(mut out, served, w.raw.method, req, mut ctl, date)
 			if ctl.takeover_mode != .none {
 				w.conn = unsafe { nil }
 				w.raw.conn = vix.Conn(unsafe { nil })
 			}
-			kit.arena_end(arena)
 		}
 		vix.Text, vix.Bytes {
-			kit.arena_leave(arena)
 			kit.write_response_dated(mut out, served, w.raw.method, date)
-			kit.arena_free_after(arena)
 		}
 	}
 	return .done

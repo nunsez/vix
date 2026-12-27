@@ -17,7 +17,6 @@ import wire
 // keep-alive pipelined connection to a `viper` server in a child process.
 //
 //	v -prod run benchmarks/html_render.v
-//	v -prod -prealloc run benchmarks/html_render.v
 //
 // The server runs in a child process, so CPU, heap and RSS belong to the server
 // alone and the benchmark's own client allocations cannot leak into the memory
@@ -192,7 +191,7 @@ fn append_decimal(mut out []u8, n int) {
 // render_html_bytes renders the same page directly into the response buffer.
 fn render_html_bytes(mut out []u8, spec PageSpec) {
 	// The producer knows the page size, so it reserves the buffer once instead
-	// of growing from zero on every request under `-prealloc`.
+	// of growing from zero on every request.
 	out.ensure_cap(spec.expected_len)
 	append_str(mut out, page_header)
 	for i in 0 .. spec.sections {
@@ -321,11 +320,7 @@ fn rss_kb() i64 {
 
 // allocator_name reports which allocator this binary was built with.
 fn allocator_name() string {
-	$if prealloc {
-		return '-prealloc'
-	} $else {
-		return 'gc'
-	}
+	return 'gc'
 }
 
 // http_get_body makes a one-shot `Connection: close` request and returns the body.

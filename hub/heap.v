@@ -2,10 +2,6 @@ module hub
 
 import vix.internal.heap as vheap
 
-fn heap_scope() vheap.HeapScope {
-	return vheap.begin()
-}
-
 fn grow_heap[T](mut buf []T, needed int) {
 	vheap.grow(mut buf, needed)
 }

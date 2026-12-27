@@ -216,7 +216,7 @@ fn bench_bytes_stream(label string, app &vix.App, mut reader StreamReader, raw &
 
 // bench_bytes prints the bytes one request allocates. `gc_heap_usage().total_bytes`
 // is cumulative, so its delta over the loop is the allocation. A build that does
-// not account the heap (`-gc none`, `-prealloc`) reports zero and the row is
+// not account the heap (`-gc none`) reports zero and the row is
 // skipped instead of passed by construction (E85).
 fn bench_bytes(label string, app &vix.App, raw &vix.RawRequest, mut ctx vix.Ctx) {
 	if gc_heap_usage().total_bytes == 0 {

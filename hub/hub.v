@@ -151,9 +151,7 @@ pub fn new(opts HubOpts) !&Hub {
 		return err
 	}
 	// The loop's state is referenced by detached connections and by the hub
-	// itself; allocate it on the ordinary heap so a GC build traces it instead
-	// of losing it behind an arena that the collector does not scan.
-	mut scope := heap_scope()
+	// itself, so it lives on the ordinary heap for the GC to trace.
 	h := &Hub{
 		opts:       resolved
 		user_data:  resolved.user_data
@@ -162,7 +160,6 @@ pub fn new(opts HubOpts) !&Hub {
 		wake_write: pipe.write_fd
 		events:     []Event{cap: hub_max_events}
 	}
-	scope.end()
 	h.wake_nonblocking() or {
 		h.close()
 		return err
@@ -372,10 +369,8 @@ pub fn (mut h Hub) watch(w Watch) ! {
 		return error('hub: registration ${w.id} is already used')
 	}
 	h.backend.add(w.fd, w.read, w.write)!
-	mut scope := heap_scope()
 	h.watches[w.fd] = w
 	h.ids[w.id] = w.fd
-	scope.end()
 }
 
 // unwatch removes a registration and its descriptor from the loop. An unknown id
@@ -384,10 +379,8 @@ pub fn (mut h Hub) watch(w Watch) ! {
 // is not an error, so a close path can unwatch unconditionally.
 pub fn (mut h Hub) unwatch(id u64) ! {
 	fd := h.ids[id] or { return }
-	mut scope := heap_scope()
 	h.watches.delete(fd)
 	h.ids.delete(id)
-	scope.end()
 	// Delete the maps before the backend: the descriptor may already be closed
 	// by another owner that took the connection over, and a failed backend delete
 	// must not leave a stale registration behind for the next connection to reuse.
@@ -399,22 +392,18 @@ pub fn (mut h Hub) unwatch(id u64) ! {
 // is identified by id: adding one with an id already pending replaces the old
 // timer. `remove_timer` cancels a pending timer.
 pub fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
-	mut scope := heap_scope()
 	h.timers.push(Timer{
 		deadline: deadline
 		id:       id
 		cb:       cb
 	})
-	scope.end()
 }
 
 // remove_timer cancels the pending timer with `id`, if any. A callback that is
 // already running cannot be stopped; a connection that ends removes its timer
 // before the deadline so the heap does not keep an entry for it.
 pub fn (mut h Hub) remove_timer(id u64) {
-	mut scope := heap_scope()
 	h.timers.remove(id)
-	scope.end()
 }
 
 // wait_ms is the backend timeout: the caller's bound, narrowed to the nearest
@@ -445,9 +434,7 @@ fn (mut h Hub) fire_timers() int {
 		if entry.deadline > now {
 			break
 		}
-		mut scope := heap_scope()
 		due := h.timers.pop()
-		scope.end()
 		if !isnil(due.cb) {
 			due.cb(mut h, due.id)
 		}
@@ -493,9 +480,7 @@ fn (mut h Hub) flush_loop_writes() {
 		return
 	}
 	h.loop_dirty_taken.clear()
-	mut scope := heap_scope()
 	h.loop_dirty_taken << h.loop_dirty
-	scope.end()
 	h.loop_dirty.clear()
 	for id in h.loop_dirty_taken {
 		mut c := h.conns[id] or { continue }
@@ -524,8 +509,8 @@ fn (mut h Hub) drain_pipe() {
 		return
 	}
 	// The loop thread drains the pipe on every wake. `os.fd_read` allocates a
-	// 256-byte buffer per call and returns it as a string, which under `-prealloc`
-	// is a permanent leak per wake; a stack buffer keeps the drain allocation-free.
+	// 256-byte buffer per call and returns it as a string; a stack buffer keeps the
+	// drain allocation-free.
 	h.wake_lock.lock()
 	mut buf := [256]u8{}
 	for {
@@ -586,9 +571,7 @@ pub fn (mut h Hub) close() {
 		}
 		h.release_client(mut c)
 	}
-	mut scope := heap_scope()
 	h.conns.clear()
-	scope.end()
 	for buf in h.free_bufs {
 		free_heap(buf)
 	}

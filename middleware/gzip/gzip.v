@@ -18,8 +18,7 @@ pub:
 	// 9 (most effort), with the same meaning as zlib's. Six is the default.
 	level int = 6
 	// scratch_buffer_max limits the capacity of the per-lane output buffer kept
-	// for a Bytes body between requests. Zero keeps it unbounded. Under
-	// -prealloc the output is request-scoped and the limit does nothing.
+	// for a Bytes body between requests. Zero keeps it unbounded.
 	scratch_buffer_max int
 }
 
@@ -32,9 +31,8 @@ mut:
 	compressor         &deflate.Compressor = unsafe { nil }
 	scratch_buffer_max int
 	// out is the reusable output buffer for a Bytes body, whose uncompressed
-	// bytes already occupy body_buf and cannot be overwritten in place. The
-	// default build swaps it with body_buf after compression; under -prealloc
-	// body_buf is arena-owned, so a request-scoped buffer is used instead.
+	// bytes already occupy body_buf and cannot be overwritten in place. It is
+	// swapped with body_buf after compression.
 	out []u8
 }
 
@@ -61,8 +59,7 @@ fn (mut s CompressorScratch) reset() {
 // there: the DEFLATE tables are reused across requests, one slot per concurrent
 // request. `level` selects the DEFLATE compression level from 0 to 9 and defaults
 // to 6. `scratch_buffer_max` caps the per-lane Bytes output buffer kept between
-// requests; zero leaves it unbounded, and under `-prealloc` the output is
-// request-scoped so the limit does nothing.
+// requests; zero leaves it unbounded.
 //
 // A body shorter than 256 bytes is not compressed, because gzip would make it
 // larger. Only a compressible content type (`text/*`, JSON, JavaScript, XML,
@@ -146,22 +143,14 @@ fn compress_response(mut c vix.Ctx, key vix.ScratchKey) ! {
 		}
 		vix.Bytes {
 			// The uncompressed bytes occupy body_buf, so compress into another
-			// buffer. The default build swaps it with the scratch buffer, keeping
-			// both allocations for the next request; under -prealloc body_buf is
-			// arena-owned, so the output is a request-scoped buffer too and the
-			// scratch keeps no slice that could outlive the arena.
-			$if prealloc {
-				mut out := []u8{}
-				scratch.compressor.compress_gzip_into(c.resp.body_buf, mut out) or { return }
-				c.resp.body_buf = out
-			} $else {
-				scratch.compressor.compress_gzip_into(c.resp.body_buf, mut scratch.out) or {
-					return
-				}
-				old := c.resp.body_buf
-				c.resp.body_buf = scratch.out
-				scratch.out = old
+			// buffer and swap it with the scratch buffer, keeping both allocations
+			// for the next request.
+			scratch.compressor.compress_gzip_into(c.resp.body_buf, mut scratch.out) or {
+				return
 			}
+			old := c.resp.body_buf
+			c.resp.body_buf = scratch.out
+			scratch.out = old
 		}
 		else { return }
 	}

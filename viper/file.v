@@ -22,16 +22,11 @@ fn C.viper_sendfile(out_fd int, in_fd int, offset i64, len i64) i64
 // but the transport cannot read is a `500` and ends the connection, because the
 // response the handler built cannot be delivered.
 //
-// The request scope is left before anything is appended to the connection buffer,
-// which outlives the request, and the path is copied out of the scope first: the
-// file is opened and sent after the handler returned, while the head still reads
-// the header block the handler built in that scope.
-fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn, arena voidptr) bool {
-	kit.arena_leave(arena)
-	path := c.scratch.stable_path(arena, match c.ctx.resp.body {
+fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn) bool {
+	path := match c.ctx.resp.body {
 		vix.File { c.ctx.resp.body.path }
 		else { '' }
-	})
+	}
 	info := os.stat(path) or {
 		eprintln('vix/viper: cannot serve "${path}": ${err.msg()}')
 		w.error(mut h, mut c, vix.fail(
@@ -83,6 +78,7 @@ fn (mut w Worker) file(mut h hub.Hub, mut c LoopConn, arena voidptr) bool {
 	}
 	mut head_bytes := []u8{cap: 512}
 	kit.write_head(mut head_bytes, head)
+	w.acquire_out(mut c)
 	// A HEAD and a bodyless status end at the empty line, so the connection stays
 	// with the loop and not one byte of the file is read.
 	if kit.bodyless(c.ctx.resp.status) || kit.is_head(c.st.raw.method) || length == 0 {

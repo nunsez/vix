@@ -917,8 +917,7 @@ fn exchange(mut conn net.TcpConn, path string) !string {
 }
 
 // rss_kb returns the resident set size of this process in kilobytes, or -1 when
-// the platform cannot report it. `ps` is present on the platforms the adapter
-// supports under `-prealloc`.
+// the platform cannot report it. `ps` is present on the supported platforms.
 fn rss_kb() i64 {
 	$if windows {
 		return -1
@@ -1042,9 +1041,9 @@ fn write_file_simple(mut out []u8, response vix.Reply, raw &vix.RawRequest, mut 
 }
 
 // write_stream_simple is `write_stream` for a response without a header block.
-fn write_stream_simple(mut out []u8, response vix.Reply, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr) {
+fn write_stream_simple(mut out []u8, response vix.Reply, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl) {
 	mut c := ctx_of(response)
-	write_stream(mut out, &c, method, req, mut ctl, arena, '')
+	write_stream(mut out, &c, method, req, mut ctl, '')
 }
 
 fn test_dechunk_decodes_uppercase_sizes_in_place() {
@@ -1447,7 +1446,7 @@ fn test_write_stream_leaves_the_descriptor_to_the_adapter() {
 	req.client_conn_fd = server.handle
 	write_stream_simple(mut out, stream_resp(fn (mut w io.Writer) ! {
 		w.write('hi'.bytes())!
-	}), 'GET'.bytes(), req, mut ctl, unsafe { nil })
+	}), 'GET'.bytes(), req, mut ctl)
 	assert ctl.takeover_mode == .reusable, 'expected the reactor to close, got ${ctl.takeover_mode}'
 	assert ctl.should_close, 'expected the stream to close the connection'
 	net.set_blocking(server.handle, false) or {
@@ -1461,7 +1460,7 @@ fn test_write_stream_answers_500_without_a_producer() {
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
 	write_stream_simple(mut out, vix.Reply{
 		body: vix.Stream{}
-	}, 'GET'.bytes(), req, mut ctl, unsafe { nil })
+	}, 'GET'.bytes(), req, mut ctl)
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${text}'
 	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
@@ -1473,7 +1472,7 @@ fn test_write_stream_keeps_the_head_for_head() {
 	req := fasthttp.decode_http_request('HEAD /x HTTP/1.1\r\n\r\n'.bytes())!
 	write_stream_simple(mut out, stream_resp(fn (mut w io.Writer) ! {
 		w.write('never'.bytes())!
-	}), 'HEAD'.bytes(), req, mut ctl, unsafe { nil })
+	}), 'HEAD'.bytes(), req, mut ctl)
 	text := out.bytestr()
 	assert !text.contains('Transfer-Encoding'), 'expected no framing for HEAD, got ${text}'
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
@@ -1488,7 +1487,7 @@ fn test_write_stream_refuses_a_response_without_a_connection() {
 	req.client_conn_fd = -1
 	write_stream_simple(mut out, stream_resp(fn (mut w io.Writer) ! {
 		w.write('never'.bytes())!
-	}), 'GET'.bytes(), req, mut ctl, unsafe { nil })
+	}), 'GET'.bytes(), req, mut ctl)
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${text}'
 	assert ctl.takeover_mode == .none, 'expected no takeover, got ${ctl.takeover_mode}'
@@ -1500,7 +1499,7 @@ fn test_write_stream_omits_the_framing_for_no_content() {
 	req := fasthttp.decode_http_request('GET /x HTTP/1.1\r\n\r\n'.bytes())!
 	write_stream_simple(mut out, with_status(stream_resp(fn (mut w io.Writer) ! {
 		w.write('never'.bytes())!
-	}), 204), 'GET'.bytes(), req, mut ctl, unsafe { nil })
+	}), 204), 'GET'.bytes(), req, mut ctl)
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 204 No Content\r\n'), 'expected a 204, got ${text}'
 	assert !text.contains('Transfer-Encoding'), 'expected no framing, got ${text}'

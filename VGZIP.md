@@ -48,10 +48,9 @@ vlang/v#35987; the middleware now uses `compress_gzip_into` directly (D231).
 
 3. **Drop the caller's input view after compression.** `Compressor.compress_raw` leaves
    `c.input` pointing at the caller's slice after it returns. A reused request-scoped compressor
-   therefore keeps the last response body reachable until the next call, and under `-prealloc`
-   that slice can point into a freed request arena. Clear `c.input` (and any raw views derived
-   from it) before returning, or expose a `release_input()`/`reset_state()` the caller can invoke
-   in its per-request reset.
+   therefore keeps the last response body reachable until the next call. Clear `c.input` (and any
+   raw views derived from it) before returning, or expose a `release_input()`/`reset_state()` the
+   caller can invoke in its per-request reset.
 
 4. **Documentation.** Document that the compressor owns only its tables and stream state, not
    the output buffer, and that `*_into` clears the caller's buffer and preserves its capacity.

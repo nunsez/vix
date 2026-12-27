@@ -92,7 +92,8 @@ Every item below was confirmed by compiling, and the evidence is in `SPECIFICATI
   `auth.new[T]` stores `&T` in the request state.
 - **Options belong in a trailing `@[params]` struct**, so call sites name every value and the
   compiler checks the names (E63).
-- **`$if prealloc` is a valid compile-time branch** and is true under `-prealloc` (E69).
+- **`-prealloc` is not supported by vix**: every build uses the ordinary heap, and a
+  compile-time guard rejects the flag (D234).
 - **Generic struct + pointer parameters are not type-checked** (`set(Key[User]{}, &Post{})`
   compiles). Do not build a typed-key API on that; use a runtime type tag (E70).
 

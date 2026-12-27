@@ -41,16 +41,21 @@ pub fn dial(addr string, timeout time.Duration) !&Conn {
 	}
 }
 
-// do sends one request with a `Host` header and reads one complete response. The
-// response must carry a `Content-Length`; a body framed any other way is an error,
-// because the connection could not be reused for the next request.
-pub fn (mut c Conn) do(method string, target string) !Reply {
+// send writes one request with a `Host` header without reading its response, so
+// a benchmark can keep several responses in flight at once.
+pub fn (mut c Conn) send(method string, target string) ! {
 	c.request.clear()
 	c.request.write_string(method)
 	c.request.write_u8(` `)
 	c.request.write_string(target)
 	c.request.write_string(' HTTP/1.1\r\nHost: localhost\r\n\r\n')
 	c.conn.write(c.request)!
+}
+
+// read_reply reads one complete response previously requested with `send`. The
+// response must carry a `Content-Length`; a body framed any other way is an
+// error, because the connection could not be reused for the next request.
+pub fn (mut c Conn) read_reply() !Reply {
 	c.reply.clear()
 	mut head_end := -1
 	mut total := -1
@@ -76,6 +81,13 @@ pub fn (mut c Conn) do(method string, target string) !Reply {
 		status:   status_at(c.reply, 0)
 		body_len: total - head_end - 4
 	}
+}
+
+// do sends one request and reads its response, the keep-alive round trip a
+// latency benchmark uses.
+pub fn (mut c Conn) do(method string, target string) !Reply {
+	c.send(method, target)!
+	return c.read_reply()!
 }
 
 // do_batch writes `count` identical requests in one go and reads the same number

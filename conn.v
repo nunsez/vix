@@ -137,8 +137,5 @@ fn (mut c Ctx) claim(mode Takeover) !Conn {
 		return vix_error('${mode.str()}() needs a connection and this request has none')
 	}
 	c.resp.takeover = mode
-	if mode == .detach {
-		c.heap = heap_scope()
-	}
 	return conn
 }

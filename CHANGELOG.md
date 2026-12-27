@@ -7,6 +7,34 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
+## [Unreleased]
+
+### Added
+
+- **`Ctx.clear_after_response()`.** Adapters call it after serialization to drop the
+  response body, cached request strings, form, raw pointer and borrowed slices while
+  keeping the context's expiry guard armed, so an idle keep-alive connection retains
+  no per-request value.
+- **`kit.Worker.free()`.** Releases the reusable scratch arrays when an execution lane
+  stops (explicitly in a no-GC build, through the collector in a GC build).
+
+### Removed
+
+- **`-prealloc` and the request-arena machinery are removed.** `vix` always allocates on the
+  ordinary heap: `Ctx.heap`/`HeapScope`, `kit.arena_*`, `kit.Worker.stable_path`/`path_buf`,
+  `internal.heap.begin`/`end`, the prealloc-only tests are gone. `Ctx` shrinks from 448 to
+  440 bytes. A `-prealloc` build now fails at compile time with a clear error (D234).
+
+### Changed
+
+- **`viper` lends its buffers per worker lane.** A connection holds no read, output or scratch
+  buffer while idle: read and output buffers come from per-lane pools and return when the
+  parser is idle or the response is flushed, and one `kit.Worker` scratch is reused sequentially
+  by the lane instead of one per connection. Oversized buffers and buffers over a pool's
+  512 KiB budget are dropped, and the finished-connection pool is capped at 256 objects per
+  lane so a connection burst does not pin every `LoopConn` (D235). A 100-connection burst of
+  32 KiB responses leaves about 0.5 MiB per lane retained and releases the rest (E236).
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

@@ -631,10 +631,9 @@ fn new_route(handler WsHandler, loop &hub.Pool, use_serving_loop bool) vix.Handl
 	// One dispatcher per route, not one closure per connection: the closure
 	// runtime retains every closure created until it is explicitly released, and
 	// a server that accepts connections for hours must not grow with them.
-	// The queue and its per-loop wake closures are allocated on the ordinary heap,
-	// not in the caller's arena: the queue outlives route registration, and a GC
-	// build must see the queued connections and the `Ws` objects through it.
-	mut scope := vheap.begin()
+	// The queue and its per-loop wake closures live on the ordinary heap: the
+	// queue outlives route registration, and the GC must see the queued
+	// connections and the `Ws` objects through it.
 	mut queue := &WsAttachQueue{}
 	route := fn [loop, handler, queue, use_serving_loop] (mut c vix.Ctx) ! {
 		hs := check_handshake(mut c.req, handler)
@@ -692,7 +691,6 @@ fn new_route(handler WsHandler, loop &hub.Pool, use_serving_loop bool) vix.Handl
 			conn.close() or {}
 		}
 	}
-	scope.end()
 	return route
 }
 
@@ -736,7 +734,6 @@ fn (mut q WsAttachQueue) shard_queue(loop &hub.Hub) &WsShardQueue {
 			return sq
 		}
 	}
-	mut scope := vheap.begin()
 	mut sq := &WsShardQueue{
 		loop:   unsafe { loop }
 		budget: &WsBudget{}
@@ -746,7 +743,6 @@ fn (mut q WsAttachQueue) shard_queue(loop &hub.Hub) &WsShardQueue {
 	}
 	vheap.grow(mut q.shards, q.shards.len + 1)
 	q.shards << sq
-	scope.end()
 	return sq
 }
 

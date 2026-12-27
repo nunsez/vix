@@ -141,3 +141,15 @@ fn test_the_worker_drops_a_body_buffer_over_the_limit() {
 	serve_path(app, '/bytes', mut w, mut out)
 	assert out.bytestr().ends_with('\r\n\r\nhello'), out.bytestr()
 }
+
+// test_free_empties_the_reusable_slices checks that a worker releases its arrays
+// when its execution lane stops, under both GC and no-GC builds.
+fn test_free_empties_the_reusable_slices() {
+	mut w := new_worker(WorkerOpts{})
+	mut out := []u8{}
+	serve_path(worker_app()!, '/users/42/posts/7', mut w, mut out)
+	assert w.headers.len > 0
+	w.free()
+	assert w.headers.len == 0 && w.body_buf.len == 0
+	assert w.header_kvs.len == 0 && w.param_kvs.len == 0 && w.state_kvs.len == 0
+}

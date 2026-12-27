@@ -23,11 +23,9 @@ mut:
 // loop is created with the same options, including the clock and connection
 // limits.
 pub fn new_pool(opts HubOpts) !&Pool {
-	mut scope := heap_scope()
 	mut p := &Pool{
 		opts: opts
 	}
-	scope.end()
 	p.resize(opts.workers)!
 	return p
 }
@@ -68,10 +66,8 @@ pub fn (mut p Pool) resize(workers int) ! {
 			return err
 		}
 		loop.pool = p
-		mut loop_scope := heap_scope()
 		grow_heap(mut p.loops, p.loops.len + 1)
 		p.loops << loop
-		loop_scope.end()
 	}
 	p.opts.workers = count
 }
@@ -115,7 +111,6 @@ pub fn (mut p Pool) publish(topic string, data []u8) {
 	if p.loops.len == 0 {
 		return
 	}
-	mut scope := heap_scope()
 	publish := Publish{
 		topic: topic.clone()
 		data:  data.clone()
@@ -123,7 +118,6 @@ pub fn (mut p Pool) publish(topic string, data []u8) {
 			refs: u64(p.loops.len)
 		}
 	}
-	scope.end()
 	for i in 0 .. p.loops.len {
 		mut loop := p.loops[i]
 		loop.enqueue_publish(publish)

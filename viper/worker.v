@@ -41,11 +41,14 @@ fn C.shutdown(fd i32, how i32) i32
 fn C.vix_tls_poll(fd int, write int, timeout_ms int) int
 
 fn new_viper_conn() &ViperConn {
-	mut scope := vheap.begin()
-	conn := &ViperConn{}
-	scope.end()
-	return conn
+	return &ViperConn{}
 }
+
+// max_free_conns caps the per-lane pool of finished connection objects. A small
+// pool absorbs ordinary churn without an allocation per connection; a burst of
+// thousands of short connections drops the excess objects instead of pinning
+// their context and connection state for the process lifetime.
+const max_free_conns = 256
 
 // release_viper_conn returns the heap handle of a connection the hub closed.
 fn release_viper_conn(conn hub.Conn) {
@@ -75,12 +78,12 @@ mut:
 	// conns is every connection this worker serves, keyed by the registration id
 	// the watch and the timers carry.
 	conns map[u64]&LoopConn
-	// free holds the connections that finished, buffers and all, so the next one
-	// that arrives reuses them instead of allocating a read buffer per request.
+	// free holds the connections that finished, so the next one that arrives reuses
+	// the connection object instead of allocating one per request.
 	free    []&LoopConn
 	next_id u64 = 1
 	// made counts the connection objects this worker allocated, so a test can see
-	// that a later connection reused the buffers of an earlier one.
+	// that a later connection reused an earlier one.
 	made    int
 	stopped u64
 	// listener_fd is the listening socket this worker accepts from on Linux,
@@ -106,6 +109,14 @@ mut:
 	// request at a time, so every connection on it shares the store sequentially
 	// and the core enters and leaves it per request without a lock.
 	scratch_store vix.ScratchStore
+	// scratch is the reusable kit scratch (response header block, body buffer and
+	// request slices) of this lane. The loop serves one request at a time, so one
+	// instance is enough and every connection borrows it sequentially.
+	scratch &kit.Worker = unsafe { nil }
+	// read_pool and out_pool lend byte buffers to connections while they are
+	// active; idle connections hold none of them.
+	read_pool BytePool
+	out_pool  BytePool
 }
 
 // Incoming is one accepted descriptor waiting for its worker on a platform
@@ -141,7 +152,8 @@ mut:
 	head_done   bool
 	st          ConnState
 	ctx         vix.Ctx
-	scratch     &kit.Worker = unsafe { nil }
+	read_held   bool
+	out_held    bool
 	// vconn is the connection a handler may take, and it is a view of the one the
 	// transport accepted: a connection that is never taken costs no allocation and
 	// no copy of the socket.
@@ -542,12 +554,26 @@ fn stream_frame(mut writer StreamWriter, produce vix.StreamProducer, completed &
 	}
 }
 
-// free_tls releases this worker's TLS configuration after the loop stopped.
+// free_tls releases this worker's TLS configuration and pooled memory after the
+// loop stopped.
 fn (mut w Worker) free_tls() {
 	tls := w.tls
 	w.tls = unsafe { nil }
 	if !isnil(tls) {
 		tls.release()
+	}
+	w.free_buffers()
+}
+
+// free_buffers releases the lane's idle buffers and scratch. It is safe to call
+// again and runs after the worker loop has stopped.
+fn (mut w Worker) free_buffers() {
+	w.read_pool.clear()
+	w.out_pool.clear()
+	if !isnil(w.scratch) {
+		w.scratch.free()
+		vheap.release_ptr(w.scratch)
+		w.scratch = unsafe { nil }
 	}
 }
 
@@ -560,14 +586,15 @@ fn new_worker(srv &Server) !&Worker {
 // run a loop of its own; a loop from the application's pool is run by the
 // application and shared with WebSocket connections.
 fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
-	// The worker and its loop callbacks are GC roots for the pooled LoopConns;
-	// they must live on the ordinary heap.
-	mut scope := vheap.begin()
+	// The worker and its loop callbacks are GC roots for the pooled LoopConns, so
+	// they live on the ordinary heap.
 	mut w := &Worker{
-		srv:   srv
-		conns: map[u64]&LoopConn{}
+		srv:       srv
+		conns:     map[u64]&LoopConn{}
+		scratch:   kit.new_worker(body_buffer_max: srv.body_buffer_max)
+		read_pool: new_byte_pool()
+		out_pool:  new_byte_pool()
 	}
-	scope.end()
 	if isnil(loop) {
 		w.loop = hub.new(hub.HubOpts{
 			user_data: voidptr(w)
@@ -594,11 +621,9 @@ fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 	// the detached connection view after the hub closes its descriptor.
 	w.loop.set_transport(voidptr(w), release_viper_conn)
 	$if !linux {
-		mut cscope := vheap.begin()
 		w.wake_attach = fn [w] (mut h hub.Hub) {
 			w.drain_incoming(mut h)
 		}
-		cscope.end()
 	}
 	return w
 }
@@ -640,15 +665,11 @@ fn (mut w Worker) drain_incoming(mut h hub.Hub) {
 // set_conn and del_conn keep the connection map storage on the ordinary heap so
 // the GC traces the LoopConn values it holds.
 fn (mut w Worker) set_conn(c &LoopConn) {
-	mut scope := vheap.begin()
 	w.conns[c.id] = c
-	scope.end()
 }
 
 fn (mut w Worker) del_conn(id u64) {
-	mut scope := vheap.begin()
 	w.conns.delete(id)
-	scope.end()
 }
 
 // worker_of returns the worker a loop was created for.
@@ -720,10 +741,8 @@ fn reset_tcp_conn(mut conn &net.TcpConn, fd int) {
 // sees if it takes the connection. The descriptor is already non-blocking and
 // configured by the accept call, so no socket option syscall runs here.
 fn new_tcp_conn(fd int) &net.TcpConn {
-	mut scope := vheap.begin()
 	mut conn := &net.TcpConn{}
 	reset_tcp_conn(mut conn, fd)
-	scope.end()
 	return conn
 }
 
@@ -856,9 +875,7 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	}
 	c.st.raw.loop = voidptr(w.loop)
 	c.st.raw.scratch = &w.scratch_store
-	mut hscope := vheap.begin()
 	c.st.raw.remote_addr = if ip_len > 0 { ip_buf[..ip_len].bytestr() } else { '' }
-	hscope.end()
 	if isnil(c.vconn) {
 		c.vconn = new_viper_conn()
 	}
@@ -891,28 +908,71 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	h.add_timer(c.id, c.last + ms_of(timeout), worker_on_timeout)
 }
 
-// new_conn allocates a connection and the buffers it keeps for as long as the
-// worker reuses it.
-//
-// The response buffer starts empty and grows with the first response that needs
-// it. It is the buffer a connection holds while it is idle, and an idle
-// connection is most of what a transport that keeps a million of them holds: a
-// fixed 16 KiB per connection is 16 GB at the million, while the 60 bytes of a
-// baseline answer costs a 256-byte buffer. A large response grows it to what it
-// needs and the capacity stays with the connection, so a peer that keeps asking
-// for large answers pays the growth once.
+// new_conn allocates a connection object. Its read and output buffers are leased
+// from the worker lane only while it has data to read or an answer to write, and
+// returned when it becomes idle.
 fn (mut w Worker) new_conn() &LoopConn {
 	w.made++
-	// The connection object is a GC root for its connection view and socket;
-	// under prealloc it must live on the ordinary heap so the collector traces
-	// them. The buffers and the scratch worker stay in the worker arena.
-	mut scope := vheap.begin()
 	mut c := &LoopConn{}
-	scope.end()
-	c.read = []u8{len: w.srv.opts.read_buffer}
 	c.scan = new_head_scan()
-	c.scratch = kit.new_worker(body_buffer_max: w.srv.body_buffer_max)
 	return c
+}
+
+// acquire_read lends a read buffer to the connection if it has none.
+fn (mut w Worker) acquire_read(mut c LoopConn) {
+	if c.read_held {
+		return
+	}
+	c.read = w.read_pool.acquire(w.srv.opts.read_buffer, w.srv.opts.read_buffer)
+	c.read_held = true
+}
+
+// release_read returns the connection's read buffer to the lane pool.
+fn (mut w Worker) release_read(mut c LoopConn) {
+	if !c.read_held {
+		return
+	}
+	w.read_pool.release(mut c.read, w.srv.opts.read_buffer)
+	c.read_held = false
+}
+
+// release_read_if_idle releases the read buffer once no partial request uses it.
+fn (mut w Worker) release_read_if_idle(mut c LoopConn) {
+	if !c.read_held || c.filled != 0 || c.head_done || c.chunk_ready {
+		return
+	}
+	clear_raw_views(mut c.st.raw)
+	w.release_read(mut c)
+}
+
+// acquire_out lends an output buffer to the connection if it has none.
+fn (mut w Worker) acquire_out(mut c LoopConn) {
+	if c.out_held {
+		return
+	}
+	c.out = w.out_pool.acquire(0, 0)
+	c.out_held = true
+	c.sent = 0
+}
+
+// release_out returns the connection's output buffer to the lane pool.
+fn (mut w Worker) release_out(mut c LoopConn) {
+	if !c.out_held {
+		return
+	}
+	w.out_pool.release(mut c.out, w.srv.opts.write_buffer * 4)
+	c.out_held = false
+	c.sent = 0
+}
+
+// clear_raw_views drops slices the parser borrowed from the read buffer, so an
+// idle connection does not keep a returned buffer alive.
+fn clear_raw_views(mut raw vix.RawRequest) {
+	raw.method = []u8{}
+	raw.path = []u8{}
+	raw.query = []u8{}
+	raw.headers = []u8{}
+	raw.source = vix.Buffered{}
 }
 
 // on_read takes what the peer sent and answers every complete request in it.
@@ -926,6 +986,7 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 		w.on_read_tls(mut h, mut c)
 		return
 	}
+	w.acquire_read(mut c)
 	mut space := c.read.len - c.filled
 	if space == 0 {
 		// The buffer is full. It grows while the stage the request reached still
@@ -944,6 +1005,7 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 		if n < 0 {
 			code := C.errno
 			if code == C.EINTR || code == C.EAGAIN || code == C.EWOULDBLOCK {
+				w.release_read_if_idle(mut c)
 				return
 			}
 		}
@@ -954,13 +1016,18 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 	now := h.now()
 	c.last = now
 	w.serve(mut h, mut c, now)
+	if c.id !in w.conns {
+		return
+	}
+	w.release_read_if_idle(mut c)
 }
 
 // grow doubles the read buffer while the request in it may still fit within the
 // limits. It reports whether the buffer grew, which is false once it reached the
-// ceiling the stage of the request allows. A grown buffer stays with the
-// connection object, so the next connection on this worker starts with it.
+// ceiling the stage of the request allows. A grown buffer is dropped when the
+// connection becomes idle instead of being retained at the larger capacity.
 fn (mut w Worker) grow(mut c LoopConn) bool {
+	w.acquire_read(mut c)
 	ceiling := if c.head_done {
 		c.scan.body_at + int(w.srv.limits.max_body_size)
 	} else {
@@ -1033,6 +1100,7 @@ fn (mut w Worker) on_read_tls(mut h hub.Hub, mut c LoopConn) {
 			w.finish(mut h, mut c)
 			return
 		}
+		w.acquire_read(mut c)
 		if c.filled >= c.read.len {
 			if !w.grow(mut c) {
 				w.date.update_ms(h.now())
@@ -1055,6 +1123,7 @@ fn (mut w Worker) on_read_tls(mut h hub.Hub, mut c LoopConn) {
 					w.finish(mut h, mut c)
 					return
 				}
+				w.release_read_if_idle(mut c)
 				if c.sent < c.out.len {
 					if !w.flush(mut h, mut c) {
 						return
@@ -1080,6 +1149,7 @@ fn (mut w Worker) on_read_tls(mut h hub.Hub, mut c LoopConn) {
 			}
 		}
 	}
+	w.release_read_if_idle(mut c)
 	w.set_tls_interest(mut h, mut c)
 }
 
@@ -1116,6 +1186,9 @@ fn (mut w Worker) on_write(mut h hub.Hub, id u64) {
 	}
 	if c.filled > 0 {
 		w.serve(mut h, mut c, h.now())
+		if c.id in w.conns {
+			w.release_read_if_idle(mut c)
+		}
 	}
 }
 
@@ -1141,11 +1214,6 @@ fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 
 // serve parses and answers the requests in the buffer, and stops when the buffer
 // holds only part of one or when the output is already backed up.
-//
-// Under `-prealloc` every request runs inside one `prealloc_scope` arena: what the
-// handler allocates is freed in one step after the response is written. The scope
-// is left before anything reaches the connection buffer, which outlives the request
-// and must not grow inside a scope that is about to be freed.
 fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 	w.date.update_ms(now)
 	// One clock reading per event, shared by every request in the buffer, and only
@@ -1204,17 +1272,14 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			c.st.raw.source = vix.Buffered{
 				data: unsafe { c.read[c.scan.body_at..body_end] }
 			}
-			arena := kit.arena_begin()
-			c.scratch.seed(mut c.ctx)
+			w.scratch.seed(mut c.ctx)
 			w.srv.app.serve_into(mut c.ctx, &c.st.raw)
-			c.scratch.store(&c.ctx)
+			w.scratch.store(&c.ctx)
 			mode := c.ctx.resp.takeover_mode()
 			if mode != .none {
 				// The handler owns the descriptor: the transport writes no response, and
-				// only a takeover closes it. Leave the request arena before recycling the
-				// connection object, so the worker's free list and maps do not grow inside
-				// memory that is about to be freed.
-				release_arena(mut c, arena)
+				// only a takeover closes it.
+				c.ctx.clear_after_response()
 				w.take(mut h, mut c, mode == .takeover)
 				return
 			}
@@ -1226,27 +1291,28 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			}
 			match c.ctx.resp.body {
 				vix.Text, vix.Bytes {
-					kit.arena_leave(arena)
+					w.acquire_out(mut c)
 					kit.write_response_dated(mut c.out, &c.ctx, c.st.raw.method, w.date.cached())
 				}
 				vix.File {
-					if !w.file(mut h, mut c, arena) {
-						release_arena(mut c, arena)
+					if !w.file(mut h, mut c) {
+						c.ctx.clear_after_response()
 						return
 					}
 				}
 				vix.Stream {
-					w.stream(mut h, mut c, arena)
-					// A stream with a body owns the connection and returns from serve. A
-					// HEAD or bodyless status wrote its head and keeps the connection, so
-					// the request state must still be advanced like any other response.
-					if !kit.bodyless(c.ctx.resp.status) && !kit.is_head(c.st.raw.method) {
-						release_arena(mut c, arena)
+					// Capture the response shape before stream: a stream with a body takes
+					// the connection and clears the context through recycle.
+					with_body := !kit.bodyless(c.ctx.resp.status)
+						&& !kit.is_head(c.st.raw.method)
+					w.stream(mut h, mut c)
+					if with_body {
+						c.ctx.clear_after_response()
 						return
 					}
 				}
 			}
-			release_arena(mut c, arena)
+			c.ctx.clear_after_response()
 			// The next request starts where this one ended, so the bytes it left move
 			// to the front and the parser starts over on them.
 			remaining := c.filled - consumed
@@ -1288,16 +1354,6 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 	}
 }
 
-// release_arena frees the request scope and detaches the reused context from it.
-// The scope may be current — a stream producer ran inside it — or already left, and
-// `arena_end` handles both. The context lives on the connection and outlives the
-// request, so the slices it borrowed from the scope are dropped here; without that
-// the next request would append into memory the arena already reclaimed.
-fn release_arena(mut c LoopConn, arena voidptr) {
-	kit.arena_end(arena)
-	c.scratch.detach(mut c.ctx)
-}
-
 // flush writes what the socket takes and re-arms the interest. It reports whether
 // the output is empty, which is when the caller may serve the next request.
 fn (mut w Worker) flush(mut h hub.Hub, mut c LoopConn) bool {
@@ -1323,8 +1379,7 @@ fn (mut w Worker) flush(mut h hub.Hub, mut c LoopConn) bool {
 	}
 	done := c.sent >= c.out.len
 	if done {
-		c.out.clear()
-		c.sent = 0
+		w.release_out(mut c)
 	}
 	h.set_interest(c.id, !c.closing, !done) or { w.finish(mut h, mut c) }
 	return done
@@ -1362,8 +1417,7 @@ fn (mut w Worker) flush_tls(mut h hub.Hub, mut c LoopConn) bool {
 	}
 	done := c.sent >= c.out.len
 	if done {
-		c.out.clear()
-		c.sent = 0
+		w.release_out(mut c)
 	}
 	w.set_tls_interest(mut h, mut c)
 	return done
@@ -1397,6 +1451,7 @@ fn (mut w Worker) fail(mut h hub.Hub, mut c LoopConn, code int) {
 // socket cannot take the answer at once, the closing flag leaves it in the
 // output buffer and `on_write` flushes it before finishing the connection.
 fn (mut w Worker) error(mut h hub.Hub, mut c LoopConn, err vix.HttpError) {
+	w.acquire_out(mut c)
 	write_error(mut c.out, err, w.date.cached())
 	c.closing = true
 	if w.flush(mut h, mut c) {
@@ -1421,8 +1476,8 @@ fn free_loop_tls(mut c LoopConn) {
 	vheap.release_ptr(tls)
 }
 
-// finish releases a connection: it leaves the loop, the socket closes and the
-// object, with its buffers, waits for the next connection to arrive.
+// finish releases a connection: it leaves the loop, the socket closes, its
+// buffers return to the lane pool and the object waits for the next connection.
 fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	h.unwatch(c.id) or {}
 	if c.id !in w.conns {
@@ -1439,7 +1494,6 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 	} else {
 		c.conn = unsafe { nil }
 	}
-	c.ctx.reset()
 	w.recycle(mut c)
 	w.srv.release_conn()
 }
@@ -1450,21 +1504,32 @@ fn (mut w Worker) finish(mut h hub.Hub, mut c LoopConn) {
 // A closed `conn` stays on the object for reuse; a detached one was cleared by
 // `take` before recycling.
 fn (mut w Worker) recycle(mut c LoopConn) {
+	w.release_read(mut c)
+	w.release_out(mut c)
+	c.ctx.clear_after_response()
 	c.fd = 0
 	c.tls = unsafe { nil }
 	c.filled = 0
-	c.out.clear()
-	c.sent = 0
 	c.scan = new_head_scan()
 	c.chunk = Chunked{}
 	c.chunk_ready = false
 	c.head_done = false
 	c.closing = false
+	clear_raw_views(mut c.st.raw)
 	c.st.raw.conn = vix.Conn(unsafe { nil })
-	$if prealloc {
-		vheap.release_string(c.st.raw.remote_addr)
-	}
 	c.st.raw.remote_addr = ''
+	if w.free.len >= max_free_conns {
+		// `take` clears both handles before recycling; an ordinary finish keeps
+		// them, and they are distinct allocations.
+		if !isnil(c.vconn) {
+			vheap.release_ptr(c.vconn)
+		}
+		if !isnil(c.conn) {
+			vheap.release_ptr(c.conn)
+		}
+		vheap.release_ptr(c)
+		return
+	}
 	vheap.grow(mut w.free, w.free.len + 1)
 	w.free << c
 }
@@ -1516,17 +1581,12 @@ fn (mut w Worker) take(mut h hub.Hub, mut c LoopConn, close bool) {
 // The producer writes from this thread, so the descriptor goes back to blocking for
 // the duration: the loop cannot turn while the body is being produced, and a stream
 // is a takeover of the connection in everything but name.
-//
-// The request scope stays current while the producer runs, so what it allocates is
-// freed with the request; the scope is left before the head reaches the connection
-// buffer, and `serve` frees it once the body is out.
-fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
+fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn) {
 	produce := match c.ctx.resp.body {
 		vix.Stream { c.ctx.resp.body.produce }
 		else { vix.StreamProducer(unsafe { nil }) }
 	}
 	if isnil(produce) {
-		kit.arena_leave(arena)
 		w.error(mut h, mut c, vix.fail(
 			status:  500
 			code:    'no_stream'
@@ -1546,11 +1606,10 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 	}
 	mut head_bytes := []u8{cap: 512}
 	kit.write_head(mut head_bytes, head)
+	w.acquire_out(mut c)
 	if !with_body {
 		// A HEAD and a bodyless status end at the empty line, so the connection
-		// stays with the loop and no producer runs. The connection buffer outlives
-		// the request, so the scope is left before the head goes into it.
-		kit.arena_leave(arena)
+		// stays with the loop and no producer runs.
 		c.out << head_bytes
 		if w.flush(mut h, mut c) && c.closing {
 			w.finish(mut h, mut c)
@@ -1563,7 +1622,6 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 		timeout := net.tcp_default_write_timeout
 		if !c.tls.write_all_blocking(c.out[c.sent..], timeout)
 			|| !c.tls.write_all_blocking(head_bytes, timeout) {
-			kit.arena_leave(arena)
 			w.take(mut h, mut c, true)
 			return
 		}
@@ -1576,7 +1634,6 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 		if produce_guarded(mut tls_writer, produce) {
 			c.tls.write_all_blocking(stream_terminator.bytes(), timeout)
 		}
-		kit.arena_leave(arena)
 		w.take(mut h, mut c, true)
 		return
 	}
@@ -1584,7 +1641,6 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 	// Whatever an earlier pipelined response left unsent goes first, so the stream
 	// does not overtake it.
 	if !write_all(c.fd, c.out[c.sent..]) || !write_all(c.fd, head_bytes) {
-		kit.arena_leave(arena)
 		w.take(mut h, mut c, true)
 		return
 	}
@@ -1595,7 +1651,6 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn, arena voidptr) {
 	if produce_guarded(mut writer, produce) {
 		write_all(c.fd, stream_terminator.bytes())
 	}
-	kit.arena_leave(arena)
 	w.take(mut h, mut c, true)
 }
 

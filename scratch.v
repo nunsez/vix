@@ -1,7 +1,5 @@
 module vix
 
-import vix.internal.heap as vheap
-
 // scratch.v holds the per-middleware scratch: the key that names one
 // middleware's storage, the per-lane store that keeps the values between
 // requests, and the accessor a handler reads it through. A store belongs to one
@@ -35,56 +33,32 @@ pub struct ScratchKey {
 // and a value is read through `Ctx.scratch[T](key)`.
 pub struct ScratchStore {
 mut:
-	values     []Resettable
-	reset_ids  []u64
-	req_id     u64
-	active     bool
-	persistent bool
+	values    []Resettable
+	reset_ids []u64
+	req_id    u64
+	active    bool
 }
 
 // enter prepares the store for one request. It returns false when the store is
 // already serving a request, so a re-entrant request falls back to a temporary
 // store instead of sharing values with its caller. `count` is the number of
 // registered keys; the slices grow once per store when a key is added.
-//
-// A persistent store belongs to a worker and outlives every request, so under
-// `-prealloc` its slices and values live on the ordinary heap; a temporary store
-// is request-scoped and may live in the request arena.
-fn (mut s ScratchStore) enter(count int, persistent bool) bool {
+fn (mut s ScratchStore) enter(count int) bool {
 	if s.active {
 		return false
 	}
 	if s.values.len < count {
 		old_values := s.values
 		old_reset_ids := s.reset_ids
-		$if prealloc {
-			if persistent {
-				mut scope := vheap.begin()
-				s.values = unsafe { []Resettable{len: count} }
-				s.reset_ids = []u64{len: count}
-				scope.end()
-			} else {
-				s.values = unsafe { []Resettable{len: count} }
-				s.reset_ids = []u64{len: count}
-			}
-		} $else {
-			s.values = unsafe { []Resettable{len: count} }
-			s.reset_ids = []u64{len: count}
-		}
+		s.values = unsafe { []Resettable{len: count} }
+		s.reset_ids = []u64{len: count}
 		for i in 0 .. old_values.len {
 			s.values[i] = old_values[i]
 			s.reset_ids[i] = old_reset_ids[i]
 		}
-		$if prealloc {
-			if persistent {
-				vheap.release(old_values)
-				vheap.release(old_reset_ids)
-			}
-		}
 	}
 	s.req_id++
 	s.active = true
-	s.persistent = persistent
 	return true
 }
 
@@ -93,25 +67,8 @@ fn (mut s ScratchStore) leave() {
 	s.active = false
 }
 
-// call_scratch_factory_heap runs a factory in a heap scope under `-prealloc`,
-// closing the scope even when the factory panics.
-fn call_scratch_factory_heap(factory fn () Resettable) Resettable {
-	mut scope := vheap.begin()
-	defer {
-		scope.end()
-	}
-	return factory()
-}
-
-// call_scratch_factory creates one value. A persistent store outlives the
-// request, so under `-prealloc` the value must be allocated on the ordinary heap
-// instead of the request arena.
-fn call_scratch_factory(factory fn () Resettable, persistent bool) Resettable {
-	$if prealloc {
-		if persistent {
-			return call_scratch_factory_heap(factory)
-		}
-	}
+// call_scratch_factory creates one value.
+fn call_scratch_factory(factory fn () Resettable) Resettable {
 	return factory()
 }
 
@@ -141,7 +98,7 @@ pub fn (c &Ctx) scratch[T](key ScratchKey) &T {
 	}
 	mut value := store.values[key.idx]
 	if store.reset_ids[key.idx] == 0 {
-		value = call_scratch_factory(c.req.app_ptr.scratch_factories[key.idx], store.persistent)
+		value = call_scratch_factory(c.req.app_ptr.scratch_factories[key.idx])
 		value.reset()
 		store.values[key.idx] = value
 		store.reset_ids[key.idx] = store.req_id

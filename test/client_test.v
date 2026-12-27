@@ -180,8 +180,8 @@ fn test_the_client_resets_between_requests() {
 }
 
 // heap_is_accounted asks the heap whether an allocation measurement is
-// meaningful: `-gc none` and `-prealloc` report 0 bytes, so the reuse test would
-// pass without proving anything.
+// meaningful: `-gc none` reports 0 bytes, so the reuse test would pass without
+// proving anything.
 fn heap_is_accounted() bool {
 	return gc_heap_usage().heap_size > 0
 }

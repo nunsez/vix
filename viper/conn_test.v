@@ -3,28 +3,33 @@ module viper
 import vix
 import vix.adapter.kit
 
-// The transport's per-connection memory: a connection is accepted with its read
-// buffer and nothing else, and the response buffer grows with the answers the
-// connection actually receives.
+// The transport's per-connection memory: an accepted connection holds no read or
+// response buffer until it has data to read or an answer to write. Buffers are
+// lent by the worker lane and returned when the connection is idle again.
 //
 // The buffer a connection holds while it is idle is what a transport that keeps a
 // million of them holds, so a fixed one is not an option: 16 KiB per connection is
 // 16 GB at the million, while the baseline answer of the arena's profiles is 60
-// bytes. `write_buffer` is the backpressure threshold and not this size, which is
-// what these two tests pin.
+// bytes. `write_buffer` is the backpressure threshold and not this size.
 
-// test_a_connection_starts_with_no_response_buffer holds the accept path: the read
-// buffer is the only one a connection pays for before it has sent anything.
-fn test_a_connection_starts_with_no_response_buffer() {
+// test_a_connection_starts_with_no_buffers holds the accept path: an idle
+// connection pays for no read or response buffer before it has sent anything.
+fn test_a_connection_starts_with_no_buffers() {
 	mut s := &Server{
 		opts: Options{}.resolved()
 	}
 	mut w := &Worker{
-		srv: s
+		srv:       s
+		read_pool: new_byte_pool()
+		out_pool:  new_byte_pool()
 	}
-	c := w.new_conn()
-	assert c.read.len == default_read_buffer
+	mut c := w.new_conn()
+	assert !c.read_held && c.read.len == 0
 	assert c.out.cap == 0, 'a connection was accepted with a ${c.out.cap}-byte response buffer'
+	w.acquire_read(mut c)
+	assert c.read_held && c.read.len == default_read_buffer
+	w.release_read(mut c)
+	assert !c.read_held && c.read.len == 0
 }
 
 // test_grow_does_not_over_allocate_the_read_buffer pins the capacity the read
@@ -40,9 +45,11 @@ fn test_grow_does_not_over_allocate_the_read_buffer() {
 		}
 	}
 	mut w := &Worker{
-		srv: s
+		srv:       s
+		read_pool: new_byte_pool()
 	}
 	mut c := w.new_conn()
+	w.acquire_read(mut c)
 	for _ in 0 .. 4 {
 		assert w.grow(mut c), 'the buffer should still be below the ceiling'
 		assert c.read.cap <= c.read.len, 'the read buffer grew to len ${c.read.len} with cap ${c.read.cap}'
@@ -65,4 +72,26 @@ fn test_the_response_buffer_grows_to_the_answer() {
 	large_ctx.resp.text('x'.repeat(64 * 1024))
 	kit.write_response(mut large.out, &large_ctx, 'GET'.bytes())
 	assert large.out.len > 64 * 1024
+}
+
+// test_the_finished_connection_pool_is_bounded checks that a burst of finished
+// connections does not pin every LoopConn object for the process lifetime: the
+// lane keeps at most max_free_conns objects for reuse and releases the excess.
+fn test_the_finished_connection_pool_is_bounded() {
+	mut s := &Server{
+		opts: Options{}.resolved()
+	}
+	mut w := &Worker{
+		srv:       s
+		read_pool: new_byte_pool()
+		out_pool:  new_byte_pool()
+	}
+	for _ in 0 .. max_free_conns {
+		mut c := w.new_conn()
+		w.recycle(mut c)
+	}
+	assert w.free.len == max_free_conns
+	mut extra := w.new_conn()
+	w.recycle(mut extra)
+	assert w.free.len == max_free_conns, 'the free connection pool grew past its cap'
 }

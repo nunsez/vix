@@ -499,8 +499,7 @@ fn test_sigterm_stops_the_server() {
 // test_run_returns_after_the_shutdown_it_did_not_start pins the wait `run` owes a
 // shutdown another goroutine started. The adapter returns as soon as it is told to
 // stop, and `run` returning at that moment ends the process while `stop` is still
-// closing connections: the drain and the detached handlers are skipped, and under
-// `-prealloc` the memory `stop` is still reading is released with the process.
+// closing connections: the drain and the detached handlers are skipped.
 fn test_run_returns_after_the_shutdown_it_did_not_start() {
 	state := &ServerState{}
 	started := chan bool{}

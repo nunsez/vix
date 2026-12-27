@@ -719,9 +719,8 @@ fn test_broadcast_reaches_subscribers_on_every_pool_loop() {
 }
 
 // test_the_request_snapshot_survives_the_request_that_opened_it churns the
-// worker's request arena after the handshake, then uses the connection: under
-// `-prealloc` everything the upgrade kept for the connection outlives the request
-// that opened it and has to be outside that arena.
+// worker's request memory after the handshake, then uses the connection: the
+// upgrade snapshot outlives the request that opened it.
 fn test_the_request_snapshot_survives_the_request_that_opened_it() {
 	checked := chan bool{cap: 1}
 	handler := WsHandler{

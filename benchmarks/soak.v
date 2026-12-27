@@ -12,11 +12,9 @@ import wire
 // for `--seconds`, samples `gc_heap_usage()` every thousand requests and records
 // every latency, then gates the run: the live heap has to be flat after the
 // warmup, the p99 of the second half has to stay within 20% of the first half, and
-// `bytes_since_gc` must not grow. The resident set is reported and bounded in both
-// builds, because under `-prealloc` the GC heap is not accounted at all.
+// `bytes_since_gc` must not grow. The resident set is reported and bounded.
 //
 //	v -prod run benchmarks/soak.v -- --seconds 60
-//	v -prealloc -prod run benchmarks/soak.v -- --seconds 60
 //
 // The default rate is a fraction of one loopback connection's capacity, so the
 // latency it reports is the request path. A rate far below that measures the
@@ -94,8 +92,7 @@ struct State {}
 // show_item builds the body of the soaked route. It allocates on every request —
 // the parameter copy and the builder — so the run has something to reclaim, which
 // is what the heap gate watches. It deliberately does not use `vix.json`: `json2`
-// initializes a function-static field cache on the first call, and under
-// `-prealloc` that call happens inside the request arena, which is then freed.
+// initializes a function-static field cache on the first call.
 fn show_item(mut c vix.Ctx) ! {
 	id := c.req.param_i32('id') or { 0 }
 	mut sb := strings.new_builder(48)
@@ -257,14 +254,9 @@ fn report(run Run, args Args) ![]Verdict {
 		detail: 'second half ${second_p99} us against ${first_p99} us, limit ${allowed_p99} us'
 	}
 	// The heap lines are only meaningful when the collector accounts for the
-	// allocations: `-prealloc` and `-gc none` report zero bytes (E85).
+	// allocations: `-gc none` reports zero bytes (E85).
 	usage := gc_heap_usage()
-	mut accounted := false
-	$if prealloc {
-		accounted = false
-	} $else {
-		accounted = u64(usage.heap_size) > 0
-	}
+	accounted := u64(usage.heap_size) > 0
 	after_warmup := run.samples.filter(it.requests >= i64(warmup))
 	if after_warmup.len < 2 {
 		println('heap and rss: the run is too short to sample after the warmup, skipped')
@@ -320,15 +312,6 @@ fn report(run Run, args Args) ![]Verdict {
 		}
 		growth := max_rss - first_rss
 		println('rss MB: ${f64(first_rss) / 1024.0:.1f} at the warmup, max ${f64(max_rss) / 1024.0:.1f} over ${rss_samples.len} samples')
-		// Under `-prealloc` the BSD backend of the transport hands the append
-		// handler a fresh output buffer per request and does not reclaim it (E115),
-		// so the resident set grows for a reason that is not vix's request path.
-		$if prealloc {
-			$if macos || freebsd || openbsd || netbsd {
-				println('rss growth: not gated under -prealloc on BSD, the transport does not reclaim its buffer')
-				return verdicts
-			}
-		}
 		verdicts << Verdict{
 			label:  'rss bounded'
 			passed: growth <= rss_growth_limit_kb

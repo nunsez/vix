@@ -57,11 +57,9 @@ fn (mut h Hub) release_publish(p Publish) {
 	if stdatomic.sub_u64(&p.ref.refs, 1) != 0 {
 		return
 	}
-	mut scope := heap_scope()
 	free_heap_string(p.topic)
 	free_heap(p.data)
 	free_heap_ptr(p.ref)
-	scope.end()
 }
 
 // attach takes ownership of a connection, attaches `handler` and returns its
@@ -100,11 +98,9 @@ pub fn (mut c Client) subscribe(topic string) ! {
 		return error('hub: subscribe on a ${state.str()} connection')
 	}
 	if topic !in c.topics {
-		// The caller's string may point into a request arena or another
-		// temporary buffer, while the client and the hub keep the topic until
-		// the connection ends. Allocate the copy and the slices on the ordinary
-		// heap so they outlive the caller's arena and the hub loop's arena.
-		mut scope := heap_scope()
+		// The caller's string may point into a temporary buffer, while the
+		// client and the hub keep the topic until the connection ends. Allocate
+		// the copy and the slices on the ordinary heap so they outlive the caller.
 		owned := topic.clone()
 		grow_heap(mut c.topics, c.topics.len + 1)
 		c.topics << owned
@@ -116,7 +112,6 @@ pub fn (mut c Client) subscribe(topic string) ! {
 		}
 		c.hub.topics[owned] = ids
 		c.hub.sub_lock.unlock()
-		scope.end()
 	}
 	c.lock.unlock()
 }
@@ -146,7 +141,6 @@ pub fn (mut h Hub) publish(topic string, data []u8) {
 		h.pool.publish(topic, data)
 		return
 	}
-	mut scope := heap_scope()
 	p := Publish{
 		topic: topic.clone()
 		data:  data.clone()
@@ -154,7 +148,6 @@ pub fn (mut h Hub) publish(topic string, data []u8) {
 			refs: 1
 		}
 	}
-	scope.end()
 	h.enqueue_publish(p)
 }
 
@@ -167,10 +160,8 @@ fn (mut h Hub) enqueue_publish(p Publish) {
 		h.release_publish(p)
 		return
 	}
-	mut scope := heap_scope()
 	grow_heap(mut h.publishes, h.publishes.len + 1)
 	h.publishes << p
-	scope.end()
 	h.wake_locked()
 	h.wake_lock.unlock()
 }
@@ -201,7 +192,6 @@ fn (mut h Hub) flush_publishes() {
 // `sub_lock`.
 fn (mut h Hub) remove_subscriber_locked(topic string, id u64) {
 	ids := h.topics[topic] or { return }
-	mut scope := heap_scope()
 	mut kept := []u64{cap: ids.len}
 	for x in ids {
 		if x != id {
@@ -215,7 +205,6 @@ fn (mut h Hub) remove_subscriber_locked(topic string, id u64) {
 		h.topics[topic] = kept
 	}
 	free_heap(ids)
-	scope.end()
 }
 
 // unsubscribe_all removes a connection from every topic it joined. It runs when

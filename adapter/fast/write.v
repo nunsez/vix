@@ -34,11 +34,10 @@ const stream_write_timeout = 30 * time.second
 // (`ResponseControl.file_path`), because the transport always streams a deferred
 // file from offset 0 and has no slice; a small partial body is read into the
 // connection buffer, while a range over `range_memory_limit` streams directly to
-// the socket and closes the connection. The caller passes the path explicitly, because under
-// `-prealloc` it may have had to copy it off the request arena. A path that cannot
-// be read is a 500, because the handler promised a body the adapter cannot
-// produce; a static middleware decides what a missing file means before the
-// response is built. `date` is the complete `Date: ...\r\n` line from the worker.
+// the socket and closes the connection. A path that cannot be read is a 500,
+// because the handler promised a body the adapter cannot produce; a static
+// middleware decides what a missing file means before the response is built.
+// `date` is the complete `Date: ...\r\n` line from the worker.
 fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string, date string) {
 	info := os.stat(path) or {
 		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
@@ -238,22 +237,14 @@ fn read_file_range(path string, start i64, length int) ![]u8 {
 //
 // A producer that returns early, fails or panics closes the connection without
 // the terminator, so the client sees an incomplete body instead of a short one
-// that looks complete.
-//
-// `arena` is the request scope under `-prealloc` and nil otherwise. The takeover
-// path keeps it current while the producer runs, so the chunks it allocates are
-// freed with the request; a path that appends a head to `out` leaves it first,
-// because `out` is the connection buffer and must not live in the scope that is
-// about to be freed. The caller frees the scope afterwards either way. `date` is
-// the complete `Date: ...\r\n` line from the worker.
-fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, arena voidptr, date string) {
+// that looks complete. `date` is the complete `Date: ...\r\n` line from the worker.
+fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest, mut ctl fasthttp.ResponseControl, date string) {
 	produce := match c.resp.body {
 		vix.Stream { c.resp.body.produce }
 		else { vix.StreamProducer(unsafe { nil }) }
 	}
 	if isnil(produce) {
 		eprintln('${err_prefix}a Stream response carries no producer')
-		kit.arena_leave(arena)
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
 		fail.resp.text('the stream has no producer')
@@ -274,12 +265,10 @@ fn write_stream(mut out []u8, c &vix.Ctx, method []u8, req fasthttp.HttpRequest,
 		close:        close
 	}
 	if !close {
-		kit.arena_leave(arena)
 		kit.write_head(mut out, head)
 		return
 	}
 	if req.client_conn_fd <= 0 {
-		kit.arena_leave(arena)
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
 		fail.resp.text('the stream has no connection')

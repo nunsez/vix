@@ -381,7 +381,6 @@ fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 		id = stdatomic.add_u64(&h.pool.next_id, 1)
 	}
 	read_buf := h.take_buffer()
-	mut scope := heap_scope()
 	mut c := &Client{
 		id:       id
 		data:     handler.data
@@ -399,7 +398,6 @@ fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 			c.has_codec = true
 		}
 	}
-	scope.end()
 	return c
 }
 
@@ -435,12 +433,9 @@ fn (mut h Hub) add_conn(conn Conn) !&Client {
 	return c
 }
 
-// register_client adds the client to the hub map under a heap scope, so the map
-// storage and the pointer it holds stay visible to the GC in a prealloc build.
+// register_client adds the client to the hub map.
 fn (mut h Hub) register_client(c &Client) {
-	mut scope := heap_scope()
 	h.conns[c.id] = c
-	scope.end()
 }
 
 // take_buffer returns a read buffer from the free list, or a fresh one when the
@@ -450,9 +445,7 @@ fn (mut h Hub) take_buffer() []u8 {
 	if h.free_bufs.len > 0 {
 		return h.free_bufs.pop()
 	}
-	mut scope := heap_scope()
 	buf := []u8{len: h.opts.read_buffer}
-	scope.end()
 	return buf
 }
 
@@ -878,9 +871,7 @@ fn (mut h Hub) finish(mut c Client) {
 	if c.id !in h.conns {
 		return
 	}
-	mut scope := heap_scope()
 	h.conns.delete(c.id)
-	scope.end()
 	h.remove_timer(c.id)
 	h.unwatch(c.id) or {}
 	h.unsubscribe_all(c.id, topics)
