@@ -13,11 +13,13 @@ import vix
 
 fn C.setsockopt(fd i32, level i32, opt i32, val voidptr, len u32) i32
 
-// set_small_send_buffer shrinks a socket's send buffer, so a backpressure test
-// reaches EAGAIN after a few writes instead of megabytes of payload.
-fn set_small_send_buffer(fd int, bytes int) {
+// set_socket_buffer sets one socket buffer option and fails loudly if the
+// kernel rejects it, so a backpressure test cannot pass on a no-op.
+fn set_socket_buffer(fd int, option int, bytes int) {
 	mut size := bytes
-	C.setsockopt(fd, C.SOL_SOCKET, C.SO_SNDBUF, &size, u32(sizeof(int)))
+	if C.setsockopt(fd, C.SOL_SOCKET, option, &size, u32(sizeof(int))) != 0 {
+		panic('setsockopt ${option} failed')
+	}
 }
 
 // The socket tests run the transport as a client sees it: a server on a real
@@ -644,7 +646,8 @@ fn test_a_partial_flush_holds_the_output_lease_until_flushed() {
 		server.close() or {}
 		listener.close() or {}
 	}
-	set_small_send_buffer(server.handle, 4096)
+	set_socket_buffer(server.handle, C.SO_SNDBUF, 4096)
+	set_socket_buffer(peer.sock.handle, C.SO_RCVBUF, 4096)
 	net.set_blocking(server.handle, false) or {}
 	mut h := hub.new(hub.HubOpts{})!
 	defer {
