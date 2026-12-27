@@ -12,6 +12,7 @@ import time
 import vix
 
 fn C.setsockopt(fd i32, level i32, opt i32, val voidptr, len u32) i32
+fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 
 // set_socket_buffer sets one socket buffer option and fails loudly if the
 // kernel rejects it, so a backpressure test cannot pass on a no-op.
@@ -671,19 +672,27 @@ fn test_a_partial_flush_holds_the_output_lease_until_flushed() {
 	c.id = 1
 	c.fd = server.handle
 	w.acquire_out(mut c)
-	c.out << []u8{len: 64 * 1024}
+	c.out << []u8{len: 1024 * 1024}
 	done := w.flush(mut h, mut c)
-	assert !done, 'a 64 KiB write fit in a 4 KiB send buffer'
+	assert !done, 'a 1 MiB write fit in a 4 KiB send buffer'
 	assert c.out_held, 'a partial flush released its output lease'
 	assert c.sent > 0 && c.sent < c.out.len
 	mut drained := []u8{len: 8192}
-	peer.set_read_timeout(2 * time.second)
+	net.set_blocking(peer.sock.handle, false) or {}
+	deadline := time.sys_mono_now() + u64(5 * time.second)
 	for c.sent < c.out.len {
-		n := peer.read(mut drained)!
-		assert n > 0
 		if w.flush(mut h, mut c) {
 			break
 		}
+		n := int(C.recv(peer.sock.handle, drained.data, uint(drained.len), C.MSG_DONTWAIT))
+		if n > 0 {
+			continue
+		}
+		// The peer may have no bytes yet while the sender waits for a writable
+		// socket, or the sender may wait for the peer to drain; drive both sides
+		// instead of blocking on one of them.
+		h.poll_once(10 * time.millisecond)!
+		assert time.sys_mono_now() < deadline, 'the partial flush did not drain'
 	}
 	assert !c.out_held, 'a completed flush still holds its output lease'
 	assert c.out.len == 0 && c.sent == 0
