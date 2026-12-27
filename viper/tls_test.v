@@ -505,6 +505,54 @@ fn test_tls_multi_listener_run() ! {
 	assert message == '', message
 }
 
+fn test_multi_listener_on_shared_hub_loop() ! {
+	mut app := tls_app()!
+	_ := app.hub(workers: 1)!
+	mut plain := &Server{
+		opts: Options{
+			addr: tls_free_addr()!
+		}.resolved()
+	}
+	mut secure := &Server{
+		opts: Options{
+			addr:     tls_free_addr()!
+			tls_cert: tls_cert_path
+			tls_key:  tls_key_path
+		}.resolved()
+	}
+	done := chan string{cap: 1}
+	spawn fn [mut app, plain, secure, done] () {
+		mut msg := ''
+		app.run(plain, secure) or { msg = err.msg() }
+		done <- msg
+	}()
+	mut plain_addr := ''
+	mut tls_addr := ''
+	for _ in 0 .. 1000 {
+		plain_addr = plain.bound_addr()
+		tls_addr = secure.bound_addr()
+		if plain_addr != '' && tls_addr != '' {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	assert plain_addr != '' && tls_addr != '', 'both listeners must bind'
+	mut raw := net.dial_tcp(plain_addr)!
+	raw.set_read_timeout(2 * time.second)
+	raw.write_string('GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')!
+	mut plain_buf := []u8{len: 1024}
+	n := raw.read(mut plain_buf)!
+	raw.close() or {}
+	assert plain_buf[..n].bytestr().ends_with('hello tls')
+	mut c := tls_dial(tls_addr, ['http/1.1'])!
+	c.send('GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')!
+	assert c.read_response()!.ends_with('hello tls')
+	c.close()
+	app.stop()!
+	message := <-done
+	assert message == '', message
+}
+
 fn test_tls_ws_and_sse_over_hub() ! {
 	mut state := &TlsHubState{}
 	mut app := vix.new(state)

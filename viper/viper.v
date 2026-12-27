@@ -276,7 +276,7 @@ fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 		// not running yet and an owned loop starts in run.
 		for mut w in s.workers {
 			w.loop.watch(hub.Watch{
-				id:      viper_listener_id
+				id:      w.listener_id
 				fd:      w.listener_fd
 				read:    true
 				on_read: worker_on_listener

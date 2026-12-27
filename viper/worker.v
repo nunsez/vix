@@ -17,10 +17,15 @@ import vix.internal.heap as vheap
 
 // viper_id_bit keeps the transport's registration ids out of the range the hub
 // hands to its own clients. A shared loop keeps both kinds in one id map, so
-// the two counters must never meet. The listener registration uses the bit with
-// no connection number, and connections start at one.
+// the two counters must never meet. The remaining bits carry the worker's slot
+// on the loop and the connection number: the listener id has no connection
+// number, and connections start at one. This keeps ids unique when several
+// servers share one loop.
 const viper_id_bit = u64(1) << 63
-const viper_listener_id = viper_id_bit
+const viper_slot_shift = 43
+const viper_slot_limit = u64(1) << 20
+const viper_conn_mask = (u64(1) << viper_slot_shift) - 1
+const viper_slot_mask = (viper_slot_limit - 1) << viper_slot_shift
 
 // accept_batch is how many connections one listener event accepts before the
 // loop turns to timers and the other descriptors, so a connection burst cannot
@@ -58,6 +63,14 @@ fn release_viper_conn(conn hub.Conn) {
 	}
 }
 
+// LoopState is the transport state of one hub loop. Several servers can share
+// the loop, so the callbacks resolve the worker from the slot encoded in the
+// registration id instead of assuming one worker owns the loop.
+struct LoopState {
+mut:
+	workers []&Worker
+}
+
 // A Worker is one event loop and the connections it serves. The loop is the
 // phase-9 hub, so a worker owns no backend and no timer heap of its own: it
 // registers each accepted descriptor with its watch callbacks and reads the clock
@@ -65,6 +78,10 @@ fn release_viper_conn(conn hub.Conn) {
 struct Worker {
 mut:
 	srv &Server
+	// state is the transport state of the loop this worker serves, and
+	// listener_id is the worker's registration id on that loop.
+	state       &LoopState = unsafe { nil }
+	listener_id u64
 	// tls is this worker's TLS configuration, nil when TLS is disabled. It is
 	// created before the loop starts and freed after the loop stops, so the
 	// handshake path owns the RNG and the certificate without a lock.
@@ -616,10 +633,28 @@ fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 			return err
 		}
 	}
-	// The loop hands its own worker back to every callback, because a callback
-	// receives the loop and an id and nothing else. The transport hook releases
-	// the detached connection view after the hub closes its descriptor.
-	w.loop.set_transport(voidptr(w), release_viper_conn)
+	// The loop hands its transport state back to every callback, because a
+	// callback receives the loop and an id and nothing else. The transport hook
+	// releases the detached connection view after the hub closes its descriptor.
+	raw_state := w.loop.transport_data()
+	mut state := unsafe { &LoopState(nil) }
+	if isnil(raw_state) {
+		state = &LoopState{}
+		w.loop.set_transport(voidptr(state), release_viper_conn)
+	} else {
+		state = unsafe { &LoopState(raw_state) }
+	}
+	if state.workers.len >= int(viper_slot_limit) {
+		if w.owned_loop {
+			w.loop.close()
+		}
+		w.free_tls()
+		vheap.release_ptr(w)
+		return error('${err_prefix}too many listeners on one loop')
+	}
+	w.state = state
+	w.listener_id = viper_id_bit | (u64(state.workers.len) << viper_slot_shift)
+	state.workers << w
 	$if !linux {
 		w.wake_attach = fn [w] (mut h hub.Hub) {
 			w.drain_incoming(mut h)
@@ -672,47 +707,56 @@ fn (mut w Worker) del_conn(id u64) {
 	w.conns.delete(id)
 }
 
-// worker_of returns the worker a loop was created for.
-fn worker_of(h &hub.Hub) &Worker {
-	return unsafe { &Worker(h.transport_data()) }
+// worker_of returns the worker whose slot is encoded in `id`.
+fn worker_of(h &hub.Hub, id u64) ?&Worker {
+	raw := h.transport_data()
+	if isnil(raw) {
+		return none
+	}
+	state := unsafe { &LoopState(raw) }
+	slot := int((id & viper_slot_mask) >> viper_slot_shift)
+	if slot < 0 || slot >= state.workers.len {
+		return none
+	}
+	return state.workers[slot]
 }
 
 // worker_on_read is the read callback of every connection this package watches.
 // The hub takes a plain function, so the state it needs comes back through the
-// loop's user data.
+// loop's transport data.
 fn worker_on_read(mut h hub.Hub, id u64) {
-	w := worker_of(h)
+	w := worker_of(h, id) or { return }
 	w.on_read(mut h, id)
 }
 
 // worker_on_write finishes a response the socket did not take at once.
 fn worker_on_write(mut h hub.Hub, id u64) {
-	w := worker_of(h)
+	w := worker_of(h, id) or { return }
 	w.on_write(mut h, id)
 }
 
 // worker_on_timeout closes a connection whose peer stopped sending.
 fn worker_on_timeout(mut h hub.Hub, id u64) {
-	w := worker_of(h)
+	w := worker_of(h, id) or { return }
 	w.on_timeout(mut h, id)
 }
 
 // worker_on_listener accepts a batch of connections on the worker's own loop.
 fn worker_on_listener(mut h hub.Hub, id u64) {
-	if id != viper_listener_id {
+	if id & viper_conn_mask != 0 {
 		return
 	}
-	w := worker_of(h)
+	w := worker_of(h, id) or { return }
 	w.on_listener(mut h)
 }
 
 // worker_on_listener_retry re-arms a listener that was paused after a failed
 // accept. The backoff is a timer on the loop, never a sleep on its thread.
 fn worker_on_listener_retry(mut h hub.Hub, id u64) {
-	if id != viper_listener_id {
+	if id & viper_conn_mask != 0 {
 		return
 	}
-	w := worker_of(h)
+	w := worker_of(h, id) or { return }
 	w.on_listener_retry(mut h)
 }
 
@@ -811,15 +855,15 @@ fn (mut w Worker) pause_listener(mut h hub.Hub) {
 		return
 	}
 	w.listener_paused = true
-	h.set_interest(viper_listener_id, false, false) or {}
-	h.add_timer(viper_listener_id, h.now() + ms_of(w.accept_backoff), worker_on_listener_retry)
+	h.set_interest(w.listener_id, false, false) or {}
+	h.add_timer(w.listener_id, h.now() + ms_of(w.accept_backoff), worker_on_listener_retry)
 }
 
 // on_listener_retry re-arms the listener and tries again; another transient
 // failure pauses it again with the next backoff.
 fn (mut w Worker) on_listener_retry(mut h hub.Hub) {
 	w.listener_paused = false
-	h.set_interest(viper_listener_id, true, false) or {
+	h.set_interest(w.listener_id, true, false) or {
 		w.pause_listener(mut h)
 		return
 	}
@@ -833,9 +877,9 @@ fn (mut w Worker) close_listener(mut h hub.Hub) {
 	if w.listener_fd < 0 {
 		return
 	}
-	h.remove_timer(viper_listener_id)
+	h.remove_timer(w.listener_id)
 	if w.listener_registered {
-		h.unwatch(viper_listener_id) or {}
+		h.unwatch(w.listener_id) or {}
 		w.listener_registered = false
 	}
 	fd := w.listener_fd
@@ -859,7 +903,7 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	} else {
 		reset_tcp_conn(mut conn, fd)
 	}
-	c.id = viper_id_bit | w.next_id
+	c.id = w.listener_id | w.next_id
 	w.next_id++
 	c.fd = fd
 	c.last = h.now()
@@ -1655,9 +1699,10 @@ fn (mut w Worker) stream(mut h hub.Hub, mut c LoopConn) {
 }
 
 // close_all ends every connection this worker serves, closes its listener and
-// stops its loop. It runs on the loop thread, so no request is ever in flight
-// when it is called: a handler that was running when the shutdown was posted has
-// already answered.
+// stops an owned loop. It runs on the loop thread, so no request is ever in
+// flight when it is called: a handler that was running when the shutdown was
+// posted has already answered. A shared loop is stopped by the application after
+// every server has drained, so one server does not stop it under another.
 fn (mut w Worker) close_all(mut h hub.Hub) {
 	w.close_listener(mut h)
 	ids := w.conns.keys()
@@ -1668,7 +1713,9 @@ fn (mut w Worker) close_all(mut h hub.Hub) {
 		w.flush(mut h, mut c)
 		w.finish(mut h, mut c)
 	}
-	h.stop()
+	if w.owned_loop {
+		h.stop()
+	}
 	stdatomic.store_u64(&w.stopped, 1)
 }
 
