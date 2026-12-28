@@ -811,7 +811,13 @@ fn test_a_header_block_at_the_limit_plus_a_request_line_is_served() {
 }
 
 fn test_two_workers_serve_two_requests_at_once() {
-	app := socket_app()!
+	entered := chan bool{}
+	release := chan bool{cap: 2}
+	defer {
+		_ := release.try_push(true)
+		_ := release.try_push(true)
+	}
+	app := gated_app(entered, release)!
 	t := start_server(app, vix.Limits{}.resolved(), 2)!
 	// Connections are accepted by the loops themselves and the kernel decides
 	// which loop gets which connection, so open keep-alive clients until one sits
@@ -833,15 +839,32 @@ fn test_two_workers_serve_two_requests_at_once() {
 		c.close()
 	}
 	assert found, 'no connection reached the second worker'
-	started := time.now()
-	first.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
-	second.write('GET /slow HTTP/1.1\r\nHost: a\r\n\r\n')!
-	// Each handler sleeps 150 ms. Two loops answer both at once, so the pair costs
-	// one sleep and not two.
-	first.response(false)!
-	second.response(false)!
-	elapsed := time.since(started)
-	assert elapsed < 280 * time.millisecond, 'two workers took ${elapsed} for two sleeping requests'
+	first.write('GET /gate HTTP/1.1\r\nHost: a\r\n\r\n')!
+	second.write('GET /gate HTTP/1.1\r\nHost: a\r\n\r\n')!
+	// The handler blocks until released, so the second entry proves both loops
+	// serve at once without depending on how fast a loaded runner wakes a sleep.
+	_ := <-entered
+	mut both := false
+	select {
+		_ := <-entered {
+			both = true
+		}
+		5 * time.second {
+		}
+	}
+	if !both {
+		release <- true
+		first.close()
+		second.close()
+		t.stop()!
+	}
+	assert both, 'the second worker did not enter its handler while the first was blocked'
+	release <- true
+	release <- true
+	first_reply := first.response(false)!
+	second_reply := second.response(false)!
+	assert first_reply.body == 'slow', first_reply.body
+	assert second_reply.body == 'slow', second_reply.body
 	first.close()
 	second.close()
 	t.stop()!
