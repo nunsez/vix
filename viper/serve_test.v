@@ -647,8 +647,9 @@ fn test_a_partial_flush_holds_the_output_lease_until_flushed() {
 		server.close() or {}
 		listener.close() or {}
 	}
+	// Only the sender's buffer is shrunk: a tiny peer receive buffer closes the
+	// TCP window on Linux and stalls the drain on persist timers.
 	set_socket_buffer(server.handle, C.SO_SNDBUF, 4096)
-	set_socket_buffer(peer.sock.handle, C.SO_RCVBUF, 4096)
 	net.set_blocking(server.handle, false) or {}
 	mut h := hub.new(hub.HubOpts{})!
 	defer {
