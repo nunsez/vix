@@ -1,6 +1,6 @@
 # vix — Roadmap
 
-`v0.4.0` is prepared; `v0.1.0`–`v0.3.1` are released. Phases 0–18 and 20–22 are complete
+`v0.5.0` is prepared; `v0.1.0`–`v0.4.0` are released. Phases 0–18 and 20–23 are complete
 except the open items below; the detailed history lives in `CHANGELOG.md` and
 `SPECIFICATION.md`. Phase 19 stays a library over `vix.pool`.
 

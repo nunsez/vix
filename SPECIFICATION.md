@@ -1,6 +1,6 @@
 # vix — Design Specification
 
-Status: **0.2.0** · Created: 2026-06-06 · Updated: 2026-12-18
+Status: **0.5.0** · Created: 2026-06-06 · Updated: 2026-12-28
 
 Single source of truth for vix: one row per decision (`D*`) and per measured fact (`E*`).
 Nothing may contradict a row here. A new fact or decision is a new row; an old one is marked

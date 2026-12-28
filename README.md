@@ -677,7 +677,7 @@ the router.
 
 ## Status
 
-`0.4.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
+`0.5.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
 body, limits, shutdown and the in-process test client), the framework's own `viper` HTTP/1.1
 server with native TLS and the `fasthttp` adapter (serializer, file and stream responses), eight
 middleware packages (logger, request ids, CORS, timeout, session, CSRF,
