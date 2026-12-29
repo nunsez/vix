@@ -477,6 +477,19 @@ fn test_a_bare_lf_is_a_bad_request() {
 	t.stop()!
 }
 
+fn test_expect_100_continue_is_answered_before_the_body() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n')!
+	interim := c.response(false)!
+	assert interim.status() == 'HTTP/1.1 100 Continue', interim.head
+	c.write('hello')!
+	ok_hello(c.response(false)!)!
+	c.close()
+	t.stop()!
+}
+
 fn test_a_content_length_body_reaches_the_handler() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!

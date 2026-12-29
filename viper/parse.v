@@ -37,7 +37,7 @@ mut:
 	length     i64 // Content-Length, -1 when the head declares none
 	chunked    int
 	keep_alive int // the version keeps the connection or a header asked to keep it
-	has_conn   int // a Connection header was read
+	flags      int // version, Host, absolute-form and Expect bits
 	close      int // the connection must not serve another request
 	body_at    int // offset of the first body byte
 	done       int // the blank line has been read
@@ -68,8 +68,14 @@ const reason_length_not_number = -13
 const reason_length_disagree = -14
 const reason_length_and_chunked = -15
 const reason_transfer_coding = -16
+const reason_missing_host = -17
+const reason_host_count = -18
+const reason_host_value = -19
+const reason_control = -20
+const reason_target = -21
 const head_need_more = 0
 const head_complete = 1
+const head_flag_expect_continue = 8
 
 // ChunkStage is where the chunked decoder stands: reading a size line, moving a
 // payload, checking the CRLF after one, or skipping the trailers.
@@ -90,12 +96,13 @@ enum ChunkStage {
 // arrives in pieces is read once.
 struct HeadScan {
 mut:
-	cursor  C.viper_head
-	body_at int  // offset of the first body byte
-	count   int  // header lines read
-	length  i64  // Content-Length, -1 when the head declares none
-	chunked bool // the body is chunked
-	close   bool // the connection must not serve another request
+	cursor          C.viper_head
+	body_at         int  // offset of the first body byte
+	count           int  // header lines read
+	length          i64  // Content-Length, -1 when the head declares none
+	chunked         bool // the body is chunked
+	close           bool // the connection must not serve another request
+	expect_continue bool // the head asked for an interim 100 Continue
 }
 
 // new_cursor returns a cursor at the front of a request. The zero value is not a
@@ -129,6 +136,7 @@ fn (mut s HeadScan) feed(buf []u8, mut raw vix.RawRequest, limits vix.Limits) in
 		s.length = s.cursor.length
 		s.chunked = s.cursor.chunked != 0
 		s.close = s.cursor.close != 0
+		s.expect_continue = (s.cursor.flags & head_flag_expect_continue) != 0
 	}
 	return s.cursor.rc
 }
@@ -218,6 +226,11 @@ fn head_failure(reason int, limits vix.Limits) vix.HttpError {
 				message: 'the request body is not chunked'
 			)
 		}
+		reason_missing_host { bad_request('the request has no Host header') }
+		reason_host_count { bad_request('the request has more than one Host header') }
+		reason_host_value { bad_request('the Host header is malformed') }
+		reason_control { bad_request('a header or the request line contains a control character') }
+		reason_target { bad_request('the request target contains an invalid byte') }
 		else { bad_request('the request is malformed') }
 	}
 }
@@ -430,11 +443,7 @@ fn parse_chunk_size(line []u8) !i64 {
 			break
 		}
 		if size > max_length / 16 || (size == max_length / 16 && i64(digit) > max_length % 16) {
-			return vix.fail(
-				status:  413
-				code:    'payload_too_large'
-				message: 'a chunk declares more than ${max_length} bytes'
-			)
+			return bad_request('a chunk size overflows')
 		}
 		size = size * 16 + i64(digit)
 		digits++

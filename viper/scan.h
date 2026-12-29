@@ -36,12 +36,17 @@ typedef struct {
     long long length;        // Content-Length, -1 when the head declares none
     int chunked;
     int keep_alive; // the version keeps the connection unless a header closes it
-    int has_conn;   // a Connection header was read
+    int flags;      // version, Host, absolute-form and Expect bits
     int close;      // the connection must not serve another request
     int body_at;    // offset of the first body byte
     int done;       // the blank line has been read
     int rc;         // the code of the last call, VIPER_COMPLETE and up
 } viper_head;
+
+#define VIPER_F_HTTP11 1
+#define VIPER_F_HOST 2
+#define VIPER_F_ABSOLUTE 4
+#define VIPER_F_EXPECT_CONTINUE 8
 
 enum {
     VIPER_NEED_MORE = 0,
@@ -64,6 +69,11 @@ enum {
     VIPER_E_LENGTH_DISAGREE = -14,
     VIPER_E_LENGTH_AND_CHUNKED = -15,
     VIPER_E_TRANSFER_CODING = -16,
+    VIPER_E_MISSING_HOST = -17,
+    VIPER_E_HOST_COUNT = -18,
+    VIPER_E_HOST_VALUE = -19,
+    VIPER_E_CONTROL = -20,
+    VIPER_E_TARGET = -21,
 };
 
 // viper_ci_eq compares `n` bytes with a lower-case name, folding ASCII case.
@@ -76,6 +86,21 @@ static inline int viper_ci_eq(const unsigned char *p, const char *s, int n) {
     }
     return 1;
 }
+
+static inline uint32_t viper_load32(const unsigned char *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static inline uint64_t viper_load64(const unsigned char *p) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+#define VIPER_LOW32 UINT32_C(0x20202020)
+#define VIPER_LOW64 UINT64_C(0x2020202020202020)
 
 // viper_has_token reports whether a comma-separated header value names `token`,
 // ignoring case and the whitespace around each element.
@@ -105,34 +130,224 @@ static inline int viper_only_chunked_coding(const unsigned char *p, int n) {
     return stop - start == 7 && viper_ci_eq(p + start, "chunked", 7);
 }
 
+// viper_tchar_ok marks the bytes of an RFC 9110 token, so a method cannot carry
+// a control byte or a separator that a proxy might split on.
+static const unsigned char viper_tchar_ok[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+static const unsigned char viper_host_bad[256] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+};
+
+// viper_host_ok reports whether the Host field value `[vs, ve)` is non-empty and
+// contains no whitespace, control, non-ASCII, userinfo, path, query, fragment or
+// list comma. A 16-byte vector pass handles ordinary hosts; the scalar table is
+// the short-value and non-vector fallback.
+static inline
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+int viper_host_ok(const unsigned char *buf, int vs, int ve) {
+    if (vs >= ve) return 0;
+    int at = vs;
+#if defined(__SSE2__) || defined(__ARM_NEON)
+    if (ve >= 16) {
+#if defined(__SSE2__)
+        const __m128i low = _mm_set1_epi8(0x20);
+        const __m128i high = _mm_set1_epi8(0x7f);
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i c_at = _mm_set1_epi8('@');
+        const __m128i c_hash = _mm_set1_epi8('#');
+        const __m128i c_comma = _mm_set1_epi8(',');
+        const __m128i c_slash = _mm_set1_epi8('/');
+        const __m128i c_q = _mm_set1_epi8('?');
+#elif defined(__ARM_NEON)
+        const uint8x16_t low = vdupq_n_u8(0x20);
+        const uint8x16_t high = vdupq_n_u8(0x7f);
+        const uint8x16_t c_at = vdupq_n_u8('@');
+        const uint8x16_t c_hash = vdupq_n_u8('#');
+        const uint8x16_t c_comma = vdupq_n_u8(',');
+        const uint8x16_t c_slash = vdupq_n_u8('/');
+        const uint8x16_t c_q = vdupq_n_u8('?');
+        const uint64_t top = UINT64_C(0x8080808080808080);
+#endif
+        while (at + 16 <= ve) {
+#if defined(__SSE2__)
+            __m128i v = _mm_loadu_si128((const __m128i *)(buf + at));
+            __m128i m = _mm_cmpeq_epi8(_mm_min_epu8(v, low), v);
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(_mm_max_epu8(v, high), v));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_at));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_hash));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_comma));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_slash));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_q));
+            if (_mm_movemask_epi8(m) != 0) return 0;
+#elif defined(__ARM_NEON)
+            uint8x16_t v = vld1q_u8(buf + at);
+            uint8x16_t m = vcltq_u8(v, low);
+            m = vorrq_u8(m, vcgeq_u8(v, high));
+            m = vorrq_u8(m, vceqq_u8(v, c_at));
+            m = vorrq_u8(m, vceqq_u8(v, c_hash));
+            m = vorrq_u8(m, vceqq_u8(v, c_comma));
+            m = vorrq_u8(m, vceqq_u8(v, c_slash));
+            m = vorrq_u8(m, vceqq_u8(v, c_q));
+            uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(m), 0) & top;
+            uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(m), 1) & top;
+            if ((lo | hi) != 0) return 0;
+#endif
+            at += 16;
+        }
+        if (at < ve) {
+            int start = ve - 16;
+            unsigned keep = (unsigned)(0xffffu << (16 - (ve - at))) & 0xffffu;
+#if defined(__SSE2__)
+            __m128i v = _mm_loadu_si128((const __m128i *)(buf + start));
+            __m128i m = _mm_cmpeq_epi8(_mm_min_epu8(v, low), v);
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(_mm_max_epu8(v, high), v));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_at));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_hash));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_comma));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_slash));
+            m = _mm_or_si128(m, _mm_cmpeq_epi8(v, c_q));
+            if (((unsigned)_mm_movemask_epi8(m) & keep) != 0) return 0;
+#elif defined(__ARM_NEON)
+            uint8x16_t v = vld1q_u8(buf + start);
+            uint8x16_t m = vcltq_u8(v, low);
+            m = vorrq_u8(m, vcgeq_u8(v, high));
+            m = vorrq_u8(m, vceqq_u8(v, c_at));
+            m = vorrq_u8(m, vceqq_u8(v, c_hash));
+            m = vorrq_u8(m, vceqq_u8(v, c_comma));
+            m = vorrq_u8(m, vceqq_u8(v, c_slash));
+            m = vorrq_u8(m, vceqq_u8(v, c_q));
+            uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(m), 0) & top;
+            uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(m), 1) & top;
+            if ((lo | hi) != 0) {
+                unsigned mask = 0;
+                while (lo) {
+                    mask |= 1u << (__builtin_ctzll(lo) >> 3);
+                    lo &= lo - 1;
+                }
+                while (hi) {
+                    mask |= 1u << (8 + (__builtin_ctzll(hi) >> 3));
+                    hi &= hi - 1;
+                }
+                if ((mask & keep) != 0) return 0;
+            }
+#endif
+            return 1;
+        }
+        return 1;
+    }
+#endif
+    for (int j = vs; j < ve; j++) {
+        if (viper_host_bad[buf[j]]) return 0;
+    }
+    return 1;
+}
+
 // viper_request_line reads `method SP request-target SP HTTP-version` at
-// `[start, end)`. It runs once per request, so it is not inlined.
-static int viper_request_line(const unsigned char *buf, int start, int end, viper_head *h) {
+// `[start, end)`. It runs once per request and validates the method as a token,
+// the target as visible ASCII and the version as HTTP/1.0 or HTTP/1.1.
+static inline
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+int viper_request_line(const unsigned char *buf, int start, int end, viper_head *h) {
     int i;
     int sp1 = start;
     while (sp1 < end && buf[sp1] != ' ') sp1++;
     if (sp1 == start || sp1 == end) return VIPER_E_NO_METHOD;
+    int mlen = sp1 - start;
+    int known_method = 0;
+    if (mlen == 3) {
+        uint32_t m = viper_load32(buf + start); // includes the trailing SP
+        known_method = m == UINT32_C(0x20544547) || m == UINT32_C(0x20545550);
+    } else if (mlen == 4) {
+        uint32_t m = viper_load32(buf + start);
+        known_method = m == UINT32_C(0x54534f50) || m == UINT32_C(0x44414548);
+    }
+    if (!known_method) {
+        for (i = start; i < sp1; i++) {
+            if (!viper_tchar_ok[buf[i]]) return VIPER_E_NO_METHOD;
+        }
+    }
     int sp2 = sp1 + 1;
-    while (sp2 < end && buf[sp2] != ' ') sp2++;
+    int q = -1;
+    while (sp2 < end && buf[sp2] != ' ') {
+        unsigned char c = buf[sp2];
+        if (c < 0x21 || c >= 0x7f) return VIPER_E_TARGET;
+        if (c == '?' && q < 0) q = sp2;
+        sp2++;
+    }
     if (sp2 == sp1 + 1 || sp2 == end) return VIPER_E_NO_TARGET;
     int vlen = end - sp2 - 1;
     const unsigned char *v = buf + sp2 + 1;
-    if (vlen == 8 && memcmp(v, "HTTP/1.1", 8) == 0) {
+    if (vlen == 8 && viper_load64(v) == UINT64_C(0x312e312f50545448)) {
         h->keep_alive = 1;
-    } else if (vlen == 8 && memcmp(v, "HTTP/1.0", 8) == 0) {
+        h->flags |= VIPER_F_HTTP11;
+    } else if (vlen == 8 && viper_load64(v) == UINT64_C(0x302e312f50545448)) {
         h->keep_alive = 0;
     } else {
         return VIPER_E_VERSION;
     }
+    int ta = sp1 + 1;
+    int tl = sp2 - ta;
     h->method_at = start;
     h->method_len = sp1 - start;
-    h->target_at = sp1 + 1;
-    h->target_len = sp2 - sp1 - 1;
-    int q = -1;
-    for (i = h->target_at; i < h->target_at + h->target_len; i++) {
-        if (buf[i] == '?') {
-            q = i;
-            break;
+    h->target_at = ta;
+    h->target_len = tl;
+    if (buf[ta] != '/' && tl >= 7) {
+        int scheme = 0;
+        if (viper_ci_eq(buf + ta, "http://", 7)) {
+            scheme = 7;
+        } else if (tl >= 8 && viper_ci_eq(buf + ta, "https://", 8)) {
+            scheme = 8;
+        }
+        if (scheme > 0) {
+            h->flags |= VIPER_F_ABSOLUTE;
+            int auth = ta + scheme;
+            int p = auth;
+            while (p < ta + tl && buf[p] != '/' && buf[p] != '?') p++;
+            if (p == auth) return VIPER_E_TARGET;
+            if (p < ta + tl) {
+                h->target_at = p;
+                h->target_len = ta + tl - p;
+            } else {
+                h->target_at = ta + tl;
+                h->target_len = 0;
+            }
+            if (q < h->target_at) q = -1;
         }
     }
     if (q < 0) {
@@ -148,14 +363,48 @@ static int viper_request_line(const unsigned char *buf, int start, int end, vipe
     return 0;
 }
 
+// viper_known_header classifies the headers the transport itself reads, using
+// one length switch and 32/64-bit case-folded loads instead of a per-byte loop.
+// 1 Host, 2 Content-Length, 3 Transfer-Encoding, 4 Connection, 5 Expect.
+static inline
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
+int viper_known_header(const unsigned char *p, int nlen) {
+    switch (nlen) {
+    case 4:
+        if ((viper_load32(p) | VIPER_LOW32) == UINT32_C(0x74736f68)) return 1;
+        break;
+    case 6:
+        if ((viper_load32(p) | VIPER_LOW32) == UINT32_C(0x65707865)
+            && (p[4] | 0x20) == 'c' && (p[5] | 0x20) == 't') return 5;
+        break;
+    case 10:
+        if ((viper_load64(p) | VIPER_LOW64) == UINT64_C(0x697463656e6e6f63)
+            && (p[8] | 0x20) == 'o' && (p[9] | 0x20) == 'n') return 4;
+        break;
+    case 14:
+        if ((viper_load64(p) | VIPER_LOW64) == UINT64_C(0x2d746e65746e6f63)
+            && (viper_load64(p + 6) | VIPER_LOW64) == UINT64_C(0x6874676e656c2d74)) return 2;
+        break;
+    case 17:
+        if ((viper_load64(p) | VIPER_LOW64) == UINT64_C(0x726566736e617274)
+            && (viper_load64(p + 8) | VIPER_LOW64) == UINT64_C(0x6e69646f636e652d)
+            && (p[16] | 0x20) == 'g') return 3;
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
 // viper_framing_header reads one of the three headers the transport itself reads:
 // `Content-Length`, `Transfer-Encoding` and `Connection`. It runs at most a few
 // times per request, so it is not inlined.
-static int viper_framing_header(const unsigned char *buf, int start, int end, int colon,
+static int viper_framing_header(const unsigned char *buf, int kind, int end, int colon,
                                 viper_head *h, long long max_body) {
     int i;
-    int nlen = colon - start;
-    if (nlen == 14 && viper_ci_eq(buf + start, "content-length", 14)) {
+    if (kind == 2) {
         int vs = colon + 1, ve = end;
         while (vs < ve && (buf[vs] == ' ' || buf[vs] == '\t')) vs++;
         while (ve > vs && (buf[ve - 1] == ' ' || buf[ve - 1] == '\t')) ve--;
@@ -170,13 +419,12 @@ static int viper_framing_header(const unsigned char *buf, int start, int end, in
         if (h->length >= 0 && h->length != n) return VIPER_E_LENGTH_DISAGREE;
         h->length = n;
         if (n > max_body) return VIPER_E_BODY_SIZE;
-    } else if (nlen == 17 && viper_ci_eq(buf + start, "transfer-encoding", 17)) {
+    } else if (kind == 3) {
         if (h->chunked || !viper_only_chunked_coding(buf + colon + 1, end - colon - 1)) {
             return VIPER_E_TRANSFER_CODING;
         }
         h->chunked = 1;
-    } else if (nlen == 10 && viper_ci_eq(buf + start, "connection", 10)) {
-        h->has_conn = 1;
+    } else if (kind == 4) {
         // `Connection` is a list-valued field: repeated lines are combined, so
         // a token in any line counts and `close` wins over `keep-alive`.
         if (viper_has_token(buf + colon + 1, end - colon - 1, "close", 5)) {
@@ -205,20 +453,93 @@ static inline int viper_head_scan(const unsigned char *buf, int len, viper_head 
 #if defined(__SSE2__)
     const __m128i nl = _mm_set1_epi8('\n');
     const __m128i cl = _mm_set1_epi8(':');
+    const __m128i cr = _mm_set1_epi8('\r');
+    const __m128i zero = _mm_set1_epi8(0);
 #elif defined(__ARM_NEON)
     const uint8x16_t nl = vdupq_n_u8('\n');
     const uint8x16_t cl = vdupq_n_u8(':');
+    const uint8x16_t cr = vdupq_n_u8('\r');
+    const uint8x16_t zero = vdupq_n_u8(0);
     const uint64_t high = UINT64_C(0x8080808080808080);
 #endif
+    if (!h->first) {
+        // The request line is one line; only the newline marker is needed here.
+        // Its target bytes get their own validation in `viper_request_line`, and
+        // the control-byte scan below starts at the first header line.
+        int start = line;
+        int j = i;
+        int at = -1;
+        while (j < len) {
+#if defined(__SSE2__)
+            if (j + 16 <= len) {
+                __m128i v = _mm_loadu_si128((const __m128i *)(buf + j));
+                unsigned m = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, nl));
+                if (m) {
+                    at = j + __builtin_ctz(m);
+                    break;
+                }
+                j += 16;
+                continue;
+            }
+#elif defined(__ARM_NEON)
+            if (j + 16 <= len) {
+                uint8x16_t v = vld1q_u8(buf + j);
+                uint8x16_t eq = vceqq_u8(v, nl);
+                uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(eq), 0) & high;
+                uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(eq), 1) & high;
+                if (lo) {
+                    at = j + (__builtin_ctzll(lo) >> 3);
+                    break;
+                }
+                if (hi) {
+                    at = j + 8 + (__builtin_ctzll(hi) >> 3);
+                    break;
+                }
+                j += 16;
+                continue;
+            }
+#endif
+            if (buf[j] == '\n') {
+                at = j;
+                break;
+            }
+            j++;
+        }
+        if (at < 0) {
+            h->scanned = len;
+            return VIPER_NEED_MORE;
+        }
+        if (at == start || buf[at - 1] != '\r') {
+            rc = VIPER_E_BARE_LF;
+            goto out;
+        }
+        int end = at - 1;
+        if (end == start) {
+            rc = VIPER_E_EMPTY_REQUEST_LINE;
+            goto out;
+        }
+        rc = viper_request_line(buf, start, end, h);
+        if (rc != 0) goto out;
+        i = at + 1;
+        line = i;
+        colon = -1;
+    }
     while (i < len) {
         npos = 0;
         int block = 0;
 #if defined(__SSE2__)
-        if (i + 16 <= len) {
+        if (i + 17 <= len) {
             block = 1;
             __m128i v = _mm_loadu_si128((const __m128i *)(buf + i));
+            __m128i next = _mm_loadu_si128((const __m128i *)(buf + i + 1));
+            __m128i m_nl = _mm_cmpeq_epi8(v, nl);
+            __m128i m_cl = _mm_cmpeq_epi8(v, cl);
+            __m128i m_cr = _mm_cmpeq_epi8(v, cr);
+            __m128i m_next_lf = _mm_cmpeq_epi8(next, nl);
+            __m128i m_bad_cr = _mm_andnot_si128(m_next_lf, m_cr);
+            __m128i m_nul = _mm_cmpeq_epi8(v, zero);
             unsigned m = (unsigned)_mm_movemask_epi8(
-                _mm_or_si128(_mm_cmpeq_epi8(v, nl), _mm_cmpeq_epi8(v, cl)));
+                _mm_or_si128(_mm_or_si128(_mm_or_si128(m_nl, m_cl), m_bad_cr), m_nul));
             while (m) {
                 pos[npos++] = i + __builtin_ctz(m);
                 m &= m - 1;
@@ -226,12 +547,19 @@ static inline int viper_head_scan(const unsigned char *buf, int len, viper_head 
             i += 16;
         }
 #elif defined(__ARM_NEON)
-        if (i + 16 <= len) {
+        if (i + 17 <= len) {
             block = 1;
             uint8x16_t v = vld1q_u8(buf + i);
-            uint8x16_t eq = vorrq_u8(vceqq_u8(v, nl), vceqq_u8(v, cl));
-            uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(eq), 0) & high;
-            uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(eq), 1) & high;
+            uint8x16_t next = vld1q_u8(buf + i + 1);
+            uint8x16_t m_nl = vceqq_u8(v, nl);
+            uint8x16_t m_cl = vceqq_u8(v, cl);
+            uint8x16_t m_cr = vceqq_u8(v, cr);
+            uint8x16_t m_next_lf = vceqq_u8(next, nl);
+            uint8x16_t m_bad_cr = vbicq_u8(m_cr, m_next_lf);
+            uint8x16_t m_nul = vceqq_u8(v, zero);
+            uint8x16_t m_ev = vorrq_u8(vorrq_u8(vorrq_u8(m_nl, m_cl), m_bad_cr), m_nul);
+            uint64_t lo = vgetq_lane_u64(vreinterpretq_u64_u8(m_ev), 0) & high;
+            uint64_t hi = vgetq_lane_u64(vreinterpretq_u64_u8(m_ev), 1) & high;
             while (lo) {
                 pos[npos++] = i + (__builtin_ctzll(lo) >> 3);
                 lo &= lo - 1;
@@ -247,70 +575,130 @@ static inline int viper_head_scan(const unsigned char *buf, int len, viper_head 
             // The tail is fewer than sixteen bytes, or a platform without a vector
             // scan: the bytes are read one at a time.
             unsigned char b = buf[i];
-            if (b == ':' || b == '\n') pos[npos++] = i;
+            if (b == ':' || b == '\n') {
+                pos[npos++] = i;
+            } else if (b == '\r') {
+                if (i + 1 >= len) break;
+                if (buf[i + 1] != '\n') {
+                    rc = VIPER_E_CONTROL;
+                    goto out;
+                }
+            } else if (b == 0) {
+                rc = VIPER_E_CONTROL;
+                goto out;
+            }
             i++;
         }
         for (k = 0; k < npos; k++) {
             int at = pos[k];
-            if (buf[at] == ':') {
+            unsigned char b = buf[at];
+            if (b == ':') {
                 if (colon < 0) colon = at;
                 continue;
             }
-            if (at == line || buf[at - 1] != '\r') {
-                rc = VIPER_E_BARE_LF;
-                goto out;
-            }
-            int end = at - 1;
-            if (end == line) {
-                // The blank line: the head ends here, and the checks that need the
-                // whole head run now, before a byte of the body is read.
-                if (!h->first) {
-                    rc = VIPER_E_EMPTY_REQUEST_LINE;
+            if (b == '\n') {
+                if (at == line || buf[at - 1] != '\r') {
+                    rc = VIPER_E_BARE_LF;
                     goto out;
                 }
-                if (h->chunked && h->length >= 0) {
-                    rc = VIPER_E_LENGTH_AND_CHUNKED;
+                int end = at - 1;
+                if (end == line) {
+                    // The blank line: the head ends here, and the checks that need the
+                    // whole head run now, before a byte of the body is read.
+                    if ((h->flags & VIPER_F_HTTP11) && !(h->flags & VIPER_F_HOST)
+                        && !(h->flags & VIPER_F_ABSOLUTE)) {
+                        rc = VIPER_E_MISSING_HOST;
+                        goto out;
+                    }
+                    if (h->chunked && h->length >= 0) {
+                        rc = VIPER_E_LENGTH_AND_CHUNKED;
+                        goto out;
+                    }
+                    if (!h->keep_alive) h->close = 1;
+                    h->body_at = at + 1;
+                    h->done = 1;
+                    rc = VIPER_COMPLETE;
                     goto out;
                 }
-                if (!h->keep_alive) h->close = 1;
-                h->body_at = at + 1;
-                h->done = 1;
-                rc = VIPER_COMPLETE;
-                goto out;
-            }
-            if (!h->first) {
-                rc = viper_request_line(buf, line, end, h);
-                if (rc != 0) goto out;
+                // A line that starts with whitespace is a folded line, and a name that
+                // ends before a space is a name a proxy may read as another header.
+                if (buf[line] == ' ' || buf[line] == '\t') {
+                    rc = VIPER_E_FOLDED_LINE;
+                    goto out;
+                }
+                if (colon <= line || colon >= end) {
+                    rc = VIPER_E_NO_NAME;
+                    goto out;
+                }
+                if (colon - 1 > line && (buf[colon - 1] == ' ' || buf[colon - 1] == '\t')) {
+                    rc = VIPER_E_SPACE_BEFORE_COLON;
+                    goto out;
+                }
+                count++;
+                if (count > max_header_count) {
+                    rc = VIPER_E_HEADER_COUNT;
+                    goto out;
+                }
+                int kind = viper_known_header(buf + line, colon - line);
+                if (kind >= 2 && kind <= 4) {
+                    rc = viper_framing_header(buf, kind, end, colon, h, max_body);
+                    if (rc != 0) goto out;
+                } else if (kind == 1) {
+                    if (h->flags & VIPER_F_HOST) {
+                        rc = VIPER_E_HOST_COUNT;
+                        goto out;
+                    }
+                    h->flags |= VIPER_F_HOST;
+                    // In absolute-form the authority of the target is the host, so the
+                    // received Host field is ignored (RFC 9112 3.2.2).
+                    if (!(h->flags & VIPER_F_ABSOLUTE)) {
+                        int vs = colon + 1, ve = end;
+                        while (vs < ve && (buf[vs] == ' ' || buf[vs] == '\t')) vs++;
+                        while (ve > vs && (buf[ve - 1] == ' ' || buf[ve - 1] == '\t')) ve--;
+                        if (!viper_host_ok(buf, vs, ve)) {
+                            rc = VIPER_E_HOST_VALUE;
+                            goto out;
+                        }
+                        // The vector quick pass in viper_host_ok only covers long
+                        // values; the scalar allowlist is the final authority.
+                        if (ve - vs >= 16) {
+                            for (int j = vs; j < ve; j++) {
+                                if (viper_host_bad[buf[j]]) {
+                                    rc = VIPER_E_HOST_VALUE;
+                                    goto out;
+                                }
+                            }
+                        }
+                    }
+                } else if (kind == 5) {
+                    int vs = colon + 1, ve = end;
+                    while (vs < ve && (buf[vs] == ' ' || buf[vs] == '\t')) vs++;
+                    while (ve > vs && (buf[ve - 1] == ' ' || buf[ve - 1] == '\t')) ve--;
+                    if (ve - vs == 12 && viper_ci_eq(buf + vs, "100-continue", 12)) {
+                        h->flags |= VIPER_F_EXPECT_CONTINUE;
+                    }
+                }
                 line = at + 1;
                 colon = -1;
                 continue;
             }
-            // A line that starts with whitespace is a folded line, and a name that
-            // ends before a space is a name a proxy may read as another header.
-            if (buf[line] == ' ' || buf[line] == '\t') {
-                rc = VIPER_E_FOLDED_LINE;
-                goto out;
+            if (b == '\r') {
+                if (at + 1 >= len) {
+                    i = at;
+                    h->scanned = i;
+                    h->line = line;
+                    h->colon = colon;
+                    h->count = count;
+                    return VIPER_NEED_MORE;
+                }
+                if (buf[at + 1] != '\n') {
+                    rc = VIPER_E_CONTROL;
+                    goto out;
+                }
+                continue;
             }
-            if (colon <= line || colon >= end) {
-                rc = VIPER_E_NO_NAME;
-                goto out;
-            }
-            if (colon - 1 > line && (buf[colon - 1] == ' ' || buf[colon - 1] == '\t')) {
-                rc = VIPER_E_SPACE_BEFORE_COLON;
-                goto out;
-            }
-            count++;
-            if (count > max_header_count) {
-                rc = VIPER_E_HEADER_COUNT;
-                goto out;
-            }
-            int nlen = colon - line;
-            if (nlen == 14 || nlen == 17 || nlen == 10) {
-                rc = viper_framing_header(buf, line, end, colon, h, max_body);
-                if (rc != 0) goto out;
-            }
-            line = at + 1;
-            colon = -1;
+            rc = VIPER_E_CONTROL;
+            goto out;
         }
     }
     h->scanned = i;

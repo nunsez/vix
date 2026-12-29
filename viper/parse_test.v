@@ -282,9 +282,9 @@ fn test_an_overflowing_content_length_is_refused() {
 
 fn test_an_overflowing_chunk_size_is_refused() {
 	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000000\r\n',
-		default_limits()) == 413
+		default_limits()) == 400
 	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n',
-		default_limits()) == 413
+		default_limits()) == 400
 }
 
 fn test_a_transfer_encoding_that_is_not_chunked_is_refused() {
@@ -352,4 +352,59 @@ fn test_a_header_block_over_the_limit_is_refused() {
 	limits := limits_with(1 << 20, 100, 32)
 	assert refused_status('GET / HTTP/1.1\r\nHost: example.com\r\nX-Probe: value-value\r\n\r\n',
 		limits) == 431
+}
+
+fn test_a_missing_host_header_is_refused_for_http_11() {
+	assert refused_status('GET / HTTP/1.1\r\n\r\n', default_limits()) == 400
+	mut raw := vix.RawRequest{}
+	buf := 'GET / HTTP/1.0\r\n\r\n'.bytes()
+	must_head(buf, mut raw, default_limits())
+}
+
+fn test_duplicate_and_malformed_host_headers_are_refused() {
+	assert refused_status('GET / HTTP/1.1\r\nHost: a\r\nHost: a\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost: user@a\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost: a/path\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost: a, b\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost:\r\n\r\n', default_limits()) == 400
+}
+
+fn test_an_absolute_form_target_is_normalized() {
+	buf := 'GET http://example.com/hello?name=vix HTTP/1.1\r\nHost: example.com\r\n\r\n'.bytes()
+	mut raw := vix.RawRequest{}
+	consumed := must_parse(buf, mut raw, default_limits())
+	assert consumed == buf.len
+	assert raw.path.bytestr() == '/hello'
+	assert raw.query.bytestr() == 'name=vix'
+	empty_host := 'GET http://example.com/spec/headers HTTP/1.1\r\nHost:\r\n\r\n'.bytes()
+	mut second := vix.RawRequest{}
+	must_parse(empty_host, mut second, default_limits())
+	assert second.path.bytestr() == '/spec/headers'
+}
+
+fn test_control_bytes_in_the_head_are_refused() {
+	assert refused_status('GET / HTTP/1.1\r\nHost: a\r\nX-Nul: a\x00b\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost: a\r\nX-Cr: a\rb\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET /a\x00b HTTP/1.1\r\nHost: a\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET /caf\xc3\xa9 HTTP/1.1\r\nHost: a\r\n\r\n', default_limits()) == 400
+	assert refused_status('POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\x00\r\n\r\n', default_limits()) == 400
+}
+
+fn test_method_tokens_and_long_hosts_are_validated() {
+	assert refused_status('G@T / HTTP/1.1\r\nHost: a\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET\x01 / HTTP/1.1\r\nHost: a\r\n\r\n', default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost: aaaaaaaaaaaaaaaa"\r\n\r\n',
+		default_limits()) == 400
+	assert refused_status('GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n', default_limits()) == 0
+}
+
+fn test_expect_continue_is_read_from_the_head() {
+	buf := 'POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n'.bytes()
+	mut raw := vix.RawRequest{}
+	head := must_head(buf, mut raw, default_limits())
+	assert head.expect_continue
+	other := 'GET / HTTP/1.1\r\nHost: a\r\n\r\n'.bytes()
+	mut second := vix.RawRequest{}
+	assert !must_head(other, mut second, default_limits()).expect_continue
 }

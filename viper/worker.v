@@ -162,15 +162,16 @@ mut:
 	// last is when the peer was last read from, in the loop's milliseconds, so a
 	// timer that fires early re-arms instead of closing a connection that has just
 	// been used.
-	last        i64
-	scan        HeadScan
-	chunk       Chunked
-	chunk_ready bool
-	head_done   bool
-	st          ConnState
-	ctx         vix.Ctx
-	read_held   bool
-	out_held    bool
+	last          i64
+	scan          HeadScan
+	chunk         Chunked
+	chunk_ready   bool
+	head_done     bool
+	continue_sent bool
+	st            ConnState
+	ctx           vix.Ctx
+	read_held     bool
+	out_held      bool
 	// vconn is the connection a handler may take, and it is a view of the one the
 	// transport accepted: a connection that is never taken costs no allocation and
 	// no copy of the socket.
@@ -1279,6 +1280,15 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			// buffer may grow to the body ceiling and a request that cannot fit is a 413
 			// and not a 431.
 			c.head_done = true
+			if c.scan.expect_continue && !c.continue_sent {
+				c.continue_sent = true
+				over_limit := !c.scan.chunked && c.scan.length > w.srv.limits.max_body_size
+				complete := !c.scan.chunked && i64(c.filled - c.scan.body_at) >= c.scan.length
+				if !over_limit && !complete {
+					w.acquire_out(mut c)
+					vbytes.push_string(mut c.out, 'HTTP/1.1 100 Continue\r\n\r\n')
+				}
+			}
 			mut body_end := c.scan.body_at
 			mut consumed := c.scan.body_at
 			if c.scan.chunked {
@@ -1368,6 +1378,7 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			c.chunk = Chunked{}
 			c.chunk_ready = false
 			c.head_done = false
+			c.continue_sent = false
 			if close_after {
 				c.closing = true
 				break
@@ -1558,6 +1569,7 @@ fn (mut w Worker) recycle(mut c LoopConn) {
 	c.chunk = Chunked{}
 	c.chunk_ready = false
 	c.head_done = false
+	c.continue_sent = false
 	c.closing = false
 	clear_raw_views(mut c.st.raw)
 	c.st.raw.conn = vix.Conn(unsafe { nil })
