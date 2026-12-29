@@ -1,6 +1,5 @@
 module gzip
 
-import compress.deflate
 import vix
 import vix.internal.bytes as vbytes
 import vix.internal.http as ihttp
@@ -15,8 +14,8 @@ const min_size = 256
 pub struct GzipOpts {
 pub:
 	// level is the DEFLATE compression level from 0 (stored, no compression) to
-	// 9 (most effort), with the same meaning as zlib's. Six is the default.
-	level int = 6
+	// 9 (most effort), with the same meaning as zlib's. Four is the default.
+	level int = 4
 	// scratch_buffer_max limits the capacity of the per-lane output buffer kept
 	// for a Bytes body between requests. Zero keeps it unbounded.
 	scratch_buffer_max int
@@ -24,11 +23,11 @@ pub:
 
 // CompressorScratch is one request slot's reusable compressor and the output
 // buffer a Bytes body needs. The DEFLATE tables survive from one request to the
-// next; compress_gzip_into resets the stream state itself, so reset only has to
-// satisfy the scratch contract.
+// next; gzip_into resets the encoder state itself, so reset only has to satisfy
+// the scratch contract.
 struct CompressorScratch {
 mut:
-	compressor         &deflate.Compressor = unsafe { nil }
+	compressor         &Deflater = unsafe { nil }
 	scratch_buffer_max int
 	// out is the reusable output buffer for a Bytes body, whose uncompressed
 	// bytes already occupy body_buf and cannot be overwritten in place. It is
@@ -50,15 +49,16 @@ fn (mut s CompressorScratch) reset() {
 // The middleware runs after the handler: it looks at the finished response,
 // adds `Vary: Accept-Encoding` to an eligible body, and when `Accept-Encoding`
 // allows gzip replaces the body with its compressed form and sets
-// `Content-Encoding: gzip`. It compresses every eligible response on every
-// request and keeps no copy, so a cached body is never served in place of the
-// current one.
+// `Content-Encoding: gzip` if that makes the body smaller; an incompressible body
+// goes out as it is with `Vary` still set. It compresses every eligible response
+// on every request and keeps no copy, so a cached body is never served in place of
+// the current one.
 //
 // The framework passes the application to the middleware factory at
 // registration, and the factory registers the per-request compressor scratch
 // there: the DEFLATE tables are reused across requests, one slot per concurrent
 // request. `level` selects the DEFLATE compression level from 0 to 9 and defaults
-// to 6. `scratch_buffer_max` caps the per-lane Bytes output buffer kept between
+// to 4. `scratch_buffer_max` caps the per-lane Bytes output buffer kept between
 // requests; zero leaves it unbounded.
 //
 // A body shorter than 256 bytes is not compressed, because gzip would make it
@@ -95,9 +95,7 @@ pub fn new(opts GzipOpts) vix.Middleware {
 			factory: fn [level, limit] () vix.Resettable {
 				return &CompressorScratch{
 					scratch_buffer_max: limit
-					compressor:         deflate.new_compressor(level) or {
-						panic('vix.middleware.gzip: cannot create a compressor: ${err.msg()}')
-					}
+					compressor:         Deflater.new(level)
 				}
 			}
 		)
@@ -139,13 +137,21 @@ fn compress_response(mut c vix.Ctx, key vix.ScratchKey) ! {
 			// The text lives in its own string, so the compressed stream goes
 			// straight into the response buffer without an intermediate copy.
 			raw := unsafe { c.resp.body.value.str.vbytes(c.resp.body.value.len) }
-			scratch.compressor.compress_gzip_into(raw, mut c.resp.body_buf) or { return }
+			scratch.compressor.gzip_into(raw, mut c.resp.body_buf)
+			if c.resp.body_buf.len >= raw.len {
+				// Gzip did not shrink the body: send the original and keep Vary,
+				// since the answer still depends on Accept-Encoding.
+				c.resp.body_buf.clear()
+				return
+			}
 		}
 		vix.Bytes {
 			// The uncompressed bytes occupy body_buf, so compress into another
 			// buffer and swap it with the scratch buffer, keeping both allocations
 			// for the next request.
-			scratch.compressor.compress_gzip_into(c.resp.body_buf, mut scratch.out) or {
+			scratch.compressor.gzip_into(c.resp.body_buf, mut scratch.out)
+			if scratch.out.len >= c.resp.body_buf.len {
+				scratch.out.clear()
 				return
 			}
 			old := c.resp.body_buf

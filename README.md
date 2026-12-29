@@ -370,7 +370,7 @@ to a compressible response. A body under 256 bytes, a file or stream body, and a
 already carries `Content-Encoding` are left alone. The middleware honours q-values, so
 `gzip;q=0` refuses compression and `*` grants it. The framework passes the application to the
 middleware factory at registration, and `gzip.new()` registers a reusable compressor per request
-slot through `App.scratch`; `level:` selects the DEFLATE level from 0 to 9 and defaults to 6:
+slot through `App.scratch`; `level:` selects the DEFLATE level from 0 to 9 and defaults to 4:
 
 ```v
 import vix.middleware.gzip

@@ -431,6 +431,64 @@ fn test_gzip_requires_an_app_owned_router() {
 	assert panicked, 'gzip on a standalone Router without an App must panic'
 }
 
+fn test_gzip_default_level_is_four() {
+	mut raw := []u8{}
+	for i in 0 .. 200 {
+		raw << '{"id":${i},"name":"Alpha Widget ${i}","category":"electronics","price":${328 + i % 7},"quantity":${15 + i % 3},"active":true,"tags":["fast","new"],"rating":{"score":48,"count":127},"total":${328 * 15 + i}},'
+			.bytes()
+	}
+	body := raw.bytestr()
+	packed := fn [body] (opts GzipOpts) []u8 {
+		mut app := vix.new(&GzipState{})
+		app.use(new(opts))
+		app.routes(fn [body] (mut r vix.Router) ! {
+			r.get('/body', fn [body] (mut c vix.Ctx) ! {
+				c.resp.text(body)
+			})!
+		})!
+		mut client := test.new(app)
+		return client.header(.accept_encoding, 'gzip').get('/body').body()
+	}
+	default_body := packed(GzipOpts{})
+	level4_body := packed(GzipOpts{ level: 4 })
+	level6_body := packed(GzipOpts{ level: 6 })
+	assert default_body == level4_body, 'the default gzip level must match level 4'
+	assert default_body != level6_body, 'the test body must distinguish level 4 from level 6'
+}
+
+fn test_gzip_falls_back_when_compression_would_grow() {
+	mut seed := u32(0x9e3779b9)
+	mut raw := []u8{len: 1024}
+	for i in 0 .. raw.len {
+		seed = seed * 1664525 + 1013904223
+		raw[i] = u8(seed >> 16)
+	}
+	body := raw.bytestr()
+	mut app := vix.new(&GzipState{})
+	app.use(new())
+	app.routes(fn [raw, body] (mut r vix.Router) ! {
+		r.get('/text', fn [body] (mut c vix.Ctx) ! {
+			c.resp.text(body)
+		})!
+		r.get('/bytes', fn [raw] (mut c vix.Ctx) ! {
+			c.resp.html_bytes(fn [raw] (mut out []u8) ! {
+				out << raw
+			})!
+		})!
+	})!
+	mut client := test.new(app)
+	text := client.header(.accept_encoding, 'gzip').get('/text')
+	assert text.status() == 200
+	assert text.header(.content_encoding) == ''
+	assert text.header(.vary).contains('Accept-Encoding')
+	assert text.text() == body
+	bytes := client.header(.accept_encoding, 'gzip').get('/bytes')
+	assert bytes.status() == 200
+	assert bytes.header(.content_encoding) == ''
+	assert bytes.header(.vary).contains('Accept-Encoding')
+	assert bytes.body() == raw
+}
+
 // panics reports whether `f` panicked. `recover()` must be called directly in a
 // defer block, and a function that recovers returns the zero value of its result
 // type, so the answer travels through a pointer.

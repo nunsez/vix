@@ -62,7 +62,7 @@ fn test_gzip_text_body_bench() {
 	}
 }
 
-// test_gzip_levels_bench measures the same 4 KiB text body at levels 1, 6 and 9,
+// test_gzip_levels_bench measures the same 4 KiB text body at levels 1, 4, 6 and 9,
 // so the default and the effective-score trade-off have a reproducible row.
 fn test_gzip_levels_bench() {
 	if os.getenv('VIX_BENCH') == '' {
@@ -74,7 +74,7 @@ fn test_gzip_levels_bench() {
 	}
 	body := raw.bytestr()
 	iters := 2_000
-	for level in [1, 6, 9] {
+	for level in [1, 4, 6, 9] {
 		mut app := vix.new(&GzipBenchState{})
 		app.use(new(level: level))
 		app.routes(fn [body] (mut r vix.Router) ! {
