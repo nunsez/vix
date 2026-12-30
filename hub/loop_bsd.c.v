@@ -113,14 +113,15 @@ fn (mut b Backend) change(fd int, filter int, flags int) ! {
 // wait fills `events` with the ready descriptors and returns how many it added.
 // The slice keeps its capacity between turns, so a steady loop allocates
 // nothing. A negative timeout blocks until one is ready; zero returns at once.
-fn (mut b Backend) wait(mut events []Event, timeout_ms int) !int {
+// timeout_ns is in nanoseconds; kqueue takes a timespec directly.
+fn (mut b Backend) wait(mut events []Event, timeout_ns i64) !int {
 	events.clear()
 	mut ts := C.timespec{}
 	mut timeout := &C.timespec(unsafe { nil })
-	if timeout_ms >= 0 {
+	if timeout_ns >= 0 {
 		ts = C.timespec{
-			tv_sec:  timeout_ms / 1000
-			tv_nsec: i64(timeout_ms % 1000) * 1_000_000
+			tv_sec:  timeout_ns / 1_000_000_000
+			tv_nsec: timeout_ns % 1_000_000_000
 		}
 		timeout = &ts
 	}

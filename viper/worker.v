@@ -867,7 +867,7 @@ fn (mut w Worker) pause_listener(mut h hub.Hub) {
 	}
 	w.listener_paused = true
 	h.set_interest(w.listener_id, false, false) or {}
-	h.add_timer(w.listener_id, h.now() + ms_of(w.accept_backoff), worker_on_listener_retry)
+	h.add_timer(w.listener_id, h.now() + hub.duration_ns(w.accept_backoff), worker_on_listener_retry)
 }
 
 // on_listener_retry re-arms the listener and tries again; another transient
@@ -960,7 +960,7 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	} else {
 		w.srv.opts.idle_timeout
 	}
-	h.add_timer(c.id, c.last + ms_of(timeout), worker_on_timeout)
+	h.add_timer(c.id, c.last + hub.duration_ns(timeout), worker_on_timeout)
 }
 
 // new_conn allocates a connection object. Its read and output buffers are leased
@@ -1054,7 +1054,7 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 		// cannot: a head over the header ceiling is a 431, a body over the body
 		// ceiling is a 413.
 		if !w.grow(mut c) {
-			w.date.update_ms(h.now())
+			w.date.refresh()
 			w.refuse(mut h, mut c)
 			return
 		}
@@ -1073,9 +1073,8 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 		return
 	}
 	c.filled += n
-	now := h.now()
-	c.last = now
-	w.serve(mut h, mut c, now)
+	c.last = h.now()
+	w.serve(mut h, mut c)
 	if c.id !in w.conns {
 		return
 	}
@@ -1142,7 +1141,7 @@ fn (mut w Worker) tls_handshake_step(mut h hub.Hub, mut c LoopConn) int {
 			// was accepted: a slow handshake is bounded by header_timeout.
 			now := h.now()
 			c.last = now
-			h.add_timer(c.id, now + ms_of(w.srv.opts.idle_timeout), worker_on_timeout)
+			h.add_timer(c.id, now + hub.duration_ns(w.srv.opts.idle_timeout), worker_on_timeout)
 			return 1
 		}
 		.want_read, .want_write {
@@ -1187,7 +1186,7 @@ fn (mut w Worker) on_read_tls(mut h hub.Hub, mut c LoopConn) {
 		w.acquire_read(mut c)
 		if c.filled >= c.read.len {
 			if !w.grow(mut c) {
-				w.date.update_ms(h.now())
+				w.date.refresh()
 				w.refuse(mut h, mut c)
 				return
 			}
@@ -1199,7 +1198,7 @@ fn (mut w Worker) on_read_tls(mut h hub.Hub, mut c LoopConn) {
 				c.filled += res.n
 				now := h.now()
 				c.last = now
-				w.serve(mut h, mut c, now)
+				w.serve(mut h, mut c)
 				if c.id !in w.conns {
 					return
 				}
@@ -1269,7 +1268,7 @@ fn (mut w Worker) on_write(mut h hub.Hub, id u64) {
 		return
 	}
 	if c.filled > 0 {
-		w.serve(mut h, mut c, h.now())
+		w.serve(mut h, mut c)
 		if c.id in w.conns {
 			w.release_read_if_idle(mut c)
 		}
@@ -1288,7 +1287,7 @@ fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 	} else {
 		w.srv.opts.idle_timeout
 	}
-	deadline := c.last + ms_of(timeout)
+	deadline := c.last + hub.duration_ns(timeout)
 	if h.now() < deadline {
 		h.add_timer(id, deadline, worker_on_timeout)
 		return
@@ -1298,8 +1297,8 @@ fn (mut w Worker) on_timeout(mut h hub.Hub, id u64) {
 
 // serve parses and answers the requests in the buffer, and stops when the buffer
 // holds only part of one or when the output is already backed up.
-fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
-	w.date.update_ms(now)
+fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn) {
+	w.date.refresh()
 	// One clock reading per event, shared by every request in the buffer, and only
 	// when the application set a deadline: with no `request_timeout` the core never
 	// reads the clock, so neither does the transport.
@@ -1864,12 +1863,4 @@ fn (mut w Worker) close_all(mut h hub.Hub) {
 		h.stop()
 	}
 	stdatomic.store_u64(&w.stopped, 1)
-}
-
-// ms_of turns a duration into the milliseconds the loop's clock counts.
-fn ms_of(d time.Duration) i64 {
-	if d <= 0 {
-		return 0
-	}
-	return i64((d + time.millisecond - 1) / time.millisecond)
 }

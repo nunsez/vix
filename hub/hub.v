@@ -16,9 +16,11 @@ fn C.read(fd i32, buf voidptr, count u32) int
 @[params]
 pub struct HubOpts {
 pub mut:
-	// now is the clock a timer deadline is compared against, in milliseconds
-	// since the Unix epoch. A test injects a clock it advances itself, so a
-	// timer fires without a real sleep. The default is the system clock.
+	// now is the timer clock in monotonic nanoseconds. A timer deadline is
+	// compared against this clock, never against wall time, so a system clock
+	// step cannot fire a timer early or hold it late. A test injects a clock it
+	// advances itself, so a timer fires without a real sleep. The default is the
+	// system monotonic clock.
 	now fn () i64 = default_now
 	// read_buffer is the size of the buffer each connection owns. It is the
 	// memory an idle connection costs, so it is a deployment choice: the default
@@ -56,9 +58,9 @@ struct Event {
 	writable bool
 }
 
-// hub_max_events bounds one backend turn, so a busy loop cannot starve timers for
-// longer than the time it takes to handle this many descriptors. It is also the
-// capacity of the event slice the hub reuses.
+// hub_max_events bounds one backend turn. It is also the capacity of the event
+// slice the hub reuses. Due timers run after the batch, so a full turn can still
+// delay a timer by the time it takes to handle this many descriptors.
 const hub_max_events = 256
 
 // EventFn is what a watched descriptor runs when one of its directions is ready.
@@ -108,6 +110,7 @@ mut:
 	ids              map[u64]int
 	user_data        voidptr
 	timers           TimerHeap
+	timer_epoch      u64
 	events           []Event
 	stopped          u64
 	conns            map[u64]&Client
@@ -200,13 +203,13 @@ fn (mut h Hub) drain_close() ! {
 		h.call_shutdown(mut c)
 		c.close()
 	}
-	deadline := h.now() + duration_ms(h.opts.close_timeout)
+	deadline := h.now() + duration_ns(h.opts.close_timeout)
 	for h.conns.len > 0 {
 		left := deadline - h.now()
 		if left <= 0 {
 			break
 		}
-		h.poll_once(time.Duration(left) * time.millisecond)!
+		h.poll_once(time.Duration(left))!
 	}
 }
 
@@ -291,7 +294,7 @@ fn (mut h Hub) drain_posts() {
 // it returns; a test drives one turn at a time with it.
 pub fn (mut h Hub) poll_once(timeout time.Duration) !int {
 	h.drain_posts()
-	n := h.backend.wait(mut h.events, h.wait_ms(timeout))!
+	n := h.backend.wait(mut h.events, h.wait_ns(timeout))!
 	mut handled := 0
 	for i in 0 .. n {
 		ev := h.events[i]
@@ -382,14 +385,15 @@ pub fn (mut h Hub) unwatch(id u64) ! {
 	h.backend.del(fd)!
 }
 
-// add_timer schedules a callback for a deadline in milliseconds on the loop's
-// clock. Several timers may share a deadline; the heap orders them by id. A timer
-// is identified by id: adding one with an id already pending replaces the old
-// timer. `remove_timer` cancels a pending timer.
+// add_timer schedules a callback for a deadline in monotonic nanoseconds on the
+// loop's clock. Several timers may share a deadline; the heap orders them by id.
+// A timer is identified by id: adding one with an id already pending replaces the
+// old timer. `remove_timer` cancels a pending timer.
 pub fn (mut h Hub) add_timer(id u64, deadline i64, cb TimerFn) {
 	h.timers.push(Timer{
 		deadline: deadline
 		id:       id
+		epoch:    h.timer_epoch
 		cb:       cb
 	})
 }
@@ -401,35 +405,42 @@ pub fn (mut h Hub) remove_timer(id u64) {
 	h.timers.remove(id)
 }
 
-// wait_ms is the backend timeout: the caller's bound, narrowed to the nearest
-// timer. -1 means no deadline at all and lets the backend block.
-fn (mut h Hub) wait_ms(timeout time.Duration) int {
-	mut ms := -1
+// wait_ns is the backend timeout in nanoseconds: the caller's bound, narrowed
+// to the nearest timer. -1 means no deadline at all and lets the backend block.
+fn (mut h Hub) wait_ns(timeout time.Duration) i64 {
+	mut wait := i64(-1)
 	if timeout > 0 {
-		ms = duration_ms(timeout)
+		wait = i64(timeout)
 	}
 	if entry := h.timers.peek() {
 		left := entry.deadline - h.now()
-		due := if left <= 0 { 0 } else { int(left) }
-		if ms < 0 || due < ms {
-			ms = due
+		due := if left <= 0 { i64(0) } else { left }
+		if wait < 0 || due < wait {
+			wait = due
 		}
 	}
-	return ms
+	return wait
 }
 
 // fire_timers runs every timer whose deadline has passed and returns how many it
-// ran. A timer is removed before its callback runs, so a callback that adds a
-// timer is not fired in the same turn.
+// ran. Each timer leaves the heap before its callback runs, so a callback can
+// cancel another timer that is still due. A timer added by a callback belongs to
+// the new epoch and waits for the next turn; if it is already due and reaches
+// the heap root, the turn ends so the loop cannot spin on it forever.
 fn (mut h Hub) fire_timers() int {
 	if h.timers.items.len == 0 {
 		return 0
 	}
-	mut fired := 0
+	h.timer_epoch++
+	epoch := h.timer_epoch
 	now := h.now()
+	mut fired := 0
 	for {
 		entry := h.timers.peek() or { break }
 		if entry.deadline > now {
+			break
+		}
+		if entry.epoch >= epoch {
 			break
 		}
 		due := h.timers.pop()
@@ -441,8 +452,6 @@ fn (mut h Hub) fire_timers() int {
 	return fired
 }
 
-// now reads the injected clock, falling back to the system clock when a caller
-// cleared it.
 // user_data returns the value the hub was created with, so a watch callback finds
 // the state of the caller that registered it.
 pub fn (h &Hub) user_data() voidptr {
@@ -461,8 +470,8 @@ pub fn (h &Hub) transport_data() voidptr {
 	return h.transport
 }
 
-// now returns the loop's clock in milliseconds, which is the clock a timer
-// deadline is compared against.
+// now returns the loop's timer clock in monotonic nanoseconds, which is the
+// clock a timer deadline is compared against.
 pub fn (h &Hub) now() i64 {
 	clock := h.opts.now
 	if isnil(clock) {

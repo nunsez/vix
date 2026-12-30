@@ -230,7 +230,7 @@ fn (mut h Hub) arm_tick(mut c Client) {
 	open := c.state() == .open
 	c.lock.unlock()
 	if tick > 0 && open {
-		h.add_timer(c.id, h.now() + duration_ms(tick), conn_on_tick)
+		h.add_timer(c.id, h.now() + duration_ns(tick), conn_on_tick)
 	}
 }
 

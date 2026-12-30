@@ -704,7 +704,7 @@ fn (mut h Hub) flush_codec(mut c Client) {
 	if shutting_down {
 		C.shutdown(c.fd(), C.SHUT_WR)
 		if arm {
-			h.add_timer(c.id, h.now() + duration_ms(h.opts.close_timeout), conn_on_timeout)
+			h.add_timer(c.id, h.now() + duration_ns(h.opts.close_timeout), conn_on_timeout)
 		}
 	}
 	write := c.codec.want_write() || (!empty && !c.codec.want_read())
@@ -824,7 +824,7 @@ fn (mut h Hub) flush(mut c Client) {
 	if shutting_down {
 		C.shutdown(fd, C.SHUT_WR)
 		if arm {
-			h.add_timer(c.id, h.now() + duration_ms(h.opts.close_timeout), conn_on_timeout)
+			h.add_timer(c.id, h.now() + duration_ns(h.opts.close_timeout), conn_on_timeout)
 		}
 	}
 	h.set_interest_client(mut c, true, !empty) or { h.finish(mut c) }

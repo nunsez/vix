@@ -2,19 +2,19 @@ module hub
 
 import time
 
-// default_now is the clock a hub uses when HubOpts.now is not set: milliseconds
-// since the Unix epoch, the unit every timer deadline is in. It reads UTC instead
-// of local time because `time.now()` calls `localtime_r`, whose process-wide lock
-// collapses throughput once many worker loops read the clock concurrently.
+// default_now is the clock a hub uses when HubOpts.now is not set: monotonic
+// nanoseconds from the system's monotonic clock. Timer deadlines use the same
+// unit, so a wall-clock step cannot fire a timer early or hold it late.
 fn default_now() i64 {
-	return time.utc().unix_milli()
+	return i64(time.sys_mono_now())
 }
 
-// duration_ms rounds a duration up to whole milliseconds, so a sub-millisecond
-// timeout still waits instead of turning into a zero timeout that spins.
-fn duration_ms(d time.Duration) int {
+// duration_ns converts a duration to the non-negative nanoseconds the loop's
+// clock counts. A non-positive duration is zero, so an immediate deadline does
+// not become a negative one.
+pub fn duration_ns(d time.Duration) i64 {
 	if d <= 0 {
 		return 0
 	}
-	return int((d + time.millisecond - 1) / time.millisecond)
+	return i64(d)
 }

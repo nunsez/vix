@@ -11,6 +11,7 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Changed
 
+- **Hub timers use a monotonic nanosecond clock and sub-millisecond waits.** `Hub.now()`/`HubOpts.now` are monotonic ns, Linux waits with `epoll_pwait2` (per-loop fallback to `epoll_wait`), and BSD/macOS pass a `timespec`; wall-clock time remains only in the `Date` header. Each timer leaves the heap before its callback runs, a timer added by a callback waits for the next turn, and the loop flushes timer writes at the end of the turn (D247, E254).
 - **`vix.middleware.gzip` encodes JSON bodies ~1.6x faster and ~11% smaller.** The pure-V DEFLATE encoder now uses four-byte hashing, chunk-sized hash tables, lazy matching, packed tokens, a raw-pointer bit writer and faster Huffman construction; the default level 4 remains the best by effective score (D246, E252).
 
 ### Fixed

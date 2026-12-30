@@ -43,7 +43,7 @@ fn (mut c TestConn) set_write_timeout(d time.Duration) {
 // real sleep.
 struct Clock {
 mut:
-	ms i64
+	ns i64
 }
 
 // Pair is a connected TCP pair: `server` is the side the hub owns and `peer` is
@@ -203,12 +203,12 @@ fn test_a_head_and_the_first_event_in_one_segment() ! {
 
 fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 	mut clock := &Clock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := hub.new_pool(hub.HubOpts{
 		workers: 1
 		now:     fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 	})!
 	defer {
@@ -255,10 +255,10 @@ fn test_head_events_and_heartbeat_on_an_injected_clock() ! {
 	assert third == 'event: tick\ndata: three\n\n', 'expected the third event, got "${third}"'
 
 	// The tick at 1100 sees the traffic since the attach and writes no comment.
-	clock.ms = 1100
+	clock.ns = 1_100_000_000
 	h.poll_once(10 * time.millisecond)!
 	// Nothing went out since that tick, so the one at 1200 writes the comment.
-	clock.ms = 1200
+	clock.ns = 1_200_000_000
 	h.poll_once(10 * time.millisecond)!
 	// A tick writes after the turn has already drained its wakes, so the bytes
 	// leave on the next turn. That is one loop iteration, not a lost heartbeat.

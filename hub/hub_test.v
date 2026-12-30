@@ -24,11 +24,11 @@ fn (mut s Sink) add_id(id u64) {
 // sleep.
 struct Clock {
 mut:
-	ms i64
+	ns i64
 }
 
-fn (mut c Clock) set(ms i64) {
-	c.ms = ms
+fn (mut c Clock) set(ns i64) {
+	c.ns = ns
 }
 
 // Pair is a connected TCP pair: `server` is the side a watch owns and `client`
@@ -192,47 +192,147 @@ fn test_watch_rejects_a_duplicate_registration() ! {
 
 fn test_timer_fires_on_injected_clock() ! {
 	mut clock := &Clock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := new(
 		now: fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 	)!
 	defer {
 		h.close()
 	}
 	mut sink := &Sink{}
-	h.add_timer(7, 1050, fn [sink] (mut h Hub, id u64) {
+	h.add_timer(7, 1_050_000_000, fn [sink] (mut h Hub, id u64) {
 		sink.add_id(id)
 	})
 	mut handled := h.poll_once(1 * time.millisecond)!
 	assert handled == 0, 'expected no event before the deadline, got ${handled}'
 	assert sink.ids.len == 0, 'expected the timer not to fire early, got ${sink.ids}'
-	clock.set(1050)
+	clock.set(1_050_000_000)
 	handled = h.poll_once(0)!
 	assert handled == 1, 'expected the due timer to fire, got ${handled}'
 	assert sink.ids == [u64(7)], 'expected timer 7, got ${sink.ids}'
 }
 
-fn test_a_removed_timer_does_not_fire() ! {
+fn test_timer_waits_for_a_sub_millisecond_deadline() ! {
 	mut clock := &Clock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := new(
 		now: fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 	)!
 	defer {
 		h.close()
 	}
 	mut sink := &Sink{}
-	h.add_timer(7, 1050, fn [sink] (mut h Hub, id u64) {
+	h.add_timer(7, 1_000_200_000, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	left := h.wait_ns(0)
+	assert left == 200_000, 'expected the 200 us remainder, got ${left}'
+	clock.ns = 1_000_199_999
+	assert h.poll_once(0)! == 0, 'expected no fire 1 ns before the deadline'
+	assert sink.ids.len == 0, 'expected the timer not to fire early, got ${sink.ids}'
+	clock.ns = 1_000_200_000
+	assert h.poll_once(0)! == 1, 'expected the timer at its nanosecond deadline'
+	assert sink.ids == [u64(7)], 'expected timer 7, got ${sink.ids}'
+}
+
+fn test_a_timer_added_by_a_callback_fires_next_turn() ! {
+	mut clock := &Clock{
+		ns: 1_000_000_000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ns
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut sink := &Sink{}
+	h.add_timer(1, 1_000_000_000, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+		h.add_timer(2, 1_000_000_000, fn [sink] (mut h Hub, id u64) {
+			sink.add_id(id)
+		})
+	})
+	assert h.poll_once(0)! == 1, 'expected only the first due timer in the first turn'
+	assert sink.ids == [u64(1)], 'expected only timer 1, got ${sink.ids}'
+	assert h.poll_once(0)! == 1, 'expected the added timer in the next turn'
+	assert sink.ids == [u64(1), u64(2)], 'expected timer 2 next, got ${sink.ids}'
+}
+
+fn test_a_callback_can_cancel_another_due_timer() ! {
+	mut clock := &Clock{
+		ns: 1_000_000_000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ns
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut sink := &Sink{}
+	h.add_timer(1, 1_000_000_000, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+		h.remove_timer(2)
+	})
+	h.add_timer(2, 1_000_000_000, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+	})
+	assert h.poll_once(0)! == 1, 'expected only timer 1 to fire'
+	assert sink.ids == [u64(1)], 'expected timer 2 to be cancelled, got ${sink.ids}'
+}
+
+fn test_a_timer_added_earlier_in_a_callback_waits_for_the_next_turn() ! {
+	mut clock := &Clock{
+		ns: 1_000_000_000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ns
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut sink := &Sink{}
+	h.add_timer(1, 1_000_000_000, fn [sink] (mut h Hub, id u64) {
+		sink.add_id(id)
+		h.add_timer(2, 999_999_999, fn [sink] (mut h Hub, id u64) {
+			sink.add_id(id)
+		})
+	})
+	assert h.poll_once(0)! == 1, 'expected the callback timer to wait for the next turn'
+	assert sink.ids == [u64(1)], 'expected only timer 1, got ${sink.ids}'
+	assert h.poll_once(0)! == 1, 'expected the callback timer in the next turn'
+	assert sink.ids == [u64(1), u64(2)], 'expected timer 2 next, got ${sink.ids}'
+}
+
+fn test_a_removed_timer_does_not_fire() ! {
+	mut clock := &Clock{
+		ns: 1_000_000_000
+	}
+	mut h := new(
+		now: fn [clock] () i64 {
+			return clock.ns
+		}
+	)!
+	defer {
+		h.close()
+	}
+	mut sink := &Sink{}
+	h.add_timer(7, 1_050_000_000, fn [sink] (mut h Hub, id u64) {
 		sink.add_id(id)
 	})
 	h.remove_timer(7)
-	clock.set(1050)
+	clock.set(1_050_000_000)
 	handled := h.poll_once(1 * time.millisecond)!
 	assert handled == 0, 'expected no timer after cancellation, got ${handled}'
 	assert sink.ids.len == 0, 'expected the cancelled timer not to run, got ${sink.ids}'
@@ -246,11 +346,11 @@ fn test_timer_index_does_not_grow_with_unique_id_churn() ! {
 		h.close()
 	}
 	for i in 0 .. 64 {
-		h.add_timer(u64(i + 1), 60_000, timer_index_noop)
+		h.add_timer(u64(i + 1), 60_000_000_000, timer_index_noop)
 	}
 	for i in 0 .. 5000 {
 		id := u64(1000 + i)
-		h.add_timer(id, 60_000, timer_index_noop)
+		h.add_timer(id, 60_000_000_000, timer_index_noop)
 		h.remove_timer(id)
 	}
 	assert h.timers.index_len == 64
@@ -259,59 +359,59 @@ fn test_timer_index_does_not_grow_with_unique_id_churn() ! {
 
 fn test_replacing_a_timer_keeps_the_new_deadline() ! {
 	mut clock := &Clock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := new(
 		now: fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 	)!
 	defer {
 		h.close()
 	}
 	mut sink := &Sink{}
-	h.add_timer(7, 1020, fn [sink] (mut h Hub, id u64) {
+	h.add_timer(7, 1_020_000_000, fn [sink] (mut h Hub, id u64) {
 		sink.add_id(id)
 	})
-	h.add_timer(7, 1050, fn [sink] (mut h Hub, id u64) {
+	h.add_timer(7, 1_050_000_000, fn [sink] (mut h Hub, id u64) {
 		sink.add_id(id)
 	})
 	assert h.timers.index_len == 1
-	clock.set(1020)
+	clock.set(1_020_000_000)
 	assert h.poll_once(0)! == 0
 	assert sink.ids.len == 0, 'expected the replaced timer not to fire at its old deadline, got ${sink.ids}'
-	clock.set(1050)
+	clock.set(1_050_000_000)
 	assert h.poll_once(0)! == 1
 	assert sink.ids == [u64(7)]
 }
 
 fn test_removing_a_middle_timer_preserves_the_heap() ! {
 	mut clock := &Clock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := new(
 		now: fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 	)!
 	defer {
 		h.close()
 	}
 	mut sink := &Sink{}
-	h.add_timer(1, 1020, fn [sink] (mut h Hub, id u64) {
+	h.add_timer(1, 1_020_000_000, fn [sink] (mut h Hub, id u64) {
 		sink.add_id(id)
 	})
-	h.add_timer(2, 1010, fn [sink] (mut h Hub, id u64) {
+	h.add_timer(2, 1_010_000_000, fn [sink] (mut h Hub, id u64) {
 		sink.add_id(id)
 	})
-	h.add_timer(3, 1030, fn [sink] (mut h Hub, id u64) {
+	h.add_timer(3, 1_030_000_000, fn [sink] (mut h Hub, id u64) {
 		sink.add_id(id)
 	})
 	h.remove_timer(2)
-	clock.set(1020)
+	clock.set(1_020_000_000)
 	assert h.poll_once(0)! == 1
 	assert sink.ids == [u64(1)]
-	clock.set(1030)
+	clock.set(1_030_000_000)
 	assert h.poll_once(0)! == 1
 	assert sink.ids == [u64(1), u64(3)]
 }

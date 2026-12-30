@@ -3,10 +3,11 @@ module hub
 #include <errno.h>
 #include <sys/epoll.h>
 #include <unistd.h>
+#include "wait_linux.h"
 
 fn C.epoll_create(size i32) i32
 fn C.epoll_ctl(epfd i32, op i32, fd i32, event &C.epoll_event) i32
-fn C.epoll_wait(epfd i32, events &C.epoll_event, maxevents i32, timeout i32) i32
+fn C.vix_epoll_wait_ns(epfd i32, events &C.epoll_event, maxevents i32, timeout_ns i64, pwait2_ok &int) i32
 fn C.close(fd i32) i32
 
 @[typedef]
@@ -27,8 +28,9 @@ struct C.epoll_event {
 // Backend is the epoll descriptor and the event buffer the loop reads into.
 struct Backend {
 mut:
-	fd     int = -1
-	events [hub_max_events]C.epoll_event
+	fd        int = -1
+	events    [hub_max_events]C.epoll_event
+	pwait2_ok int = 1
 }
 
 // new_backend creates the epoll instance.
@@ -97,9 +99,11 @@ fn (mut b Backend) set(fd int, read bool, write bool) ! {
 // wait fills `events` with the ready descriptors and returns how many it added.
 // The slice keeps its capacity between turns, so a steady loop allocates
 // nothing. A negative timeout blocks until one is ready; zero returns at once.
-fn (mut b Backend) wait(mut events []Event, timeout_ms int) !int {
+// timeout_ns is in nanoseconds; the Linux backend uses epoll_pwait2 when the
+// kernel supports it and falls back to epoll_wait's whole-millisecond timeout.
+fn (mut b Backend) wait(mut events []Event, timeout_ns i64) !int {
 	events.clear()
-	n := C.epoll_wait(b.fd, &b.events[0], hub_max_events, timeout_ms)
+	n := C.vix_epoll_wait_ns(b.fd, &b.events[0], hub_max_events, timeout_ns, &b.pwait2_ok)
 	if n == -1 {
 		if C.errno == C.EINTR {
 			return 0

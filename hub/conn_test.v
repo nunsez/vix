@@ -66,7 +66,7 @@ fn (p &ConnPair) hub_conn() TestConn {
 // driven without a real sleep.
 struct ConnClock {
 mut:
-	ms i64
+	ns i64
 }
 
 fn test_write_from_another_thread_is_delivered() ! {
@@ -214,11 +214,11 @@ fn test_close_handshake_waits_for_the_peer() ! {
 
 fn test_close_timeout_closes_without_the_peer() ! {
 	mut clock := &ConnClock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := new(
 		now:           fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 		close_timeout: 50 * time.millisecond
 	)!
@@ -233,7 +233,7 @@ fn test_close_timeout_closes_without_the_peer() ! {
 	c.close()
 	h.poll_once(10 * time.millisecond)!
 	assert h.conns.len == 1, 'expected the connection to wait for the peer, got ${h.conns.len}'
-	clock.ms = 1050
+	clock.ns = 1_050_000_000
 	h.poll_once(0)!
 	assert h.conns.len == 0, 'expected the close timeout to release the connection'
 }

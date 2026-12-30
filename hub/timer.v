@@ -10,7 +10,11 @@ pub type TimerFn = fn (mut h Hub, id u64)
 struct Timer {
 	deadline i64
 	id       u64
-	cb       TimerFn = unsafe { nil }
+	// epoch is the hub's timer epoch when the timer was added. fire_timers only
+	// runs timers from an older epoch, so a timer added by a callback waits for
+	// the next turn even when its deadline has already passed.
+	epoch u64
+	cb    TimerFn = unsafe { nil }
 }
 
 // TimerHeap is a min-heap of timers ordered by deadline, then by id, so the

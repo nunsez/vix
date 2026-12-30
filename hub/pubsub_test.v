@@ -55,7 +55,7 @@ fn (p &PubPair) pub_conn() PubConn {
 // sleep.
 struct PubClock {
 mut:
-	ms i64
+	ns i64
 }
 
 // read_n reads exactly `n` bytes from a peer with a timeout, so a test fails on a
@@ -77,11 +77,11 @@ fn read_n(mut conn &net.TcpConn, n int) !string {
 
 fn test_a_finished_connection_cancels_its_tick_timer() ! {
 	mut clock := &PubClock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := new(
 		now: fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 	)!
 	defer {
@@ -95,7 +95,7 @@ fn test_a_finished_connection_cancels_its_tick_timer() ! {
 		tick: 100 * time.millisecond
 	})!
 	h.finish(mut c)
-	clock.ms = 1100
+	clock.ns = 1_100_000_000
 	handled := h.poll_once(1 * time.millisecond)!
 	assert handled == 0, 'a finished connection timer must be cancelled, got ${handled}'
 }
@@ -197,11 +197,11 @@ fn test_on_open_writes_before_the_loop_watches() ! {
 
 fn test_on_tick_fires_for_an_idle_connection() ! {
 	mut clock := &PubClock{
-		ms: 1000
+		ns: 1_000_000_000
 	}
 	mut h := new(
 		now: fn [clock] () i64 {
-			return clock.ms
+			return clock.ns
 		}
 	)!
 	defer {
@@ -217,7 +217,7 @@ fn test_on_tick_fires_for_an_idle_connection() ! {
 			c.write_string('tick') or {}
 		}
 	})!
-	clock.ms += 200
+	clock.ns += 200_000_000
 	h.poll_once(0)!
 	h.poll_once(10 * time.millisecond)!
 	assert read_n(mut pair.peer, 4)! == 'tick'

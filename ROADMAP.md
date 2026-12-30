@@ -73,6 +73,10 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 - `hub.Codec`, `hub.CodecProvider`, `hub.CodecStatus`, `hub.CodecResult`.
 - `vix.ConnReleaser`.
 
+## Public API added by D247 (monotonic timers)
+
+- `hub.duration_ns(d time.Duration) i64`.
+
 ## Deferred design notes
 
 ### Ranged file body (after 0.2)
