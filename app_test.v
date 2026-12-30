@@ -868,8 +868,14 @@ fn test_on_status_restores_a_borrowed_body_after_a_panic() {
 		}
 	}
 	app.serve_into(mut c, raw)
-	assert c.resp.body is BytesView
-	assert c.resp.view_bytes() == 'borrowed'.bytes()
+	match c.resp.body {
+		BytesView {
+			assert c.resp.body.bytes() == 'borrowed'.bytes()
+		}
+		else {
+			assert false
+		}
+	}
 }
 
 fn test_on_status_restores_the_content_type_flag_after_a_panic() {

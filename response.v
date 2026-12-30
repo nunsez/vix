@@ -22,11 +22,6 @@ pub mut:
 	// capacity; the adapter seeds and stores it with the header block.
 	body_buf []u8
 mut:
-	// body_view and body_view_len hold the borrowed bytes of a `BytesView` body.
-	// The slice is valid only for the request; the adapter must send or copy it
-	// before returning to the event loop.
-	body_view     voidptr = unsafe { nil }
-	body_view_len int
 	// content_type_set is true once a handler wrote a `Content-Type` header, so
 	// the adapter can tell an explicit header from the body's default.
 	content_type_set bool
@@ -45,8 +40,6 @@ mut:
 fn (mut c Response) reset() {
 	c.headers.clear()
 	c.body_buf.clear()
-	c.body_view = unsafe { nil }
-	c.body_view_len = 0
 	c.status = 200
 	c.content_type = ''
 	c.body = Text{}
@@ -86,8 +79,23 @@ pub struct Bytes {}
 // request-scoped buffer. Build it with `Response.bytes_view`; the bytes must stay
 // valid until the adapter has serialized the response, and the adapter sends them
 // directly or copies them into its own output buffer before returning to the event
-// loop.
-pub struct BytesView {}
+// loop. The variant carries its pointer and length itself, so the response needs
+// no side field and an invalid view cannot be built by setting public fields.
+pub struct BytesView {
+	// data points to the borrowed bytes.
+	data &u8 = unsafe { nil }
+	// len is the borrowed byte count.
+	len int
+}
+
+// bytes returns the borrowed bytes of the view. The slice is valid only for the
+// request; callers must not retain it after the response is serialized.
+pub fn (v BytesView) bytes() []u8 {
+	if v.len == 0 {
+		return []u8{}
+	}
+	return unsafe { v.data.vbytes(v.len) }
+}
 
 // File is a response body read from disk by the adapter. The content type is
 // guessed from the extension; set a `Content-Type` header to override it.
@@ -180,19 +188,11 @@ pub fn (mut c Response) json[T](v T) {
 //
 //	c.resp.bytes_view(c.req.body_bytes()!)
 pub fn (mut c Response) bytes_view(data []u8) {
-	c.body = BytesView{}
-	c.body_view = if data.len > 0 { voidptr(data.data) } else { unsafe { nil } }
-	c.body_view_len = data.len
-	c.content_type = ''
-}
-
-// view_bytes returns the borrowed body of a `BytesView` response. The slice is
-// valid only for the request; callers must not retain it.
-pub fn (c &Response) view_bytes() []u8 {
-	if c.body_view_len == 0 {
-		return []u8{}
+	c.body = BytesView{
+		data: if data.len > 0 { data.data } else { unsafe { nil } }
+		len:  data.len
 	}
-	return unsafe { (&u8(c.body_view)).vbytes(c.body_view_len) }
+	c.content_type = ''
 }
 
 // bytes sets the body from a producer that writes into the response's reusable
@@ -294,7 +294,7 @@ pub fn (mut c Response) stream(produce StreamProducer) {
 pub fn (c &Response) snapshot() Reply {
 	body := match c.body {
 		Bytes { Body(Text{ value: c.body_buf.bytestr() }) }
-		BytesView { Body(Text{ value: c.view_bytes().bytestr() }) }
+		BytesView { Body(Text{ value: c.body.bytes().bytestr() }) }
 		else { c.body }
 	}
 	return Reply{c.status, c.content_type, body}

@@ -64,9 +64,9 @@ fn test_ctx_size() {
 	// the response carries the body and the header block. A new field has to be
 	// paid for here, and the halves must tile the context without padding. The
 	// parsed form pointer moved the budget from 384 to 392, the reusable response
-	// body buffer from 400 to 448, removing the heap scope took it to 440, and the
-	// borrowed response view added 16 bytes.
-	assert sizeof(Ctx) == 456
+	// body buffer from 400 to 448, removing the heap scope took it to 440; the
+	// borrowed `BytesView` carries its pointer and length inside `Body`.
+	assert sizeof(Ctx) == 440
 	assert sizeof(Request) == 264
 	assert sizeof(Ctx) == sizeof(Request) + sizeof(Response)
 }

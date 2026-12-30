@@ -66,7 +66,7 @@ fn response_body_info(c &vix.Ctx, method []u8) (voidptr, int, bool, bool) {
 			is_bytes = true
 		}
 		vix.BytesView {
-			view := c.resp.view_bytes()
+			view := c.resp.body.bytes()
 			body_ptr = voidptr(view.data)
 			body_len = view.len
 			is_bytes = true

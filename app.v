@@ -977,8 +977,6 @@ fn (a &App) status_guarded(mut c Ctx) {
 	status := c.resp.status
 	body := c.resp.body
 	body_buf := if body is Bytes { c.resp.body_buf.clone() } else { []u8{} }
-	body_view := c.resp.body_view
-	body_view_len := c.resp.body_view_len
 	ct := c.resp.content_type
 	ct_set := c.resp.content_type_set
 	headers := c.resp.headers.clone()
@@ -991,8 +989,6 @@ fn (a &App) status_guarded(mut c Ctx) {
 			if body is Bytes {
 				c.resp.body_buf = body_buf
 			}
-			c.resp.body_view = body_view
-			c.resp.body_view_len = body_view_len
 			c.resp.content_type = ct
 			c.resp.content_type_set = ct_set
 			c.resp.headers = headers
