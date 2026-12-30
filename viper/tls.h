@@ -5,7 +5,6 @@
 #define VIPER_TLS_H
 
 #include <errno.h>
-#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -326,25 +325,6 @@ static int vix_tls_check_pending(mbedtls_ssl_context *ssl) {
 
 static int vix_tls_version_is13(mbedtls_ssl_context *ssl) {
 	return mbedtls_ssl_get_version_number(ssl) == MBEDTLS_SSL_VERSION_TLS1_3;
-}
-
-// vix_tls_poll waits for a descriptor: 1 ready, 0 timeout, -1 error.
-static int vix_tls_poll(int fd, int write, int timeout_ms) {
-	struct pollfd p;
-	p.fd = fd;
-	p.events = write ? POLLOUT : POLLIN;
-	p.revents = 0;
-	int r = poll(&p, 1, timeout_ms);
-	if (r < 0) {
-		return errno == EINTR ? 0 : -1;
-	}
-	if (r == 0) {
-		return 0;
-	}
-	if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-		return 1;
-	}
-	return 1;
 }
 
 static void vix_tls_ssl_ctx_init(mbedtls_ssl_context *ssl) {

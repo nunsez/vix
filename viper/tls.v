@@ -1,30 +1,13 @@
 module viper
 
-#include "tls.h"
+#include "tls_poll.h"
 
-import net.mbedtls as _
 import sync.stdatomic
 import time
 import vix.internal.heap as vheap
 
-// tls_record_max is the largest plaintext handed to one mbedtls write.
+// tls_record_max is the largest plaintext handed to one TLS record write.
 const tls_record_max = 16384
-// tls_read_ahead is the minimum per-connection BIO read-ahead on the mbedTLS
-// fallback; the upper bound keeps a large HTTP read_buffer from multiplying the
-// memory of every TLS connection. It is allocated lazily after the handshake,
-// never for kTLS.
-const tls_read_ahead = 4 * 1024
-const tls_read_ahead_max = 16 * 1024
-
-// C types and functions of the portable shim.
-@[typedef]
-struct C.vix_tls_config {}
-
-@[typedef]
-struct C.vix_bio {}
-
-@[typedef]
-struct C.vix_tls_secrets {}
 
 fn C.vix_tls_poll(fd int, write int, timeout_ms int) int
 
@@ -66,18 +49,6 @@ fn tls_config_error(err int, cert_path string, key_path string) string {
 	}
 }
 
-// TlsConfig is the TLS server configuration of one worker. A detached or
-// hub-attached session can outlive the worker loop, so the wrapper and the C
-// config are reference-counted: the worker releases its reference after the loop
-// stops, and the last session releases the rest.
-@[heap]
-struct TlsConfig {
-mut:
-	raw  &C.vix_tls_config = unsafe { nil }
-	ossl voidptr           = unsafe { nil }
-	refs u64
-}
-
 fn (c &TlsConfig) retain() {
 	stdatomic.add_u64(&c.refs, 1)
 }
@@ -91,34 +62,6 @@ fn (c &TlsConfig) release() {
 	mut cfg := unsafe { &TlsConfig(c) }
 	cfg.free()
 	vheap.release_ptr(cfg)
-}
-
-// TlsConn is the TLS session of one connection. Its address is stable because
-// mbedTLS callbacks keep pointers into it; it is never copied after setup.
-@[heap]
-struct TlsConn {
-mut:
-	config         &TlsConfig = unsafe { nil }
-	fd             int
-	ossl           voidptr = unsafe { nil }
-	ssl            C.mbedtls_ssl_context
-	ssl_ready      bool
-	bio            C.vix_bio
-	inbuf          []u8
-	read_ahead     int
-	handshaking    bool
-	handshake_done bool
-	ktls           bool
-	secrets        C.vix_tls_secrets
-	want_read      bool
-	want_write     bool
-	closed         bool
-	wlen           int
-	// Linux kTLS state: records sealed under the current key, a pending
-	// KeyUpdate, and the number of KeyUpdates the peer sent.
-	tx_records u64
-	tx_update  bool
-	updates    int
 }
 
 // write_all_blocking writes every byte through the session, polling the

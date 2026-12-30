@@ -6,6 +6,31 @@ module viper
 import hub
 import vix.internal.heap as vheap
 
+// TlsConfig is the TLS server configuration of one worker. A detached or
+// hub-attached session can outlive the worker loop, so the wrapper and the SSL
+// context are reference-counted.
+@[heap]
+struct TlsConfig {
+mut:
+	ossl voidptr = unsafe { nil }
+	refs u64
+}
+
+// TlsConn is the OpenSSL session of one connection.
+@[heap]
+struct TlsConn {
+mut:
+	config         &TlsConfig = unsafe { nil }
+	fd             int
+	ossl           voidptr = unsafe { nil }
+	handshaking    bool
+	handshake_done bool
+	want_read      bool
+	want_write     bool
+	closed         bool
+	wlen           int
+}
+
 fn C.vix_ossl_config_new(cert &char, key &char, err &int) voidptr
 fn C.vix_ossl_config_free(ctx voidptr)
 fn C.vix_ossl_ssl_new(ctx voidptr, fd int) voidptr

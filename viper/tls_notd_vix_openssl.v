@@ -1,8 +1,63 @@
 module viper
 
+#include "tls.h"
+
 import hub
 import net.mbedtls
 import vix.internal.heap as vheap
+
+// tls_read_ahead is the minimum per-connection BIO read-ahead on the mbedTLS
+// fallback; the upper bound keeps a large HTTP read_buffer from multiplying the
+// memory of every TLS connection. It is allocated lazily after the handshake,
+// never for kTLS.
+const tls_read_ahead = 4 * 1024
+const tls_read_ahead_max = 16 * 1024
+
+@[typedef]
+struct C.vix_tls_config {}
+
+@[typedef]
+struct C.vix_bio {}
+
+@[typedef]
+struct C.vix_tls_secrets {}
+
+// TlsConfig is the TLS server configuration of one worker. A detached or
+// hub-attached session can outlive the worker loop, so the wrapper and the C
+// config are reference-counted.
+@[heap]
+struct TlsConfig {
+mut:
+	raw  &C.vix_tls_config = unsafe { nil }
+	refs u64
+}
+
+// TlsConn is the TLS session of one connection. Its address is stable because
+// mbedTLS callbacks keep pointers into it; it is never copied after setup.
+@[heap]
+struct TlsConn {
+mut:
+	config         &TlsConfig = unsafe { nil }
+	fd             int
+	ssl            C.mbedtls_ssl_context
+	ssl_ready      bool
+	bio            C.vix_bio
+	inbuf          []u8
+	read_ahead     int
+	handshaking    bool
+	handshake_done bool
+	ktls           bool
+	secrets        C.vix_tls_secrets
+	want_read      bool
+	want_write     bool
+	closed         bool
+	wlen           int
+	// Linux kTLS state: records sealed under the current key, a pending
+	// KeyUpdate, and the number of KeyUpdates the peer sent.
+	tx_records u64
+	tx_update  bool
+	updates    int
+}
 
 fn C.vix_tls_config_new(cert &char, key &char, err &int) &C.vix_tls_config
 fn C.vix_tls_config_free(c &C.vix_tls_config)
@@ -25,7 +80,6 @@ fn C.vix_tls_set_export(ssl &C.mbedtls_ssl_context, s &C.vix_tls_secrets)
 fn C.vix_tls_wipe_secrets(s &C.vix_tls_secrets)
 fn C.vix_tls_check_pending(ssl &C.mbedtls_ssl_context) int
 fn C.vix_tls_version_is13(ssl &C.mbedtls_ssl_context) int
-fn C.vix_tls_poll(fd int, write int, timeout_ms int) int
 
 fn new_tls_config(cert_path string, key_path string) !&TlsConfig {
 	// Keep net.mbedtls linked: it supplies the bundled mbedTLS objects and the
