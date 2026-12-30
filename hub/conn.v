@@ -111,6 +111,7 @@ pub mut:
 mut:
 	hub               &Hub = unsafe { nil }
 	conn              Conn
+	sock_fd           int
 	codec             Codec
 	has_codec         bool
 	handler           Handler
@@ -135,6 +136,10 @@ mut:
 	shutdown_sent     bool
 	shutdown_notified bool
 	timer_armed       bool
+	// interest_read and interest_write mirror the watch's directions, so a flush
+	// that does not change them skips the id/fd map lookups and the backend call.
+	interest_read  bool
+	interest_write bool
 }
 
 // state reads the connection state atomically: the loop thread writes it in
@@ -361,9 +366,11 @@ pub fn (mut c Client) close() {
 	}
 }
 
-// fd returns the descriptor the loop watches.
+// fd returns the descriptor the loop watches. The descriptor is fixed for the
+// life of the client, so the hot path reads the cached value instead of calling
+// through the Conn interface on every read and flush.
 fn (c &Client) fd() int {
-	return c.conn.fd()
+	return c.sock_fd
 }
 
 // new_client makes a client for a connection but does not register it, so
@@ -386,6 +393,7 @@ fn (mut h Hub) new_client(conn Conn, handler Handler) !&Client {
 		data:     handler.data
 		hub:      h
 		conn:     conn
+		sock_fd:  fd
 		codec:    unsafe { Codec(nil) }
 		handler:  handler
 		read_buf: read_buf
@@ -421,6 +429,8 @@ fn (mut h Hub) watch_client(mut c Client) ! {
 		h.finish(mut c)
 		return err
 	}
+	c.interest_read = true
+	c.interest_write = false
 }
 
 // add_conn registers a connection with the loop and returns its client. The hub
@@ -581,7 +591,7 @@ fn (mut h Hub) read_conn_codec(mut c Client) {
 			}
 			.want_write {
 				if c.id in h.conns {
-					h.set_interest(c.id, true, true) or { h.finish(mut c) }
+					h.set_interest_client(mut c, true, true) or { h.finish(mut c) }
 				}
 				return
 			}
@@ -599,7 +609,7 @@ fn (mut h Hub) read_conn_codec(mut c Client) {
 		h.flush(mut c)
 		return
 	}
-	h.set_interest(c.id, true, c.codec.want_write()) or { h.finish(mut c) }
+	h.set_interest_client(mut c, true, c.codec.want_write()) or { h.finish(mut c) }
 }
 
 // flush_codec is flush for a connection with an optional codec: the queued
@@ -692,7 +702,17 @@ fn (mut h Hub) flush_codec(mut c Client) {
 		}
 	}
 	write := c.codec.want_write() || (!empty && !c.codec.want_read())
-	h.set_interest(c.id, true, write) or { h.finish(mut c) }
+	h.set_interest_client(mut c, true, write) or { h.finish(mut c) }
+}
+
+// set_interest_client changes the interest only when the cached directions differ.
+// A steady WebSocket echo stays at read=true, write=false after its first flush,
+// so the common flush pays no map lookup or backend call at all.
+fn (mut h Hub) set_interest_client(mut c Client, read bool, write bool) ! {
+	if c.interest_read == read && c.interest_write == write {
+		return
+	}
+	h.set_interest(c.id, read, write)!
 }
 
 // flush writes what the socket takes from the output buffer and re-arms the
@@ -801,7 +821,7 @@ fn (mut h Hub) flush(mut c Client) {
 			h.add_timer(c.id, h.now() + duration_ms(h.opts.close_timeout), conn_on_timeout)
 		}
 	}
-	h.set_interest(c.id, true, !empty) or { h.finish(mut c) }
+	h.set_interest_client(mut c, true, !empty) or { h.finish(mut c) }
 }
 
 // consume_writes drops the queued write lengths covered by `sent` bytes. The
@@ -902,4 +922,9 @@ pub fn (mut h Hub) set_interest(id u64, read bool, write bool) ! {
 	w.write = write
 	h.backend.set(fd, read, write)!
 	h.watches[fd] = w
+	if id in h.conns {
+		mut c := h.conns[id] or { return }
+		c.interest_read = read
+		c.interest_write = write
+	}
 }

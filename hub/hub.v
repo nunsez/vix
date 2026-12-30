@@ -355,9 +355,6 @@ fn (mut h Hub) wake_loop() {
 	h.wake_lock.unlock()
 }
 
-// watch registers a descriptor with the loop. The descriptor and the
-// registration id must both be unused: a duplicate would leave the earlier
-// entry watched with no id to unwatch it by.
 // watch registers a descriptor and the callbacks its directions run. A descriptor
 // or an id that is already watched is an error, so a caller that reuses a
 // registration identity must unwatch it first.
@@ -373,8 +370,6 @@ pub fn (mut h Hub) watch(w Watch) ! {
 	h.ids[w.id] = w.fd
 }
 
-// unwatch removes a registration and its descriptor from the loop. An unknown id
-// is not an error, so a close path can unwatch unconditionally.
 // unwatch removes a registration and its descriptor from the loop. An unknown id
 // is not an error, so a close path can unwatch unconditionally.
 pub fn (mut h Hub) unwatch(id u64) ! {
@@ -427,6 +422,9 @@ fn (mut h Hub) wait_ms(timeout time.Duration) int {
 // ran. A timer is removed before its callback runs, so a callback that adds a
 // timer is not fired in the same turn.
 fn (mut h Hub) fire_timers() int {
+	if h.timers.items.len == 0 {
+		return 0
+	}
 	mut fired := 0
 	now := h.now()
 	for {

@@ -137,8 +137,10 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 	// The mask bit is set on every client frame; a reserved bit or an unknown
 	// opcode is a protocol error. A control frame is never fragmented and never
 	// carries more than 125 bytes.
-	if first & 112 != 0 || second & 128 == 0 || opcode !in [op_continuation, op_text, op_binary,
-		op_close, op_ping, op_pong] || (opcode >= 8 && (!fin || second & 127 > 125)) {
+	if first & 112 != 0 || second & 128 == 0
+		|| (opcode != op_continuation && opcode != op_text && opcode != op_binary
+			&& opcode != op_close && opcode != op_ping && opcode != op_pong)
+		|| (opcode >= 8 && (!fin || second & 127 > 125)) {
 		return d.fail(1002, 'invalid frame header')
 	}
 	mut length := u64(second & 127)

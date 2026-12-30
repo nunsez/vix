@@ -221,7 +221,9 @@ fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
 		return error('ws: a message of ${hlen + payload.len} bytes exceeds the hub output limit of ${limit} bytes')
 	}
 	ws.client.write_loop_parts(head[..hlen], payload)!
-	ws.last_active = time.sys_mono_now()
+	if ws.handler.idle_timeout > 0 {
+		ws.last_active = time.sys_mono_now()
+	}
 }
 
 // send_close writes a close frame and marks the connection closed without
@@ -309,7 +311,9 @@ fn (mut ws Ws) feed(data []u8) {
 	if ws.closed {
 		return
 	}
-	ws.last_active = time.sys_mono_now()
+	if ws.handler.idle_timeout > 0 {
+		ws.last_active = time.sys_mono_now()
+	}
 	if ws.pending.len > 0 {
 		vheap.grow(mut ws.pending, ws.pending.len + data.len)
 		ws.pending << data
@@ -321,7 +325,8 @@ fn (mut ws Ws) feed(data []u8) {
 		for consumed < buf.len {
 			mut rest := unsafe { buf[consumed..] }
 			frame := ws.decoder.decode(mut rest)
-			if !ws.sync_fragment_budget() {
+			if (ws.fragment_held > 0 || ws.decoder.fragment.len > 0)
+				&& !ws.sync_fragment_budget() {
 				return
 			}
 			if frame.kind == .need_more {
@@ -353,7 +358,8 @@ fn (mut ws Ws) feed(data []u8) {
 	for consumed < data.len {
 		mut rest := unsafe { data[consumed..] }
 		frame := ws.decoder.decode(mut rest)
-		if !ws.sync_fragment_budget() {
+		if (ws.fragment_held > 0 || ws.decoder.fragment.len > 0)
+			&& !ws.sync_fragment_budget() {
 			return
 		}
 		if frame.kind == .need_more {
@@ -509,9 +515,43 @@ fn hs_fail(status int, message string) Handshake {
 // token_list_has reports whether a comma-separated header value carries `token`,
 // ASCII case-insensitively. `Connection: keep-alive, Upgrade` is one such list.
 fn token_list_has(value string, token string) bool {
-	for part in value.split(',') {
-		if part.trim_space().to_lower_ascii() == token {
-			return true
+	mut i := 0
+	for i < value.len {
+		for i < value.len && (value[i] == ` ` || value[i] == `\t` || value[i] == `\r`
+			|| value[i] == `\n`) {
+			i++
+		}
+		start := i
+		for i < value.len && value[i] != `,` {
+			i++
+		}
+		mut end := i
+		for end > start && (value[end - 1] == ` ` || value[end - 1] == `\t`
+			|| value[end - 1] == `\r` || value[end - 1] == `\n`) {
+			end--
+		}
+		if end - start == token.len {
+			mut same := true
+			for j in 0 .. token.len {
+				mut a := value[start + j]
+				mut b := token[j]
+				if a >= `A` && a <= `Z` {
+					a += 32
+				}
+				if b >= `A` && b <= `Z` {
+					b += 32
+				}
+				if a != b {
+					same = false
+					break
+				}
+			}
+			if same {
+				return true
+			}
+		}
+		if i < value.len {
+			i++
 		}
 	}
 	return false
