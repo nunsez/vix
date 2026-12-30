@@ -17,6 +17,8 @@ the example build; a regression over 20% in a benchmark blocks the change.
 ### Phase 24 — Transport and WebSocket hot paths
 
 - [x] **24.1 Retain grown read buffers and grow to a declared body** — D244, E249.
+- [x] **24.2 Fast WebSocket frame validation, unmasking and loop output copy** — E250.
+  Done when the gate and example build are green and the frame benchmark is recorded.
 
 ### Phase 2 — deferred
 

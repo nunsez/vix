@@ -42,12 +42,51 @@ mut:
 	upper     u8 = 0xbf
 }
 
+// ascii_high_bits is the high bit of every byte in a 64-bit word. A word ANDed
+// with it is zero exactly when all eight bytes are ASCII.
+const ascii_high_bits = u64(0x8080808080808080)
+
+@[inline]
+fn load_u64(p &u8) u64 {
+	return unsafe { *&u64(p) }
+}
+
+// valid_utf8 checks a complete text payload. Most WebSocket traffic is ASCII,
+// and the word scan proves that in one load per eight bytes; only a payload with
+// a high bit falls back to the full validator, starting at that byte so an ASCII
+// prefix is not scanned twice.
+fn valid_utf8(data &u8, len int) bool {
+	mut i := 0
+	for i + 8 <= len {
+		if unsafe { load_u64(&u8(data) + i) } & ascii_high_bits != 0 {
+			return utf8.validate(unsafe { &u8(data) + i }, len - i)
+		}
+		i += 8
+	}
+	for i < len {
+		if unsafe { *(&u8(data) + i) } >= 0x80 {
+			return utf8.validate(unsafe { &u8(data) + i }, len - i)
+		}
+		i++
+	}
+	return true
+}
+
 // accept checks the bytes of one fragment and keeps the unfinished rune state.
 fn (mut state Utf8State) accept(bytes []u8) bool {
 	// Index the slice instead of `for byte in bytes`: the latter compiles to a
 	// bounds-checked `array_get` call per byte, while `bytes[i]` is a direct load
 	// under `-prod`. This runs on every text payload, so the difference is real.
-	for i in 0 .. bytes.len {
+	mut i := 0
+	if state.remaining == 0 {
+		for i + 8 <= bytes.len {
+			if unsafe { load_u64(&u8(bytes.data) + i) } & ascii_high_bits != 0 {
+				break
+			}
+			i += 8
+		}
+	}
+	for i < bytes.len {
 		byte := bytes[i]
 		if state.remaining > 0 {
 			if byte < state.lower || byte > state.upper {
@@ -57,7 +96,7 @@ fn (mut state Utf8State) accept(bytes []u8) bool {
 			state.lower = 0x80
 			state.upper = 0xbf
 		} else if byte < 0x80 {
-			continue
+			// ASCII byte: no state change.
 		} else if byte >= 0xc2 && byte <= 0xdf {
 			state.remaining = 1
 		} else if byte >= 0xe0 && byte <= 0xef {
@@ -79,6 +118,7 @@ fn (mut state Utf8State) accept(bytes []u8) bool {
 		} else {
 			return false
 		}
+		i++
 	}
 	return true
 }
@@ -191,7 +231,7 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 				if !close_code_valid(code) {
 					return d.fail(1002, 'invalid close code')
 				}
-				if !utf8.validate(unsafe { &u8(payload.data) + 2 }, payload.len - 2) {
+				if !valid_utf8(unsafe { &u8(payload.data) + 2 }, payload.len - 2) {
 					return d.fail(1007, 'invalid close UTF-8')
 				}
 			}
@@ -204,7 +244,7 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 		}
 	}
 	if fin && d.fragment_opcode == 0 {
-		if opcode == op_text && !utf8.validate(payload.data, payload.len) {
+		if opcode == op_text && !valid_utf8(payload.data, payload.len) {
 			return d.fail(1007, 'invalid text UTF-8')
 		}
 		return DecodedFrame{
@@ -247,10 +287,24 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 	}
 }
 
-// unmask applies the four-byte mask of a client frame in place.
+// unmask applies the four-byte mask of a client frame in place. Eight bytes at a
+// time are XORed with the repeated mask word; the tail uses the byte loop.
+@[direct_array_access]
 fn unmask(mut payload []u8, mask []u8) {
-	for i in 0 .. payload.len {
+	n := payload.len
+	mut m8 := [mask[0], mask[1], mask[2], mask[3], mask[0], mask[1], mask[2], mask[3]]
+	m64 := unsafe { load_u64(&m8[0]) }
+	mut i := 0
+	for i + 8 <= n {
+		unsafe {
+			ptr := &u64(&u8(payload.data) + i)
+			*ptr = *ptr ^ m64
+		}
+		i += 8
+	}
+	for i < n {
 		payload[i] ^= mask[i & 3]
+		i++
 	}
 }
 

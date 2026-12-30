@@ -213,8 +213,10 @@ pub fn (mut c Client) write_loop_parts(head []u8, payload []u8) ! {
 		return error('hub: write on a ${state.str()} connection')
 	}
 	opts := c.hub.opts
-	pending := int(stdatomic.load_u64(&c.loop_pending) + stdatomic.load_u64(&c.ext_pending))
-	queued := int(stdatomic.load_u64(&c.loop_items) + stdatomic.load_u64(&c.ext_items))
+	loop_pending := stdatomic.load_u64(&c.loop_pending)
+	loop_items := stdatomic.load_u64(&c.loop_items)
+	pending := int(loop_pending + stdatomic.load_u64(&c.ext_pending))
+	queued := int(loop_items + stdatomic.load_u64(&c.ext_items))
 	if pending + total > opts.max_pending_bytes || queued >= opts.max_pending {
 		if c.cas_state(.open, .closed) {
 			c.hub.mark_loop_dirty(c.id)
@@ -230,11 +232,15 @@ pub fn (mut c Client) write_loop_parts(head []u8, payload []u8) ! {
 		c.loop_out_off = 0
 	}
 	grow_heap(mut c.loop_out, c.loop_out.len + total)
-	if head.len > 0 {
-		c.loop_out << head
-	}
-	if payload.len > 0 {
-		c.loop_out << payload
+	start := c.loop_out.len
+	unsafe {
+		if head.len > 0 {
+			vmemcpy(&u8(c.loop_out.data) + start, head.data, head.len)
+		}
+		if payload.len > 0 {
+			vmemcpy(&u8(c.loop_out.data) + start + head.len, payload.data, payload.len)
+		}
+		c.loop_out.len = start + total
 	}
 	if c.loop_writes_off > 0 && c.loop_writes.len + 1 > c.loop_writes.cap {
 		tail := c.loop_writes.len - c.loop_writes_off
@@ -246,7 +252,7 @@ pub fn (mut c Client) write_loop_parts(head []u8, payload []u8) ! {
 	}
 	grow_heap(mut c.loop_writes, c.loop_writes.len + 1)
 	c.loop_writes << total
-	stdatomic.store_u64(&c.loop_pending, u64(int(stdatomic.load_u64(&c.loop_pending)) + total))
+	stdatomic.store_u64(&c.loop_pending, loop_pending + u64(total))
 	stdatomic.store_u64(&c.loop_items, u64(c.loop_writes.len - c.loop_writes_off))
 	mut dirty := false
 	if !c.loop_queued {

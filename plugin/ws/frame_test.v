@@ -151,3 +151,61 @@ fn test_append_frame_reuses_the_buffer() {
 	append_frame(mut out, op_text, 'hi'.bytes())
 	assert out.data == first, 'expected append_frame to reuse the buffer capacity'
 }
+
+// test_unmask_matches_bytewise_for_every_alignment checks the word-at-a-time
+// unmask against the byte loop for lengths that exercise every tail and a mask
+// whose bytes differ, so a repeated-word endianness mistake cannot pass.
+fn test_unmask_matches_bytewise_for_every_alignment() {
+	mask := [u8(0x37), 0xfa, 0x21, 0x3d]
+	for len in 0 .. 33 {
+		mut payload := []u8{len: len, init: u8(len * 7 + 3)}
+		mut expected := payload.clone()
+		for i in 0 .. expected.len {
+			expected[i] ^= mask[i & 3]
+		}
+		unmask(mut payload, mask)
+		assert payload == expected, 'unmask differs at length ${len}'
+	}
+}
+
+// test_valid_utf8_fast_path_matches_the_full_validator covers ASCII, multibyte,
+// truncated and invalid sequences through the word-scanning wrapper.
+fn test_valid_utf8_fast_path_matches_the_full_validator() {
+	valid := ['', 'hello', 'a'.repeat(100), 'héllo', '日本語', '😀', 'aé'.repeat(20)]
+	for s in valid {
+		bytes := s.bytes()
+		assert valid_utf8(bytes.data, bytes.len), 'valid text rejected: ${s}'
+	}
+	invalid := [
+		[u8(0xff), 0xfe],
+		[u8(0xc3)],
+		[u8(0xc0), 0x80],
+		[u8(0xed), 0xa0, 0x80],
+		[u8(0xf4), 0x90, 0x80, 0x80],
+		[u8(0xe2), 0x82],
+		[u8(0x80)],
+	]
+	for bytes in invalid {
+		assert !valid_utf8(bytes.data, bytes.len), 'invalid UTF-8 accepted'
+	}
+}
+
+// test_fragmented_utf8_keeps_state_after_ascii_chunks checks that the ASCII fast
+// path in Utf8State.accept stops before a rune split across fragments.
+fn test_fragmented_utf8_keeps_state_after_ascii_chunks() {
+	mut d := FrameDecoder{
+		max_message: 128
+	}
+	mut first := client_frame(op_text, 'abcdefgh'.bytes(), false)
+	a := d.decode(mut first)
+	assert a.kind == .need_more
+	// The first byte of 'é' ends the fragment; the continuation byte arrives in
+	// the next one.
+	mut second := client_frame(op_continuation, [u8(0xc3)], false)
+	b := d.decode(mut second)
+	assert b.kind == .need_more
+	mut third := client_frame(op_continuation, [u8(0xa9)], true)
+	c := d.decode(mut third)
+	assert c.kind == .message
+	assert c.payload == 'abcdefghé'.bytes()
+}
