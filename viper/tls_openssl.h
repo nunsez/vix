@@ -8,8 +8,21 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+
+#ifndef _WIN32
+// The socket BIO writes with write(2), so a peer that has gone must not raise
+// SIGPIPE in the worker. The disposition is process-wide, so set it once.
+static pthread_once_t vix_ossl_sigpipe_once = PTHREAD_ONCE_INIT;
+
+static void vix_ossl_ignore_sigpipe(void) {
+	signal(SIGPIPE, SIG_IGN);
+}
+#endif
 
 // Only HTTP/1.1 is supported; an empty or default ALPN offer resolves to this.
 static int vix_ossl_alpn_select(SSL *ssl, const unsigned char **out,
@@ -37,10 +50,8 @@ static int vix_ossl_alpn_select(SSL *ssl, const unsigned char **out,
 // code to *err: 3 configuration, 4 policy, 5 certificate, 6 key, 7 pair,
 // 9 ALPN.
 static SSL_CTX *vix_ossl_config_new(const char *cert_path, const char *key_path, int *err) {
-	// OpenSSL's socket BIO writes with write(2), so a peer that has gone must
-	// not raise SIGPIPE in the worker.
 #ifndef _WIN32
-	signal(SIGPIPE, SIG_IGN);
+	pthread_once(&vix_ossl_sigpipe_once, vix_ossl_ignore_sigpipe);
 #endif
 	SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
 	if (ctx == NULL) {
@@ -121,7 +132,10 @@ static SSL *vix_ossl_ssl_new(SSL_CTX *ctx, int fd) {
 	if (ssl == NULL) {
 		return NULL;
 	}
-	SSL_set_fd(ssl, fd);
+	if (SSL_set_fd(ssl, fd) != 1) {
+		SSL_free(ssl);
+		return NULL;
+	}
 	SSL_set_accept_state(ssl);
 	return ssl;
 }
@@ -193,6 +207,11 @@ static int vix_ossl_write(SSL *ssl, const unsigned char *buf, size_t len) {
 }
 
 static int vix_ossl_has_pending(SSL *ssl) {
+#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+	if (SSL_has_pending(ssl) != 0) {
+		return 1;
+	}
+#endif
 	return SSL_pending(ssl) > 0 ? 1 : 0;
 }
 

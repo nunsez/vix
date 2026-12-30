@@ -25,9 +25,11 @@ v make.vsh check
 ```
 
 `make.vsh` runs `no-thread-state`, `check-md`, `docs`, `fmt -verify`, `vet -W` and `test` in
-that order; the flows are listed by `v make.vsh help`. `no-thread-state` fails on `__global`,
-`@[thread_local]` and `-enable-globals` in the tree: request state belongs to a request or an
-application value, never to the thread that happens to run it (D65).
+that order; the flows are listed by `v make.vsh help`. The optional OpenSSL TLS backend is
+checked separately with `v make.vsh openssl`, which needs OpenSSL headers and libraries; it is
+not in the default gate because the default build is dependency-free. `no-thread-state` fails
+on `__global`, `@[thread_local]` and `-enable-globals` in the tree: request state belongs to a
+request or an application value, never to the thread that happens to run it (D65).
 
 A test that needs a compilation mode declares it on the file, as V's own suite does; the gate
 runs the default mode and does not run the suite in other modes. A test that measures

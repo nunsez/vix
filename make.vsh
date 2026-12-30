@@ -32,6 +32,12 @@ fn main() {
 		flow: cmd('v', '-path', module_path, 'test', '.')
 	)
 	ctx.add_flow(
+		id:   'openssl'
+		help: 'run the viper TLS tests with the optional OpenSSL backend'
+		flow: cmd('v', '-d', 'vix_openssl', 'test', 'viper/tls_test.v',
+			'viper/tls_linux_test.v')
+	)
+	ctx.add_flow(
 		id:   'check-md'
 		help: 'check markdown code blocks and line lengths'
 		flow: cmd('v', 'check-md', '.', '-hide-warnings')
