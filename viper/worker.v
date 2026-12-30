@@ -57,6 +57,14 @@ fn new_viper_conn() &ViperConn {
 // their context and connection state for the process lifetime.
 const max_free_conns = 256
 
+// read_pool_keep_cap is the largest read buffer a lane keeps for reuse. It is
+// deliberately larger than the initial read_buffer: a request body (the arena
+// JSON corpus averages ~13 KiB, the 8gbit upload is 100 KiB) grows the buffer
+// past 4 KiB, and dropping it on every request would allocate and copy the body
+// again on the next one. The pool's 512 KiB byte budget still bounds what one
+// lane can retain, and idle connections hold no buffer at all.
+const read_pool_keep_cap = 128 * 1024
+
 // release_viper_conn returns the heap handle of a connection the hub closed.
 fn release_viper_conn(conn hub.Conn) {
 	mut c := conn
@@ -979,7 +987,12 @@ fn (mut w Worker) release_read(mut c LoopConn) {
 	if !c.read_held {
 		return
 	}
-	w.read_pool.release(mut c.read, w.srv.opts.read_buffer)
+	keep_max := if w.srv.opts.read_buffer > read_pool_keep_cap {
+		w.srv.opts.read_buffer
+	} else {
+		read_pool_keep_cap
+	}
+	w.read_pool.release(mut c.read, keep_max)
 	c.read_held = false
 }
 
@@ -1069,10 +1082,13 @@ fn (mut w Worker) on_read(mut h hub.Hub, id u64) {
 	w.release_read_if_idle(mut c)
 }
 
-// grow doubles the read buffer while the request in it may still fit within the
+// grow grows the read buffer while the request in it may still fit within the
 // limits. It reports whether the buffer grew, which is false once it reached the
-// ceiling the stage of the request allows. A grown buffer is dropped when the
-// connection becomes idle instead of being retained at the larger capacity.
+// ceiling the stage of the request allows. Once the head is parsed and a
+// Content-Length body is expected, it grows straight to the body end instead of
+// doubling through every power of two; chunked and header stages keep doubling.
+// A grown buffer stays in the lane pool up to `read_pool_keep_cap` when the
+// connection becomes idle.
 fn (mut w Worker) grow(mut c LoopConn) bool {
 	w.acquire_read(mut c)
 	ceiling := if c.head_done {
@@ -1084,8 +1100,29 @@ fn (mut w Worker) grow(mut c LoopConn) bool {
 		return false
 	}
 	mut next := c.read.len * 2
+	if c.head_done && !c.scan.chunked && c.scan.length > 0 {
+		need64 := i64(c.scan.body_at) + c.scan.length
+		mut need := if need64 > i64(ceiling) { ceiling } else { int(need64) }
+		// Jump straight to the body end only up to the keep cap. A slow client
+		// that declares a huge body and then stops sending must not pin that
+		// capacity on a half-read connection; larger bodies double from here.
+		direct_cap := if w.srv.opts.read_buffer > read_pool_keep_cap {
+			w.srv.opts.read_buffer
+		} else {
+			read_pool_keep_cap
+		}
+		if need > direct_cap {
+			need = direct_cap
+		}
+		if need > next {
+			next = need
+		}
+	}
 	if next > ceiling {
 		next = ceiling
+	}
+	if next <= c.read.len {
+		return false
 	}
 	c.read.ensure_cap(next)
 	unsafe {

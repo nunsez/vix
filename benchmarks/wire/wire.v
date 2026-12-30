@@ -90,6 +90,14 @@ pub fn (mut c Conn) do(method string, target string) !Reply {
 	return c.read_reply()!
 }
 
+// do_raw writes one prebuilt request and reads its response. The caller keeps
+// ownership of the request bytes, so a benchmark can reuse a large POST body
+// without rebuilding the head on every iteration.
+pub fn (mut c Conn) do_raw(request []u8) !Reply {
+	c.conn.write(request)!
+	return c.read_reply()!
+}
+
 // do_batch writes `count` identical requests in one go and reads the same number
 // of responses, so a benchmark measures a pipelined server instead of the round
 // trip. Every response must be a 200 with a Content-Length, and the returned value

@@ -14,6 +14,10 @@ the example build; a regression over 20% in a benchmark blocks the change.
 - [x] **23.1 Remove `-prealloc` and pool `viper` buffers** — D234, D235, E232–E236.
   Done when the gate and example build are green and the 60 s soak passes.
 
+### Phase 24 — Transport and WebSocket hot paths
+
+- [x] **24.1 Retain grown read buffers and grow to a declared body** — D244, E249.
+
 ### Phase 2 — deferred
 
 - [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.
