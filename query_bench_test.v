@@ -160,8 +160,16 @@ fn read_body_str_len(mut r Request) int {
 // copy of the string does.
 fn read_body_all(mut r Request) int {
 	mut reader := r.body_reader() or { return 0 }
-	bytes := io.read_all(reader: reader) or { return 0 }
-	return bytes.len
+	mut total := 0
+	mut buf := []u8{len: 8 * 1024}
+	for {
+		n := reader.read(mut buf) or { break }
+		if n == 0 {
+			break
+		}
+		total += n
+	}
+	return total
 }
 
 // read_body_count consumes the body in chunks and keeps no copy of it, which is

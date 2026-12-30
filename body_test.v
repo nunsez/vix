@@ -627,7 +627,7 @@ fn body_reply_text(r Reply) string {
 }
 
 // body_read_all reads a body source to the end.
-fn body_read_all(mut reader io.Reader) string {
+fn body_read_all(mut reader BodyReader) string {
 	mut out := []u8{}
 	mut buf := []u8{len: 16}
 	for {
@@ -827,4 +827,70 @@ fn test_json_accepts_a_body_exactly_at_the_limit() {
 	})
 	assert resp.status == 200, 'a body at the limit must decode, got ${resp.status}'
 	assert body_reply_text(resp) == 'ada'
+}
+
+fn test_body_bytes_buffers_a_view_without_copying() {
+	mut raw := &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/body'.bytes()
+		source: Buffered{
+			data: 'hello'.bytes()
+		}
+	}
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	body := c.req.body_bytes()!
+	assert body == 'hello'.bytes()
+	match raw.source {
+		Buffered {
+			assert body.data == raw.source.data.data, 'a buffered body must be a view of the adapter buffer'
+		}
+		Streaming {
+			assert false, 'the fixture is buffered'
+		}
+	}
+	assert body_status_of(fn [mut c] () ! {
+		c.req.body_bytes()!
+	}) == 500
+}
+
+fn test_body_bytes_reads_a_stream_into_the_request_buffer() {
+	mut chunk := ChunkReader{
+		data: 'hello world'.bytes()
+		size: 3
+	}
+	mut raw := body_streaming_request(mut chunk, 11)
+	mut c := Ctx{
+		req: Request{
+			raw: raw
+		}
+	}
+	body := c.req.body_bytes()!
+	assert body == 'hello world'.bytes()
+	assert c.req.cached_body == 'hello world'
+	assert body_status_of(fn [mut c] () ! {
+		c.req.body_bytes()!
+	}) == 500
+}
+
+fn test_body_bytes_enforces_the_stream_limit() {
+	app := body_app(4, fn (mut c Ctx) ! {
+		c.resp.text(c.req.body_bytes()!.len)
+	})!
+	mut chunk := ChunkReader{
+		data: 'hello world'.bytes()
+		size: 3
+	}
+	resp := app.serve(body_streaming_request(mut chunk, -1))
+	assert resp.status == 413
+}
+
+fn test_body_bytes_empty_body() {
+	mut c := body_fixture(Buffered{
+		data: []u8{}
+	})
+	assert c.req.body_bytes()!.len == 0
 }

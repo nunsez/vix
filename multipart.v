@@ -319,7 +319,7 @@ fn multipart_boundary(content_type []u8) !string {
 // closing delimiter or a malformed delimiter line is the same `400`.
 struct MultipartParser {
 mut:
-	reader    io.Reader // unused when `buffered` is set
+	reader    BodyReader // unused when `buffered` is set
 	buf       []u8
 	buffered  bool
 	eof       bool
@@ -334,9 +334,12 @@ mut:
 // views into `data`, so nothing is copied and no temp file is created.
 fn parse_multipart_buffered(data []u8, boundary string, raw &RawRequest) ![]Part {
 	mut p := MultipartParser{
-		// A buffered body never reads, so the reader stays nil. An interface has
-		// no `isnil` spelling and V asks for the typed nil in the initializer.
-		reader:    io.Reader(unsafe { nil })
+		// A buffered body never reads, so the reader only needs its required
+		// fields initialized.
+		reader:    BodyReader{
+			stream: io.Reader(unsafe { nil })
+			raw:    unsafe { nil }
+		}
 		buf:       data
 		buffered:  true
 		eof:       true
@@ -348,7 +351,7 @@ fn parse_multipart_buffered(data []u8, boundary string, raw &RawRequest) ![]Part
 
 // parse_multipart_streamed parses a body as it arrives. The reader enforces the
 // application's body limit, so the parser never reads past it.
-fn parse_multipart_streamed(mut reader io.Reader, boundary string, expected i64, opts MultipartOpts, raw &RawRequest) ![]Part {
+fn parse_multipart_streamed(mut reader BodyReader, boundary string, expected i64, opts MultipartOpts, raw &RawRequest) ![]Part {
 	mut p := MultipartParser{
 		reader:    reader
 		// The declared length is the only hint the parser has, so it reserves the

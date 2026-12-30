@@ -32,9 +32,9 @@ pub mut:
 // chunks. Exactly one variant is set, so a body has one representation and no
 // reader ever competes with a buffer.
 //
-// A handler never touches it. `body_str` and `body_reader` are the only readers,
-// and both work the same on either variant: a buffered body is served from memory
-// and a streamed one is read through the transport.
+// A handler never touches it. `body_bytes`, `body_str` and `body_reader` are the
+// only readers, and all work the same on either variant: a buffered body is served
+// from memory and a streamed one is read through the transport.
 pub type BodySource = Buffered | Streaming
 
 // body_length returns how many bytes the body holds or announces: the buffer
@@ -113,6 +113,49 @@ pub fn (mut r RawRequest) discard_body(limits Limits) ! {
 	}
 }
 
+// BodyReader is a concrete request body reader. A buffered body is read from a
+// view of the adapter's slice without an interface box or a heap allocation; a
+// streamed body is read through the transport reader under the application's
+// body limit. It is valid only for the request and must not be retained.
+pub struct BodyReader {
+mut:
+	data       []u8
+	pos        int
+	stream     io.Reader
+	limits     Limits
+	raw        &RawRequest
+	has_stream bool
+}
+
+// read implements the same contract as `io.Reader`: the end of the body is
+// reported as `io.Eof`, a zero-byte read with no error also ends it, and a
+// streamed read counts against the request's single body budget.
+pub fn (mut r BodyReader) read(mut buf []u8) !int {
+	if r.has_stream {
+		mut stream := r.stream
+		n := stream.read(mut buf) or {
+			if err is io.Eof {
+				r.raw.body_complete = true
+			}
+			return err
+		}
+		r.raw.body_read += n
+		if r.raw.body_read > r.limits.max_body_size {
+			return error_body_too_large(r.raw.body_read, r.limits.max_body_size)
+		}
+		if n == 0 {
+			r.raw.body_complete = true
+		}
+		return n
+	}
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
 // body_reader returns the request body as a stream. It is the only way to read a
 // body that must not be held in memory: a buffered body is served from the
 // adapter's slice, a streamed one straight from the transport.
@@ -125,13 +168,16 @@ pub fn (mut r RawRequest) discard_body(limits Limits) ! {
 // A handler that reads the body through this reader must not retain it past the
 // request: the transport owns the bytes.
 //
-// For a body a handler needs whole, `body_str` is the cheaper accessor: it reads
-// into one buffer sized for the body, while `io.read_all` grows its own in small
-// steps and copies it repeatedly.
-pub fn (mut c Request) body_reader() !io.Reader {
+// For a body a handler needs whole, `body_bytes` is the cheaper accessor: it
+// returns the buffered view without copying, or fills one reusable request buffer
+// for a streamed body.
+pub fn (mut c Request) body_reader() !BodyReader {
 	c.check_alive('body_reader')
 	if isnil(c.raw) {
-		return io.Reader(&SliceReader{})
+		return BodyReader{
+			stream: io.Reader(unsafe { nil })
+			raw:    unsafe { nil }
+		}
 	}
 	if c.raw.body_taken {
 		return body_consumed_error()
@@ -146,17 +192,61 @@ pub fn (mut c Request) body_reader() !io.Reader {
 				return err
 			}
 			c.raw.body_taken = true
-			return io.Reader(&SliceReader{
-				data: c.raw.source.data
-			})
+			return BodyReader{
+				data:   c.raw.source.data
+				stream: io.Reader(unsafe { nil })
+				raw:    c.raw
+			}
 		}
 		Streaming {
 			c.raw.body_taken = true
-			return io.Reader(&LimitReader{
-				stream: c.raw.source.reader
-				limits: c.resolved_limits()
-				raw:    c.raw
-			})
+			return BodyReader{
+				stream:     c.raw.source.reader
+				limits:     c.resolved_limits()
+				raw:        c.raw
+				has_stream: true
+			}
+		}
+	}
+}
+
+// body_bytes returns the whole request body as bytes without copying a buffered
+// body. The slice is borrowed for the request only: a handler must not retain it
+// after returning, and the transport reuses the read buffer for the next request.
+// A streamed body is read under the application's `max_body_size` into one
+// request-owned buffer, which `clear_after_response` drops after the response.
+//
+// The body is consumed like every other accessor: a second `body_bytes`,
+// `body_str`, `body_reader` or `multipart` call is a `500 body_consumed`.
+pub fn (mut c Request) body_bytes() ![]u8 {
+	c.check_alive('body_bytes')
+	if isnil(c.raw) {
+		return []u8{}
+	}
+	if c.raw.body_taken {
+		return body_consumed_error()
+	}
+	match c.raw.source {
+		Buffered {
+			if err := c.body_limit_error(i64(c.raw.source.data.len)) {
+				return err
+			}
+			c.raw.body_taken = true
+			return c.raw.source.data
+		}
+		Streaming {
+			c.raw.body_taken = true
+			mut reader := BodyReader{
+				stream:     c.raw.source.reader
+				limits:     c.resolved_limits()
+				raw:        c.raw
+				has_stream: true
+			}
+			c.cached_body = read_body_str(mut reader, c.raw.source.length)!
+			if c.cached_body.len == 0 {
+				return []u8{}
+			}
+			return unsafe { (&u8(c.cached_body.str)).vbytes(c.cached_body.len) }
 		}
 	}
 }
@@ -165,9 +255,10 @@ pub fn (mut c Request) body_reader() !io.Reader {
 // It is the accessor for a body a handler needs whole — a JSON payload, a form —
 // and it is bounded by the application's `max_body_size`: a buffered body is
 // checked before it is copied, a streamed one is read under the same limit and a
-// body over it is the same `413` the dispatcher would have answered.
+// body over it is the same `413` the dispatcher would have answered. For a body
+// that only needs bytes, `body_bytes` returns a buffered view without the copy.
 //
-// It shares the one body source with `body_reader`, so a handler uses one or the
+// It shares the one body source with `body_bytes` and `body_reader`, so a handler uses one or the
 // other, never both.
 pub fn (mut c Request) body_str() !string {
 	c.check_alive('body_str')
@@ -393,7 +484,7 @@ fn body_consumed_error() IError {
 	return fail(
 		status:  500
 		code:    'body_consumed'
-		message: 'the request body was already read; body_reader() and body_str() may be called once'
+		message: 'the request body was already read; body_bytes(), body_reader() and body_str() may be called once'
 	)
 }
 
@@ -428,7 +519,7 @@ fn (c &Request) body_limit_error(length i64) ?HttpError {
 // The reader fills the buffer the string points at and nothing writes to it
 // afterwards, so a streamed body is copied once, like a buffered one, and not
 // through a chunk buffer and a second copy of the output.
-fn read_body_str(mut reader io.Reader, hint i64) !string {
+fn read_body_str(mut reader BodyReader, hint i64) !string {
 	mut out := []u8{len: 0, cap: body_reserve_for(hint)}
 	// `out.len` is the space the buffer has and `filled` is how much of it is real,
 	// the same split `io.read_all` uses. The last byte is never offered to the
