@@ -38,6 +38,10 @@ fn tls_app() !&vix.App {
 		r.post('/echo', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.body_str()!)
 		})!
+		r.post('/view', fn (mut c vix.Ctx) ! {
+			body := c.req.body_bytes()!
+			c.resp.bytes_view(body)
+		})!
 		r.get('/big', fn (mut c vix.Ctx) ! {
 			c.resp.text('x'.repeat(100 * 1024))
 		})!
@@ -358,6 +362,22 @@ fn test_tls_get_keepalive_alpn_and_bodies() ! {
 	big_resp := post.read_response()!
 	assert big_resp.contains('Content-Length: 102400')
 	assert big_resp.ends_with('x'.repeat(100 * 1024))
+	view_small := 'borrowed over tls '.repeat(80)
+	post.send('POST /view HTTP/1.1\r\nHost: x\r\nContent-Length: ${view_small.len}\r\n\r\n${view_small}')!
+	view_small_resp := post.read_response()!
+	assert view_small_resp.contains('Content-Length: ${view_small.len}'), view_small_resp[..120]
+	assert view_small_resp.ends_with(view_small)
+	view_large := 'v'.repeat(100 * 1024)
+	post.send('POST /view HTTP/1.1\r\nHost: x\r\nContent-Length: ${view_large.len}\r\n\r\n${view_large}')!
+	view_large_resp := post.read_response()!
+	assert view_large_resp.contains('Content-Length: 102400')
+	assert view_large_resp.ends_with(view_large)
+	post.send('POST /view HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\none2')!
+	view_one := post.read_response()!
+	post.send('POST /view HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\ntwo3')!
+	view_two := post.read_response()!
+	assert view_one.ends_with('one2')
+	assert view_two.ends_with('two3')
 	post.send('POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n')!
 	empty_cl := post.read_response()!
 	assert empty_cl.contains('Content-Length: 0'), empty_cl

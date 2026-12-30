@@ -14,9 +14,10 @@ fn test_response_size() {
 	// The budget is a test, not a comment: a field added to Response, Reply or to
 	// the largest Body variant has to be paid for here. `Stream` carries one
 	// function pointer, which fits in the `Body` budget the largest variant sets.
-	// The reusable body buffer grew Response from 128 to 176 bytes; `Bytes` is a
-	// marker variant, so the sumtype stays 32 bytes.
-	assert sizeof(Response) == 176
+	// The reusable body buffer grew Response from 128 to 176 bytes and the borrowed
+	// response view added 16 bytes; `Bytes` and `BytesView` are marker variants, so
+	// the sumtype stays 32 bytes.
+	assert sizeof(Response) == 192
 	assert sizeof(Reply) == 64
 	assert sizeof(Body) == 32
 	assert sizeof(Text) == 24
@@ -552,4 +553,15 @@ fn test_delete_cookie_appends_beside_a_set() {
 		'new=x; Path=/; SameSite=Lax; HttpOnly',
 		'old=; Path=/; Max-Age=-1; SameSite=Lax; HttpOnly',
 	]
+}
+
+fn test_bytes_view_borrows_the_body_and_resets() {
+	data := 'borrowed'.bytes()
+	mut c := Ctx{}
+	c.resp.bytes_view(data)
+	assert c.resp.body is BytesView
+	assert c.resp.view_bytes() == data
+	c.resp.reset()
+	assert c.resp.view_bytes().len == 0
+	assert c.resp.body is Text
 }

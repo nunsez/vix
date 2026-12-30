@@ -3,6 +3,7 @@ module viper
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include "writev.h"
 
 import hub
 import io
@@ -42,6 +43,7 @@ const max_request_line_size = 8 * 1024
 
 fn C.recv(fd i32, buf voidptr, len uint, flags i32) i32
 fn C.send(fd i32, buf voidptr, len uint, flags i32) i32
+fn C.viper_send_parts(fd i32, head voidptr, head_len uint, body voidptr, body_len uint) i64
 fn C.shutdown(fd i32, how i32) i32
 fn C.vix_tls_poll(fd int, write int, timeout_ms int) int
 
@@ -1344,9 +1346,8 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 				c.ctx.resp.headers << 'Connection: close\r\n'.bytes()
 			}
 			match c.ctx.resp.body {
-				vix.Text, vix.Bytes {
-					w.acquire_out(mut c)
-					kit.write_response_dated(mut c.out, &c.ctx, c.st.raw.method, w.date.cached())
+				vix.Text, vix.Bytes, vix.BytesView {
+					w.write_in_memory_response(mut c, w.date.cached())
 				}
 				vix.File {
 					if !w.file(mut h, mut c) {
@@ -1407,6 +1408,103 @@ fn (mut w Worker) serve(mut h hub.Hub, mut c LoopConn, now i64) {
 			return
 		}
 	}
+}
+
+// scatter_min_body is the smallest body written with scatter-gather instead of
+// copied into the connection's output buffer. A socketpair measurement puts the
+// copy+send/sendmsg crossover near 2 KiB on Linux and 8 KiB on macOS, so 4 KiB
+// keeps the small-response path on one buffer while large bodies avoid the copy.
+const scatter_min_body = 4096
+
+// append_response_body copies a split response body into the connection's owned
+// output buffer. It is the fallback when a scatter-gather or TLS write did not
+// take the whole response, so the borrowed view never survives the request.
+fn append_response_body(mut out []u8, body kit.ResponseBody) {
+	if !body.with_body || body.len <= 0 {
+		return
+	}
+	out.ensure_cap(out.len + body.len)
+	at := unsafe { kit.put_raw(out, out.len, body.ptr, body.len) }
+	unsafe {
+		out.len = at
+	}
+}
+
+// tls_write_all writes as much of `data` as the session takes and returns the
+// byte count plus whether the whole slice went out.
+fn (mut c LoopConn) tls_write_all(data &u8, len int) (int, bool) {
+	mut sent := 0
+	for sent < len {
+		res := c.tls.write_from(unsafe { data + sent }, len - sent)
+		match res.status {
+			.ok {
+				if res.n <= 0 {
+					return sent, false
+				}
+				sent += res.n
+			}
+			else {
+				return sent, false
+			}
+		}
+	}
+	return sent, true
+}
+
+// write_in_memory_response serializes an in-memory response. When no earlier
+// output is queued, the head and body go out with one scatter-gather call (or
+// through the TLS session directly) and the body is copied into the output buffer
+// only when the write is partial or would block. The borrowed body is therefore
+// always consumed before the request returns.
+fn (mut w Worker) write_in_memory_response(mut c LoopConn, date string) {
+	w.acquire_out(mut c)
+	if c.out.len == 0 && c.sent == 0 {
+		body := kit.write_response_head_dated(mut c.out, &c.ctx, c.st.raw.method, date)
+		if !body.with_body || body.len <= 0 {
+			return
+		}
+		if body.len < scatter_min_body {
+			append_response_body(mut c.out, body)
+			return
+		}
+		if !isnil(c.tls) && c.out.len + body.len <= tls_record_max {
+			// A head and body that fit in one TLS record are cheaper to copy into
+			// the output buffer than to seal as two records.
+			append_response_body(mut c.out, body)
+			return
+		}
+		if isnil(c.tls) {
+			total := c.out.len + body.len
+			sent := int(C.viper_send_parts(c.fd, c.out.data, uint(c.out.len), body.ptr, uint(body.len)))
+			if sent > 0 && sent >= total {
+				c.out.clear()
+				c.sent = 0
+				return
+			}
+			append_response_body(mut c.out, body)
+			c.sent = if sent > 0 { sent } else { 0 }
+			return
+		}
+		if !c.tls.handshaking {
+			head_len := c.out.len
+			sent_head, mut ok := c.tls_write_all(c.out.data, head_len)
+			mut sent_body := 0
+			if ok {
+				sent_body, ok = c.tls_write_all(unsafe { &u8(body.ptr) }, body.len)
+			}
+			if ok && sent_head == head_len && sent_body == body.len {
+				c.out.clear()
+				c.sent = 0
+				return
+			}
+			append_response_body(mut c.out, body)
+			c.sent = sent_head + sent_body
+			return
+		}
+		append_response_body(mut c.out, body)
+		return
+	}
+	kit.write_response_dated(mut c.out, &c.ctx, c.st.raw.method, date)
 }
 
 // flush writes what the socket takes and re-arms the interest. It reports whether

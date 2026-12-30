@@ -57,6 +57,10 @@ fn socket_app() !&vix.App {
 		r.post('/echo', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.body_str()!)
 		})!
+		r.post('/echo-view', fn (mut c vix.Ctx) ! {
+			body := c.req.body_bytes()!
+			c.resp.bytes_view(body)
+		})!
 		r.get('/big', fn (mut c vix.Ctx) ! {
 			c.resp.text('x'.repeat(1024 * 1024))
 		})!
@@ -710,6 +714,27 @@ fn test_a_partial_flush_holds_the_output_lease_until_flushed() {
 	}
 	assert !c.out_held, 'a completed flush still holds its output lease'
 	assert c.out.len == 0 && c.sent == 0
+}
+
+// test_a_borrowed_response_survives_a_partial_write_and_pipelining drives the
+// scatter-gather path with a body larger than the socket takes at once: the
+// remainder must be copied into the owned output buffer before the request read
+// buffer is reused, and a second pipelined response must stay in order.
+fn test_a_borrowed_response_survives_a_partial_write_and_pipelining() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 1, write_buffer: 1024)!
+	mut c := open(t.server.bound_addr())!
+	body := 'x'.repeat(256 * 1024)
+	request := 'POST /echo-view HTTP/1.1\r\nHost: a\r\nContent-Length: ${body.len}\r\n\r\n${body}'
+	c.write(request + request)!
+	for i in 0 .. 2 {
+		served := c.response(false)!
+		assert served.status() == 'HTTP/1.1 200 OK', 'request ${i}: ${served.head}'
+		assert served.body.len == body.len, 'request ${i}: body length ${served.body.len}'
+		assert served.body == body, 'request ${i}: the borrowed body was corrupted'
+	}
+	c.close()
+	t.stop()!
 }
 
 // test_takeover_and_detach_clear_the_request_context covers the upgrade paths

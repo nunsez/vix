@@ -100,7 +100,7 @@ mut:
 	method      Method
 	// The flags follow the method so they fill its padding: `Request` is pinned at
 	// 264 bytes by ctx_test. `content_type_set` lives on `Response`; the two halves
-	// are sized so `Ctx` stays at 440 bytes (E143, E169, E191).
+	// are sized so `Ctx` stays at 456 bytes (E143, E169, E191, E245).
 	path_ready    bool
 	body_ready    bool
 	headers_ready bool
@@ -165,6 +165,8 @@ pub fn (mut c Ctx) clear_after_response() {
 	c.req.deadline = 0
 	c.resp.headers = []u8{}
 	c.resp.body_buf = []u8{}
+	c.resp.body_view = unsafe { nil }
+	c.resp.body_view_len = 0
 	c.resp.content_type = ''
 	c.resp.body = Text{}
 	c.resp.status = 200

@@ -70,10 +70,11 @@ fn test_conn_sizes() {
 	// The takeover mark fits the padding the response already had, and the
 	// connection is one interface value per worker. The reusable body buffer added
 	// 48 bytes to Response and Ctx; removing the per-request heap scope took 8 bytes
-	// back from Ctx. The request grew by the parsed-form pointer and the per-lane
-	// scratch store pointer.
-	assert sizeof(Ctx) == 440
-	assert sizeof(Response) == 176
+	// back from Ctx, and the borrowed response view added 16 bytes to Response and
+	// Ctx. The request grew by the parsed-form pointer and the per-lane scratch
+	// store pointer.
+	assert sizeof(Ctx) == 456
+	assert sizeof(Response) == 192
 	assert sizeof(RawRequest) == 384
 	assert sizeof(Takeover) == 4
 }

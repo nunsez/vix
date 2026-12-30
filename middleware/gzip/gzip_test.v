@@ -39,6 +39,11 @@ fn gzip_app() !&vix.App {
 				out << 'a'.repeat(400).bytes()
 			})!
 		})!
+		r.post('/view', fn (mut c vix.Ctx) ! {
+			body := c.req.body_bytes()!
+			c.resp.bytes_view(body)
+			c.resp.set_header(.content_type, 'text/plain')!
+		})!
 		r.get('/encoded', fn (mut c vix.Ctx) ! {
 			c.resp.text('a'.repeat(400))
 			c.resp.set_header(.content_encoding, 'br')!
@@ -114,6 +119,17 @@ fn test_gzip_compresses_when_accepted() {
 	assert r.header(.vary).contains('Accept-Encoding')
 	plain := std_gzip.decompress(r.body()) or { panic(err.msg()) }
 	assert plain.bytestr() == 'a'.repeat(400)
+}
+
+fn test_gzip_compresses_a_borrowed_bytes_view() {
+	app := gzip_app()!
+	mut client := test.new(app)
+	body := 'a'.repeat(400)
+	r := client.header(.accept_encoding, 'gzip').body(body.bytes()).post('/view')
+	assert r.status() == 200
+	assert r.header(.content_encoding) == 'gzip'
+	plain := std_gzip.decompress(r.body()) or { panic(err.msg()) }
+	assert plain.bytestr() == body
 }
 
 fn test_gzip_skips_without_accept_encoding() {

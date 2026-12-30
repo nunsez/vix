@@ -357,7 +357,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 				w.raw.conn = vix.Conn(unsafe { nil })
 			}
 		}
-		vix.Text, vix.Bytes {
+		vix.Text, vix.Bytes, vix.BytesView {
 			kit.write_response_dated(mut out, served, w.raw.method, date)
 		}
 	}

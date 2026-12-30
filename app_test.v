@@ -845,6 +845,33 @@ fn test_error_handler_starts_with_a_clean_body_buffer() {
 	assert check.clean, 'the error handler must not see the failed handler body buffer'
 }
 
+fn test_on_status_restores_a_borrowed_body_after_a_panic() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.post('/view', fn (mut c Ctx) ! {
+			body := c.req.body_bytes()!
+			c.resp.bytes_view(body)
+		})!
+	})!
+	app.on_status(fn (mut c Ctx) {
+		c.resp.text('changed')
+		panic('hook boom')
+	})
+	mut c := Ctx{}
+	raw := &RawRequest{
+		method: 'POST'.bytes()
+		path:   '/view'.bytes()
+		source: Buffered{
+			data: 'borrowed'.bytes()
+		}
+	}
+	app.serve_into(mut c, raw)
+	assert c.resp.body is BytesView
+	assert c.resp.view_bytes() == 'borrowed'.bytes()
+}
+
 fn test_on_status_restores_the_content_type_flag_after_a_panic() {
 	app := new(&TestApp{
 		db: &TestDB{}

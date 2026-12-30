@@ -133,7 +133,10 @@ The body is read once, through one of four accessors, and all enforce
 - `form` parses an `application/x-www-form-urlencoded` or `multipart/form-data` body into a
   `Form` and caches it. Use it for a form, whether it carries a file or not.
 - `body_str` returns the whole body as a string. Use it for a payload that is not a form.
-- `body_reader` returns an `io.Reader`. Use it for a body consumed as it arrives.
+- `body_bytes` returns the whole body as bytes. A buffered body is a view of the adapter
+  buffer without a copy; a streamed body is read into one request-owned buffer.
+- `body_reader` returns a concrete `BodyReader` (an `io.Reader`). Use it for a body consumed
+  as it arrives.
 - `json` decodes a JSON body into `T` without the copy
   `json2.decode[T](c.req.body_str()!)` makes: a buffered body is decoded from a view of the
   adapter's buffer, and a malformed one is the framework's `400`, not a `500`.
@@ -229,14 +232,19 @@ app.configure(
 
 **Limitation.** Both transports buffer the whole request body before the handler runs, so
 `body_reader` reads from that buffer and saves no memory yet. There is no streaming transport;
-`body_str` is the accessor to use today. The spill path exists for one: with either transport a
-form is always buffered, so its parts are views and no temp file is created.
+`body_bytes` returns a buffered body without a copy, and `body_str` is the accessor to use when
+the handler needs text. The spill path exists for one: with either transport a form is always
+buffered, so its parts are views and no temp file is created.
 
 ## Writing a response
 
 `c.resp.text` and `c.resp.html` take a string or any value with `str() string`, call its
-`str()` and the adapter writes the result in one copy. For JSON and for a large page built per
-request, the body can be written into the response's reusable byte buffer instead:
+`str()` and the adapter writes the result in one copy. `c.resp.bytes_view(data)` borrows
+request-scoped bytes instead of copying them: the transport sends the head and body with one
+scatter-gather write and copies the remainder into its own buffer if the write is partial or
+would block. The bytes must stay valid until the response is serialized (use request-scoped
+bytes such as `c.req.body_bytes()`). For JSON and for a large page built
+per request, the body can be written into the response's reusable byte buffer instead:
 
 ```v
 fn page(mut c vix.Ctx) ! {

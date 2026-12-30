@@ -186,6 +186,25 @@ fn test_write_response_keeps_the_length_but_not_the_body_for_head() {
 	assert text.ends_with('\r\n\r\n'), 'expected no body, got ${text}'
 }
 
+fn test_write_response_drops_a_borrowed_body_for_head_and_bodyless_statuses() {
+	borrowed := 'borrowed'.bytes()
+	for method in ['HEAD'.bytes(), 'GET'.bytes()] {
+		for status in [200, 204, 205, 304] {
+			mut c := vix.Ctx{}
+			c.resp.status = status
+			c.resp.bytes_view(borrowed)
+			mut out := []u8{}
+			write_response(mut out, &c, method)
+			text := out.bytestr()
+			if method == 'HEAD'.bytes() || status == 204 || status == 205 || status == 304 {
+				assert !text.ends_with('borrowed'), '${method.bytestr()} ${status}: expected no body, got ${text}'
+			} else {
+				assert text.ends_with('\r\n\r\nborrowed'), 'GET ${status}: expected the borrowed body, got ${text}'
+			}
+		}
+	}
+}
+
 fn test_write_response_omits_the_length_for_no_content() {
 	mut out := []u8{}
 	write_simple(mut out, with_status(text_resp(''), 204), 'GET'.bytes())

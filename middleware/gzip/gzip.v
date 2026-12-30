@@ -122,6 +122,7 @@ fn compress_response(mut c vix.Ctx, key vix.ScratchKey) ! {
 	body_len := match c.resp.body {
 		vix.Text { c.resp.body.value.len }
 		vix.Bytes { c.resp.body_buf.len }
+		vix.BytesView { c.resp.view_bytes().len }
 		else { return }
 	}
 	if body_len < min_size || !response_content_type_is_compressible(c) {
@@ -151,6 +152,19 @@ fn compress_response(mut c vix.Ctx, key vix.ScratchKey) ! {
 			// for the next request.
 			scratch.compressor.gzip_into(c.resp.body_buf, mut scratch.out)
 			if scratch.out.len >= c.resp.body_buf.len {
+				scratch.out.clear()
+				return
+			}
+			old := c.resp.body_buf
+			c.resp.body_buf = scratch.out
+			scratch.out = old
+		}
+		vix.BytesView {
+			// The borrowed view is only valid for the request, so compress into the
+			// scratch buffer and hand its owned copy to the response.
+			raw := c.resp.view_bytes()
+			scratch.compressor.gzip_into(raw, mut scratch.out)
+			if scratch.out.len >= raw.len {
 				scratch.out.clear()
 				return
 			}

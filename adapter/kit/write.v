@@ -39,9 +39,19 @@ pub fn write_response(mut out []u8, c &vix.Ctx, method []u8) {
 	write_response_dated(mut out, c, method, '')
 }
 
-// write_response_dated serializes an in-memory response and writes the complete
-// `Date: ...\r\n` line the transport passed in `date` before the framing.
-pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) {
+// ResponseBody is the body part of a split response: the bytes a transport can
+// send with the head in one scatter-gather call, and whether the response framing
+// includes them. The pointer is borrowed for the request.
+pub struct ResponseBody {
+pub:
+	ptr       voidptr
+	len       int
+	with_body bool
+}
+
+// response_body_info extracts the in-memory body and whether the response carries
+// it. `is_bytes` picks the default content type for a byte body.
+fn response_body_info(c &vix.Ctx, method []u8) (voidptr, int, bool, bool) {
 	mut body_ptr := voidptr(unsafe { nil })
 	mut body_len := 0
 	mut is_bytes := false
@@ -55,24 +65,57 @@ pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) 
 			body_len = c.resp.body_buf.len
 			is_bytes = true
 		}
+		vix.BytesView {
+			view := c.resp.view_bytes()
+			body_ptr = voidptr(view.data)
+			body_len = view.len
+			is_bytes = true
+		}
 		else {}
 	}
+	// A 1xx, 204, 205 and 304 are terminated by the header section and must not
+	// carry a body. The check is on the final status, so a replacement response
+	// keeps its own framing.
+	with_body := !bodyless(c.resp.status) && !is_head(method)
+	return body_ptr, body_len, is_bytes, with_body
+}
+
+// response_head builds the head shared by the whole and split writers, so the
+// framing and default content type have one definition.
+fn response_head(c &vix.Ctx, date string, body_len int, is_bytes bool) Head {
 	content_type := if is_bytes && !c.resp.content_type_is_set() && c.resp.content_type == '' {
 		'application/octet-stream'
 	} else {
 		c.resp.content_type_or(c.resp.content_type)
 	}
-	head := Head{
+	return Head{
 		status:       c.resp.status
 		headers:      c.resp.headers
 		content_type: content_type
 		date:         date
 		length:       i64(body_len)
 	}
-	// A 1xx, 204, 205 and 304 are terminated by the header section and must not
-	// carry a body. The check is on the final status, so a replacement response
-	// keeps its own framing.
-	with_body := !bodyless(c.resp.status) && !is_head(method)
+}
+
+// write_response_head_dated serializes only the head of an in-memory response,
+// with the complete `Date: ...\r\n` line the transport passed in `date`, and
+// returns the body bytes so the transport can send both with scatter-gather.
+pub fn write_response_head_dated(mut out []u8, c &vix.Ctx, method []u8, date string) ResponseBody {
+	body_ptr, body_len, is_bytes, with_body := response_body_info(c, method)
+	head := response_head(c, date, body_len, is_bytes)
+	write_head(mut out, head)
+	return ResponseBody{
+		ptr:       body_ptr
+		len:       body_len
+		with_body: with_body
+	}
+}
+
+// write_response_dated serializes an in-memory response and writes the complete
+// `Date: ...\r\n` line the transport passed in `date` before the framing.
+pub fn write_response_dated(mut out []u8, c &vix.Ctx, method []u8, date string) {
+	body_ptr, body_len, is_bytes, with_body := response_body_info(c, method)
+	head := response_head(c, date, body_len, is_bytes)
 	// One pass: the header block is already a byte slice, so the only unknown is
 	// the fixed part of the head — the status line, the framing and the closing
 	// line — which is bounded by 128 bytes. Reserving it up front removes the

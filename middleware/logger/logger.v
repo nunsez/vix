@@ -159,6 +159,7 @@ fn log_body_bytes(c &vix.Ctx) int {
 	return match c.resp.body {
 		vix.Text { c.resp.body.value.len }
 		vix.Bytes { c.resp.body_buf.len }
+		vix.BytesView { c.resp.view_bytes().len }
 		else { 0 }
 	}
 }

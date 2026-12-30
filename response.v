@@ -22,6 +22,11 @@ pub mut:
 	// capacity; the adapter seeds and stores it with the header block.
 	body_buf []u8
 mut:
+	// body_view and body_view_len hold the borrowed bytes of a `BytesView` body.
+	// The slice is valid only for the request; the adapter must send or copy it
+	// before returning to the event loop.
+	body_view     voidptr = unsafe { nil }
+	body_view_len int
 	// content_type_set is true once a handler wrote a `Content-Type` header, so
 	// the adapter can tell an explicit header from the body's default.
 	content_type_set bool
@@ -40,6 +45,8 @@ mut:
 fn (mut c Response) reset() {
 	c.headers.clear()
 	c.body_buf.clear()
+	c.body_view = unsafe { nil }
+	c.body_view_len = 0
 	c.status = 200
 	c.content_type = ''
 	c.body = Text{}
@@ -62,7 +69,7 @@ pub mut:
 
 // Body is the response payload. The first variant is the zero value, so a
 // Reply without an explicit body carries an empty text body.
-pub type Body = Text | Bytes | File | Stream
+pub type Body = Text | Bytes | BytesView | File | Stream
 
 // Text is a response body held in memory.
 pub struct Text {
@@ -74,6 +81,13 @@ pub:
 // buffer. Build it with `Response.bytes`, `Response.html_bytes` or
 // `Response.json`; the buffer is kept across requests by a reused context.
 pub struct Bytes {}
+
+// BytesView is an in-memory response body borrowed from the request or another
+// request-scoped buffer. Build it with `Response.bytes_view`; the bytes must stay
+// valid until the adapter has serialized the response, and the adapter sends them
+// directly or copies them into its own output buffer before returning to the event
+// loop.
+pub struct BytesView {}
 
 // File is a response body read from disk by the adapter. The content type is
 // guessed from the extension; set a `Content-Type` header to override it.
@@ -152,6 +166,33 @@ pub fn (mut c Response) json[T](v T) {
 	json2.encode_append[T](v, mut c.body_buf)
 	c.body = Bytes{}
 	c.content_type = content_type_json
+}
+
+// bytes_view sets the body from bytes borrowed for this request, without copying
+// them into the response buffer. The bytes must stay valid until the adapter has
+// serialized the response (request-scoped bytes such as `c.req.body_bytes()` are
+// the intended source): the adapter sends the head and body together when the
+// socket accepts them and copies the remainder into its own buffer if the write is
+// partial or would block. A handler must not retain `data` after returning.
+//
+// The content type is `application/octet-stream` unless a `Content-Type` header
+// is set.
+//
+//	c.resp.bytes_view(c.req.body_bytes()!)
+pub fn (mut c Response) bytes_view(data []u8) {
+	c.body = BytesView{}
+	c.body_view = if data.len > 0 { voidptr(data.data) } else { unsafe { nil } }
+	c.body_view_len = data.len
+	c.content_type = ''
+}
+
+// view_bytes returns the borrowed body of a `BytesView` response. The slice is
+// valid only for the request; callers must not retain it.
+pub fn (c &Response) view_bytes() []u8 {
+	if c.body_view_len == 0 {
+		return []u8{}
+	}
+	return unsafe { (&u8(c.body_view)).vbytes(c.body_view_len) }
 }
 
 // bytes sets the body from a producer that writes into the response's reusable
@@ -253,6 +294,7 @@ pub fn (mut c Response) stream(produce StreamProducer) {
 pub fn (c &Response) snapshot() Reply {
 	body := match c.body {
 		Bytes { Body(Text{ value: c.body_buf.bytestr() }) }
+		BytesView { Body(Text{ value: c.view_bytes().bytestr() }) }
 		else { c.body }
 	}
 	return Reply{c.status, c.content_type, body}

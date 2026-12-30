@@ -41,6 +41,10 @@ fn logger_app(rec &LogRecorder, header string) !&vix.App {
 		r.get('/health', fn (mut c vix.Ctx) ! {
 			c.resp.text('ok')
 		})!
+		r.post('/view', fn (mut c vix.Ctx) ! {
+			body := c.req.body_bytes()!
+			c.resp.bytes_view(body)
+		})!
 		r.get('/users/{id}', fn (mut c vix.Ctx) ! {
 			c.resp.status = 201
 			c.resp.text(c.req.param('id'))
@@ -299,6 +303,17 @@ fn test_a_successful_request_reports_the_body_length() {
 	assert rec.entries[0].bytes == 2, 'expected the length of "ok", got ${rec.entries[0].bytes}'
 	assert rec.entries[1].bytes == 2, 'expected the length of "42", got ${rec.entries[1].bytes}'
 	assert rec.entries[0].error == '', 'expected no error on success, got "${rec.entries[0].error}"'
+}
+
+fn test_logger_reports_the_length_of_a_borrowed_bytes_view() {
+	rec := &LogRecorder{}
+	app := logger_app(rec, '')!
+	mut client := test.new(app)
+	r := client.body('borrowed-body'.bytes()).post('/view')
+	assert r.status() == 200
+	assert r.text() == 'borrowed-body'
+	assert rec.entries.len == 1
+	assert rec.entries[0].bytes == 'borrowed-body'.len
 }
 
 fn test_a_failed_request_reports_the_error_and_no_bytes() {
