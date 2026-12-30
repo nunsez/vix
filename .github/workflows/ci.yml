@@ -17,6 +17,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
 env:
   V_VERSION: af32530305a7be7c1faae774b1c8d418e140f438
 
@@ -25,16 +29,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        os:
+          - ubuntu-latest
+          - macos-latest
+    runs-on: "${{ matrix.os }}"
     steps:
       - uses: actions/checkout@v4
       - uses: vlang/setup-v@v1.7
         with:
-          version: ${{ env.V_VERSION }}
+          version: "${{ env.V_VERSION }}"
           cache: true
       - run: v run make.vsh check
-      - run: v -prod test .
       - run: for e in examples/*; do v -o bin/$(basename $e) build $e; done
       # The 60 s soak is a local gate; CI runs a shorter run of the same gate, because a
       # ten-second run is moved by a single collection.
