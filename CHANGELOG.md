@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
+## [Unreleased]
+
+### Changed
+
+- **`vix.middleware.gzip` encodes JSON bodies ~1.6x faster and ~11% smaller.** The pure-V DEFLATE encoder now uses four-byte hashing, chunk-sized hash tables, lazy matching, packed tokens, a raw-pointer bit writer and faster Huffman construction; the default level 4 remains the best by effective score (D246, E252).
+
 ## [0.5.0] - 2026-12-28
 
 ### Added

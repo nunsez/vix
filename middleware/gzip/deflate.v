@@ -1,15 +1,17 @@
 module gzip
 
+import math.bits
+
 // max_chunk is the largest number of input bytes a single DEFLATE block carries.
 const max_chunk = 65534
 
 // window_size is the maximum LZ77 back-reference distance.
 const window_size = 32768
 
-const min_match = 3
+const min_match = 4
 const max_match = 258
-const hash_size = 8192
-const hash_mask = hash_size - 1
+const max_hash_bits = 15
+const max_hash_size = 1 << max_hash_bits
 
 const len_base = [u16(3), 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
 	67, 83, 99, 115, 131, 163, 195, 227, 258]
@@ -26,9 +28,54 @@ const dist_extra = [u8(0), 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8,
 const cl_order = [u8(16), 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
 struct LevelConfig {
-	max_chain  int
-	nice       int
-	max_insert int
+	search_depth int
+	nice         int
+	lazy         int
+	good         int
+	max_insert   int
+}
+
+struct BitWriter {
+mut:
+	op  &u8 = unsafe { nil }
+	buf u64
+	cnt int
+}
+
+@[inline]
+fn (mut w BitWriter) put(v u32, n int) {
+	if n == 0 {
+		return
+	}
+	w.buf |= u64(v) << u64(w.cnt)
+	w.cnt += n
+	if w.cnt >= 32 {
+		unsafe {
+			mut p := w.op
+			p[0] = u8(w.buf)
+			p[1] = u8(w.buf >> 8)
+			p[2] = u8(w.buf >> 16)
+			p[3] = u8(w.buf >> 24)
+			w.op = p + 4
+		}
+		w.buf >>= 32
+		w.cnt -= 32
+	}
+}
+
+fn (mut w BitWriter) flush() {
+	unsafe {
+		mut p := w.op
+		for w.cnt > 0 {
+			*p = u8(w.buf)
+			p++
+			w.buf >>= 8
+			w.cnt -= 8
+		}
+		w.op = p
+	}
+	w.buf = 0
+	w.cnt = 0
 }
 
 // Deflater holds the reusable tables of one independent RFC 1951/1952 encoder.
@@ -37,117 +84,80 @@ struct LevelConfig {
 struct Deflater {
 mut:
 	level           int
-	bit_buf         u64
-	bit_count       int
-	crc_table       []u32
-	hash_head       []i32
-	hash_prev       []i32
-	touched         []i32
-	touched_count   int
-	tok_len         []u16
-	tok_dist        []u16
-	tok_count       int
+	head            []u16
+	prev            []u16
+	seq             []u32
 	lit_freq        []u32
 	dist_freq       []u32
-	bl_freq         []u32
 	lit_len         []u8
 	dist_len        []u8
-	bl_len          []u8
+	cl_freq         []u32
+	cl_len          []u8
 	lit_code        []u16
 	dist_code       []u16
-	bl_code         []u16
-	fixed_lit_code  []u16
+	cl_code         []u16
 	fixed_lit_len   []u8
+	fixed_lit_code  []u16
 	fixed_dist_code []u16
-	bl_count        []i32
-	next_code       []u32
-	order           []u16
-	tmp_order       []u16
-	fcount          []u32
-	radix_count     []u32
-	raw_len         []u16
-	node_left       []i32
-	node_right      []i32
-	node_weight     []u32
-	dfs_node        []i32
-	dfs_depth       []u16
-	all_lens        []u8
-	rle_sym         []u8
-	rle_extra       []u8
-	dyn_lit_count   int
-	dyn_dist_count  int
-	dyn_hclen       int
-	dyn_rle_count   int
+	all_len         []u8
+	rle             []u16
+	nrle            int
+	keys            []u32
+	tmp_keys        []u32
+	sort_count      []int
+	huff_a          []u32
+	canon_count     []u16
+	canon_next      []u16
+	rev8            []u8
 	len_sym         []u8
 	dist_sym        []u8
+	crc_table       []u32
+	w               BitWriter
 }
 
 fn Deflater.new(level int) &Deflater {
 	mut d := &Deflater{
 		level:           level
-		crc_table:       []u32{len: 4096}
-		hash_head:       []i32{len: hash_size, init: i32(-1)}
-		hash_prev:       []i32{len: max_chunk}
-		touched:         []i32{len: hash_size}
-		tok_len:         []u16{len: max_chunk}
-		tok_dist:        []u16{len: max_chunk}
+		head:            []u16{len: max_hash_size}
+		prev:            []u16{len: max_chunk}
+		seq:             []u32{len: max_chunk}
 		lit_freq:        []u32{len: 286}
 		dist_freq:       []u32{len: 30}
-		bl_freq:         []u32{len: 19}
 		lit_len:         []u8{len: 286}
 		dist_len:        []u8{len: 30}
-		bl_len:          []u8{len: 19}
+		cl_freq:         []u32{len: 19}
+		cl_len:          []u8{len: 19}
 		lit_code:        []u16{len: 286}
 		dist_code:       []u16{len: 30}
-		bl_code:         []u16{len: 19}
-		fixed_lit_code:  []u16{len: 288}
+		cl_code:         []u16{len: 19}
 		fixed_lit_len:   []u8{len: 288}
+		fixed_lit_code:  []u16{len: 288}
 		fixed_dist_code: []u16{len: 32}
-		bl_count:        []i32{len: 32}
-		next_code:       []u32{len: 32}
-		order:           []u16{len: 286}
-		tmp_order:       []u16{len: 286}
-		fcount:          []u32{len: 1025}
-		radix_count:     []u32{len: 256}
-		raw_len:         []u16{len: 286}
-		node_left:       []i32{len: 572}
-		node_right:      []i32{len: 572}
-		node_weight:     []u32{len: 572}
-		dfs_node:        []i32{len: 572}
-		dfs_depth:       []u16{len: 572}
-		all_lens:        []u8{len: 316}
-		rle_sym:         []u8{len: 316}
-		rle_extra:       []u8{len: 316}
+		all_len:         []u8{len: 316}
+		rle:             []u16{len: 320}
+		keys:            []u32{len: 288}
+		tmp_keys:        []u32{len: 288}
+		sort_count:      []int{len: 257}
+		huff_a:          []u32{len: 288}
+		canon_count:     []u16{len: 16}
+		canon_next:      []u16{len: 16}
+		rev8:            []u8{len: 256}
 		len_sym:         []u8{len: 259}
-		dist_sym:        []u8{len: 32769}
+		dist_sym:        []u8{len: window_size + 1}
+		crc_table:       []u32{len: 4096}
 	}
-	d.init_crc_table()
-	d.init_symbol_tables()
-	d.init_fixed_tables()
+	d.init_tables()
 	return d
 }
 
-fn (mut d Deflater) init_crc_table() {
-	for i in 0 .. 256 {
-		mut c := u32(i)
-		for _ in 0 .. 8 {
-			if c & 1 != 0 {
-				c = u32(0xedb88320) ^ (c >> 1)
-			} else {
-				c >>= 1
-			}
+fn (mut d Deflater) init_tables() {
+	for v in 0 .. 256 {
+		mut r := u8(0)
+		for b in 0 .. 8 {
+			r |= u8(((v >> b) & 1) << (7 - b))
 		}
-		d.crc_table[i] = c
+		d.rev8[v] = r
 	}
-	for n in 1 .. 16 {
-		for i in 0 .. 256 {
-			prev := d.crc_table[(n - 1) * 256 + i]
-			d.crc_table[n * 256 + i] = (prev >> 8) ^ d.crc_table[int(prev & 0xff)]
-		}
-	}
-}
-
-fn (mut d Deflater) init_symbol_tables() {
 	for lc in 0 .. 29 {
 		base := int(len_base[lc])
 		width := 1 << int(len_extra[lc])
@@ -169,110 +179,52 @@ fn (mut d Deflater) init_symbol_tables() {
 			}
 		}
 	}
-}
-
-fn (mut d Deflater) init_fixed_tables() {
 	for sym in 0 .. 288 {
-		if sym <= 143 {
-			d.fixed_lit_len[sym] = 8
+		d.fixed_lit_len[sym] = if sym <= 143 {
+			u8(8)
 		} else if sym <= 255 {
-			d.fixed_lit_len[sym] = 9
+			u8(9)
 		} else if sym <= 279 {
-			d.fixed_lit_len[sym] = 7
+			u8(7)
 		} else {
-			d.fixed_lit_len[sym] = 8
+			u8(8)
 		}
 	}
-	d.assign_codes(d.fixed_lit_len, mut d.fixed_lit_code, 288, 15)
+	canonical(d.fixed_lit_len, 288, mut d.fixed_lit_code, mut d.canon_count, mut d.canon_next,
+		d.rev8)
 	for sym in 0 .. 32 {
 		d.fixed_dist_code[sym] = reverse_bits(u32(sym), 5)
+	}
+	for i in 0 .. 256 {
+		mut c := u32(i)
+		for _ in 0 .. 8 {
+			if c & 1 != 0 {
+				c = u32(0xedb88320) ^ (c >> 1)
+			} else {
+				c >>= 1
+			}
+		}
+		d.crc_table[i] = c
+	}
+	for n in 1 .. 16 {
+		for i in 0 .. 256 {
+			prev := d.crc_table[(n - 1) * 256 + i]
+			d.crc_table[n * 256 + i] = (prev >> 8) ^ d.crc_table[int(prev & 0xff)]
+		}
 	}
 }
 
 fn level_config(level int) LevelConfig {
-	if level == 1 {
-		return LevelConfig{
-			max_chain:  4
-			nice:       8
-			max_insert: 0
-		}
-	}
-	if level == 2 {
-		return LevelConfig{
-			max_chain:  4
-			nice:       16
-			max_insert: 2
-		}
-	}
-	if level == 3 {
-		return LevelConfig{
-			max_chain:  6
-			nice:       16
-			max_insert: 3
-		}
-	}
-	if level == 4 {
-		return LevelConfig{
-			max_chain:  6
-			nice:       24
-			max_insert: 4
-		}
-	}
-	if level == 5 {
-		return LevelConfig{
-			max_chain:  8
-			nice:       32
-			max_insert: 6
-		}
-	}
-	if level == 6 {
-		return LevelConfig{
-			max_chain:  12
-			nice:       48
-			max_insert: 8
-		}
-	}
-	if level == 7 {
-		return LevelConfig{
-			max_chain:  24
-			nice:       64
-			max_insert: 16
-		}
-	}
-	if level == 8 {
-		return LevelConfig{
-			max_chain:  32
-			nice:       128
-			max_insert: 32
-		}
-	}
-	return LevelConfig{
-		max_chain:  128
-		nice:       258
-		max_insert: 64
-	}
-}
-
-@[inline]
-fn (mut d Deflater) write_bits(mut out []u8, value u32, count int) {
-	if count == 0 {
-		return
-	}
-	d.bit_buf |= u64(value) << u64(d.bit_count)
-	d.bit_count += count
-	for d.bit_count >= 8 {
-		out << u8(d.bit_buf & 0xff)
-		d.bit_buf >>= 8
-		d.bit_count -= 8
-	}
-}
-
-@[inline]
-fn (mut d Deflater) flush_align(mut out []u8) {
-	if d.bit_count > 0 {
-		out << u8(d.bit_buf & 0xff)
-		d.bit_buf = 0
-		d.bit_count = 0
+	return match level {
+		1 { LevelConfig{ search_depth: 1, nice: 8, lazy: 4, good: 4, max_insert: 0 } }
+		2 { LevelConfig{ search_depth: 2, nice: 16, lazy: 8, good: 4, max_insert: 2 } }
+		3 { LevelConfig{ search_depth: 3, nice: 24, lazy: 12, good: 6, max_insert: 3 } }
+		4 { LevelConfig{ search_depth: 4, nice: 32, lazy: 16, good: 8, max_insert: 4 } }
+		5 { LevelConfig{ search_depth: 6, nice: 32, lazy: 16, good: 8, max_insert: 6 } }
+		6 { LevelConfig{ search_depth: 8, nice: 48, lazy: 24, good: 12, max_insert: 8 } }
+		7 { LevelConfig{ search_depth: 12, nice: 64, lazy: 32, good: 16, max_insert: 16 } }
+		8 { LevelConfig{ search_depth: 24, nice: 128, lazy: 48, good: 24, max_insert: 32 } }
+		else { LevelConfig{ search_depth: 64, nice: 258, lazy: 64, good: 32, max_insert: 64 } }
 	}
 }
 
@@ -287,39 +239,9 @@ fn reverse_bits(value u32, count int) u16 {
 	return u16(v >> u32(32 - count))
 }
 
-@[direct_array_access]
-fn (mut d Deflater) assign_codes(lengths []u8, mut codes []u16, alphabet int, max_bits int) {
-	for i in 0 .. max_bits + 1 {
-		d.bl_count[i] = 0
-	}
-	for sym in 0 .. alphabet {
-		l := int(lengths[sym])
-		if l > 0 {
-			d.bl_count[l]++
-		}
-	}
-	mut code := u32(0)
-	d.next_code[0] = 0
-	for bits in 1 .. max_bits + 1 {
-		code = (code + u32(d.bl_count[bits - 1])) << 1
-		d.next_code[bits] = code
-	}
-	for sym in 0 .. alphabet {
-		l := int(lengths[sym])
-		if l > 0 {
-			c := d.next_code[l]
-			d.next_code[l] = c + 1
-			codes[sym] = reverse_bits(c, l)
-		} else {
-			codes[sym] = 0
-		}
-	}
-}
-
-@[direct_array_access; inline]
-fn hash3(src []u8, p int) int {
-	v := (u32(src[p]) << 16) | (u32(src[p + 1]) << 8) | u32(src[p + 2])
-	return int(((v * u32(2654435761)) >> 19) & hash_mask)
+@[inline]
+fn load_u32(p &u8) u32 {
+	return unsafe { *&u32(p) }
 }
 
 @[inline]
@@ -327,519 +249,546 @@ fn load_u64(p &u8) u64 {
 	return unsafe { *&u64(p) }
 }
 
-@[direct_array_access]
-fn (mut d Deflater) tokenize(src []u8, start int, end int, cfg LevelConfig) int {
-	n := end - start
-	for i in 0 .. d.touched_count {
-		d.hash_head[d.touched[i]] = -1
+@[inline]
+fn hash4(p &u8, shift int) int {
+	return int((load_u32(p) * u32(0x1e35a7bd)) >> u32(shift))
+}
+
+@[inline]
+fn insert(head &u16, prev &u16, src &u8, i int, shift int) {
+	h := hash4(unsafe { src + i }, shift)
+	unsafe {
+		prev[i] = head[h]
+		head[h] = u16(i + 1)
 	}
-	d.touched_count = 0
-	d.tok_count = 0
-	for i in 0 .. 286 {
-		d.lit_freq[i] = 0
+}
+
+@[inline]
+fn match_len(m &u8, cur &u8, max_len int) int {
+	mut l := 4
+	for l + 8 <= max_len {
+		x := unsafe { load_u64(m + l) ^ load_u64(cur + l) }
+		if x != 0 {
+			return l + bits.trailing_zeros_64(x) / 8
+		}
+		l += 8
 	}
-	for i in 0 .. 30 {
-		d.dist_freq[i] = 0
+	for l < max_len && unsafe { m[l] == cur[l] } {
+		l++
 	}
-	mut extra_total := 0
-	mut pos := 0
-	for pos < n {
-		mut best_len := 0
-		mut best_dist := 0
-		if pos + 2 < n {
-			h := hash3(src, start + pos)
-			prev_pos := int(d.hash_head[h])
-			if prev_pos < 0 {
-				d.touched[d.touched_count] = h
-				d.touched_count++
-			}
-			d.hash_prev[pos] = i32(prev_pos)
-			d.hash_head[h] = i32(pos)
-			if prev_pos >= 0 {
-				max_len := if n - pos < max_match { n - pos } else { max_match }
-				mut cur := prev_pos
-				mut depth := 0
-				for cur >= 0 && depth < cfg.max_chain && pos - cur <= window_size {
-					if best_len >= max_len {
-						break
-					}
-					if src[start + cur] == src[start + pos]
-						&& src[start + cur + best_len] == src[start + pos + best_len] {
-						mut ml := 0
-						for ml + 8 <= max_len {
-							a := unsafe { load_u64(&u8(src.data) + start + cur + ml) }
-							b := unsafe { load_u64(&u8(src.data) + start + pos + ml) }
-							if a != b {
-								break
-							}
-							ml += 8
-						}
-						for ml < max_len
-							&& src[start + cur + ml] == src[start + pos + ml] {
-							ml++
-						}
-						if ml > best_len {
-							best_len = ml
-							best_dist = pos - cur
-							if best_len >= cfg.nice {
-								break
-							}
-						}
-					}
-					cur = int(d.hash_prev[cur])
-					depth++
+	return l
+}
+
+@[direct_array_access; inline]
+fn find(head &u16, prev &u16, src &u8, n int, i int, shift int, depth_max int, cfg LevelConfig) (int, int) {
+	h := hash4(unsafe { src + i }, shift)
+	mut cand := 0
+	unsafe {
+		cand = int(head[h])
+		prev[i] = u16(cand)
+		head[h] = u16(i + 1)
+	}
+	max_len := if n - i < max_match { n - i } else { max_match }
+	cur := unsafe { src + i }
+	first := load_u32(cur)
+	mut best := min_match - 1
+	mut best_dist := 0
+	mut depth := depth_max
+	for cand > 0 && depth > 0 {
+		c := cand - 1
+		dist := i - c
+		if dist > window_size {
+			break
+		}
+		m := unsafe { src + c }
+		if unsafe { m[best] == cur[best] } && load_u32(m) == first {
+			l := match_len(m, cur, max_len)
+			if l > best {
+				best = l
+				best_dist = dist
+				if l >= cfg.nice || l >= max_len {
+					break
 				}
 			}
 		}
-		if best_len >= min_match {
-			d.tok_len[d.tok_count] = u16(best_len)
-			d.tok_dist[d.tok_count] = u16(best_dist)
-			d.tok_count++
-			lc := int(d.len_sym[best_len])
-			d.lit_freq[257 + lc]++
-			extra_total += int(len_extra[lc])
-			dc := int(d.dist_sym[best_dist])
-			d.dist_freq[dc]++
-			extra_total += int(dist_extra[dc])
-			if cfg.max_insert > 0 && best_len <= cfg.max_insert {
-				for k in 1 .. best_len {
-					ip := pos + k
-					if ip + 2 < n {
-						ih := hash3(src, start + ip)
-						old_head := d.hash_head[ih]
-						if old_head < 0 {
-							d.touched[d.touched_count] = ih
-							d.touched_count++
-						}
-						d.hash_prev[ip] = old_head
-						d.hash_head[ih] = i32(ip)
-					}
-				}
-			}
-			pos += best_len
-		} else {
-			b := src[start + pos]
-			d.tok_len[d.tok_count] = u16(b)
-			d.tok_dist[d.tok_count] = 0
-			d.tok_count++
-			d.lit_freq[int(b)]++
-			pos++
-		}
+		cand = int(unsafe { prev[c] })
+		depth--
 	}
-	d.lit_freq[256]++
-	return extra_total
+	if best < min_match {
+		return 0, 0
+	}
+	return best, best_dist
 }
 
 @[direct_array_access]
-fn (mut d Deflater) build_huffman(freqs []u32, mut lengths []u8, alphabet int, max_bits int) {
-	for i in 0 .. alphabet {
-		lengths[i] = 0
+fn (mut d Deflater) tokenize(src &u8, n int, cfg LevelConfig) int {
+	head := unsafe { &u16(d.head.data) }
+	prev := unsafe { &u16(d.prev.data) }
+	seq := unsafe { &u32(d.seq.data) }
+	mut lf := unsafe { &u32(d.lit_freq.data) }
+	mut df := unsafe { &u32(d.dist_freq.data) }
+	mut hb := 10
+	for hb < max_hash_bits && (1 << hb) < n {
+		hb++
 	}
-	mut k := 0
-	mut max_freq := u32(0)
-	for sym in 0 .. alphabet {
-		f := freqs[sym]
-		if f > 0 {
-			d.order[k] = u16(sym)
-			if f > max_freq {
-				max_freq = f
+	unsafe { vmemset(head, 0, (1 << hb) * 2) }
+	unsafe {
+		vmemset(lf, 0, 286 * 4)
+		vmemset(df, 0, 30 * 4)
+	}
+	shift := 32 - hb
+	mut ns := 0
+	mut ins := 0
+	limit := n - min_match
+	mut i := 0
+	for i < n {
+		if i > limit {
+			c := unsafe { src[i] }
+			unsafe {
+				lf[c]++
+				seq[ns] = c
 			}
-			k++
+			ns++
+			i++
+			continue
 		}
-	}
-	if k == 0 {
-		lengths[0] = 1
-		return
-	}
-	if k == 1 {
-		lengths[int(d.order[0])] = 1
-		return
-	}
-	if max_freq <= 1024 {
-		limit := int(max_freq) + 1
-		for i in 0 .. limit {
-			d.fcount[i] = 0
+		for ins < i {
+			insert(head, prev, src, ins, shift)
+			ins++
 		}
-		for i in 0 .. k {
-			d.fcount[int(freqs[int(d.order[i])])]++
-		}
-		mut sum := u32(0)
-		for f in 0 .. limit {
-			c := d.fcount[f]
-			d.fcount[f] = sum
-			sum += c
-		}
-		for i in 0 .. k {
-			sym := int(d.order[i])
-			f := int(freqs[sym])
-			pos := int(d.fcount[f])
-			d.tmp_order[pos] = u16(sym)
-			d.fcount[f]++
-		}
-		for i in 0 .. k {
-			d.order[i] = d.tmp_order[i]
-		}
-	} else {
-		for i in 0 .. 256 {
-			d.radix_count[i] = 0
-		}
-		for i in 0 .. k {
-			sym := int(d.order[i])
-			d.radix_count[int(freqs[sym] & 0xff)]++
-		}
-		mut sum := u32(0)
-		for i in 0 .. 256 {
-			c := d.radix_count[i]
-			d.radix_count[i] = sum
-			sum += c
-		}
-		for i in 0 .. k {
-			sym := int(d.order[i])
-			b := int(freqs[sym] & 0xff)
-			pos := int(d.radix_count[b])
-			d.tmp_order[pos] = u16(sym)
-			d.radix_count[b]++
-		}
-		for i in 0 .. 256 {
-			d.radix_count[i] = 0
-		}
-		for i in 0 .. k {
-			sym := int(d.tmp_order[i])
-			d.radix_count[int((freqs[sym] >> 8) & 0xff)]++
-		}
-		sum = 0
-		for i in 0 .. 256 {
-			c := d.radix_count[i]
-			d.radix_count[i] = sum
-			sum += c
-		}
-		for i in 0 .. k {
-			sym := int(d.tmp_order[i])
-			b := int((freqs[sym] >> 8) & 0xff)
-			pos := int(d.radix_count[b])
-			d.order[pos] = u16(sym)
-			d.radix_count[b]++
-		}
-	}
-	mut leaf_i := 0
-	mut internal_i := k
-	mut next_node := k
-	for _ in 0 .. k - 1 {
-		mut a := 0
-		if leaf_i < k
-			&& (internal_i >= next_node || freqs[int(d.order[leaf_i])] <= d.node_weight[internal_i]) {
-			a = leaf_i
-			leaf_i++
-		} else {
-			a = internal_i
-			internal_i++
-		}
-		mut b := 0
-		if leaf_i < k
-			&& (internal_i >= next_node || freqs[int(d.order[leaf_i])] <= d.node_weight[internal_i]) {
-			b = leaf_i
-			leaf_i++
-		} else {
-			b = internal_i
-			internal_i++
-		}
-		wa := if a < k { freqs[int(d.order[a])] } else { d.node_weight[a] }
-		wb := if b < k { freqs[int(d.order[b])] } else { d.node_weight[b] }
-		d.node_weight[next_node] = wa + wb
-		d.node_left[next_node] = i32(a)
-		d.node_right[next_node] = i32(b)
-		next_node++
-	}
-	root := next_node - 1
-	mut sp := 0
-	d.dfs_node[sp] = i32(root)
-	d.dfs_depth[sp] = 0
-	sp++
-	mut max_depth := 0
-	for sp > 0 {
-		sp--
-		node := int(d.dfs_node[sp])
-		depth := int(d.dfs_depth[sp])
-		if node < k {
-			d.raw_len[node] = u16(depth)
-			if depth > max_depth {
-				max_depth = depth
+		mut len, mut dist := find(head, prev, src, n, i, shift, cfg.search_depth, cfg)
+		ins = i + 1
+		if len < min_match {
+			c := unsafe { src[i] }
+			unsafe {
+				lf[c]++
+				seq[ns] = c
 			}
-		} else {
-			l := int(d.node_left[node])
-			r := int(d.node_right[node])
-			d.dfs_node[sp] = i32(l)
-			d.dfs_depth[sp] = u16(depth + 1)
-			sp++
-			d.dfs_node[sp] = i32(r)
-			d.dfs_depth[sp] = u16(depth + 1)
-			sp++
+			ns++
+			i++
+			continue
+		}
+		for len < cfg.lazy && i + 1 <= limit {
+			depth := if len >= cfg.good { cfg.search_depth / 4 } else { cfg.search_depth }
+			len2, dist2 := find(head, prev, src, n, i + 1, shift, depth, cfg)
+			ins = i + 2
+			if len2 <= len {
+				break
+			}
+			c := unsafe { src[i] }
+			unsafe {
+				lf[c]++
+				seq[ns] = c
+			}
+			ns++
+			i++
+			len = len2
+			dist = dist2
+		}
+		ds := int(d.dist_sym[dist])
+		ls := int(d.len_sym[len])
+		unsafe {
+			lf[257 + ls]++
+			df[ds]++
+			seq[ns] = u32(1) << 31 | u32(ds) << 25 | u32(len) << 16 | u32(dist)
+		}
+		ns++
+		i += len
+		if len > cfg.max_insert {
+			ins = i
 		}
 	}
-	if max_depth <= max_bits {
-		for i in 0 .. k {
-			lengths[int(d.order[i])] = u8(d.raw_len[i])
+	d.lit_freq[256] = 1
+	return ns
+}
+
+@[direct_array_access]
+fn sort_keys(mut keys []u32, m int, mut tmp []u32, mut count []int) {
+	if m <= 24 {
+		for k in 1 .. m {
+			v := keys[k]
+			mut j := k
+			for j > 0 && keys[j - 1] > v {
+				keys[j] = keys[j - 1]
+				j--
+			}
+			keys[j] = v
 		}
 		return
 	}
-	for bits in 0 .. max_bits + 1 {
-		d.bl_count[bits] = 0
+	mut top := u32(0)
+	for k in 0 .. m {
+		top |= keys[k]
+	}
+	mut shift := u32(9)
+	for shift < 32 && (top >> shift) != 0 {
+		for b in 0 .. 257 {
+			count[b] = 0
+		}
+		for k in 0 .. m {
+			count[int((keys[k] >> shift) & 0xff) + 1]++
+		}
+		for b in 1 .. 257 {
+			count[b] += count[b - 1]
+		}
+		for k in 0 .. m {
+			b := int((keys[k] >> shift) & 0xff)
+			tmp[count[b]] = keys[k]
+			count[b]++
+		}
+		for k in 0 .. m {
+			keys[k] = tmp[k]
+		}
+		shift += 8
+	}
+}
+
+@[direct_array_access]
+fn huff_lengths(mut keys []u32, freq []u32, n int, max_bits int, mut lens []u8, mut tmp []u32,
+	mut count []int, mut a []u32) {
+	mut m := 0
+	for s in 0 .. n {
+		lens[s] = 0
+		f := freq[s]
+		if f != 0 {
+			keys[m] = f << 9 | u32(s)
+			m++
+		}
+	}
+	if m < 2 {
+		used := if m == 1 { int(keys[0] & 0x1ff) } else { 0 }
+		other := if used == 0 { 1 } else { 0 }
+		lens[used] = 1
+		lens[other] = 1
+		return
+	}
+	sort_keys(mut keys, m, mut tmp, mut count)
+	for k in 0 .. m {
+		a[k] = keys[k] >> 9
+	}
+	a[0] += a[1]
+	mut root := 0
+	mut leaf := 2
+	for next in 1 .. m - 1 {
+		if leaf >= m || a[root] < a[leaf] {
+			a[next] = a[root]
+			a[root] = u32(next)
+			root++
+		} else {
+			a[next] = a[leaf]
+			leaf++
+		}
+		if leaf >= m || (root < next && a[root] < a[leaf]) {
+			a[next] += a[root]
+			a[root] = u32(next)
+			root++
+		} else {
+			a[next] += a[leaf]
+			leaf++
+		}
+	}
+	a[m - 2] = 0
+	for next := m - 3; next >= 0; next-- {
+		a[next] = a[a[next]] + 1
+	}
+	mut avail := 1
+	mut used := 0
+	mut depth := u32(0)
+	mut rt := m - 2
+	mut nx := m - 1
+	for avail > 0 {
+		for rt >= 0 && a[rt] == depth {
+			used++
+			rt--
+		}
+		for avail > used {
+			a[nx] = depth
+			nx--
+			avail--
+		}
+		avail = 2 * used
+		depth++
+		used = 0
+	}
+	for k in 0 .. 16 {
+		count[k] = 0
 	}
 	mut overflow := 0
-	for i in 0 .. k {
-		mut l := int(d.raw_len[i])
+	for k in 0 .. m {
+		mut l := int(a[k])
 		if l > max_bits {
 			l = max_bits
 			overflow++
 		}
-		d.bl_count[l]++
+		count[l]++
 	}
 	for overflow > 0 {
-		mut bits := max_bits - 1
-		for bits > 0 && d.bl_count[bits] == 0 {
-			bits--
+		mut b := max_bits - 1
+		for count[b] == 0 {
+			b--
 		}
-		d.bl_count[bits]--
-		d.bl_count[bits + 1] += 2
-		d.bl_count[max_bits]--
+		count[b]--
+		count[b + 1] += 2
+		count[max_bits]--
 		overflow -= 2
 	}
-	mut si := 0
-	for bits := max_bits; bits >= 1; bits-- {
-		cnt := int(d.bl_count[bits])
-		for _ in 0 .. cnt {
-			sym := int(d.order[si])
-			lengths[sym] = u8(bits)
-			si++
+	mut k := 0
+	for l := max_bits; l >= 1; l-- {
+		for _ in 0 .. count[l] {
+			lens[int(keys[k] & 0x1ff)] = u8(l)
+			k++
 		}
 	}
 }
 
 @[direct_array_access]
-fn (mut d Deflater) prepare_dynamic(extra_total int) int {
-	mut lit_count := 286
-	for lit_count > 257 && d.lit_len[lit_count - 1] == 0 {
-		lit_count--
+fn canonical(lens []u8, n int, mut codes []u16, mut count []u16, mut next []u16, rev8 []u8) {
+	for b in 0 .. 16 {
+		count[b] = 0
 	}
-	mut dist_count := 30
-	for dist_count > 1 && d.dist_len[dist_count - 1] == 0 {
-		dist_count--
+	for s in 0 .. n {
+		count[lens[s]]++
 	}
-	total := lit_count + dist_count
-	for i in 0 .. lit_count {
-		d.all_lens[i] = d.lit_len[i]
+	count[0] = 0
+	mut code := u16(0)
+	for b in 1 .. 16 {
+		code = (code + count[b - 1]) << 1
+		next[b] = code
 	}
-	for i in 0 .. dist_count {
-		d.all_lens[lit_count + i] = d.dist_len[i]
+	for s in 0 .. n {
+		l := lens[s]
+		if l == 0 {
+			codes[s] = 0
+			continue
+		}
+		c := next[l]
+		next[l]++
+		r := (u16(rev8[c & 0xff]) << 8 | u16(rev8[c >> 8])) >> u32(16 - int(l))
+		codes[s] = r
 	}
-	for i in 0 .. 19 {
-		d.bl_freq[i] = 0
-	}
-	mut rle_count := 0
+}
+
+@[direct_array_access]
+fn (mut d Deflater) rle_lengths(n int) {
+	d.nrle = 0
 	mut i := 0
-	for i < total {
-		val := d.all_lens[i]
+	for i < n {
+		l := d.all_len[i]
 		mut run := 1
-		for i + run < total && d.all_lens[i + run] == val {
+		for i + run < n && d.all_len[i + run] == l {
 			run++
 		}
-		if val == 0 {
-			mut r := run
-			for r >= 11 {
-				cnt := if r > 138 { 138 } else { r }
-				d.rle_sym[rle_count] = 18
-				d.rle_extra[rle_count] = u8(cnt - 11)
-				d.bl_freq[18]++
-				rle_count++
-				r -= cnt
+		i += run
+		if l == 0 {
+			for run >= 11 {
+				r := if run > 138 { 138 } else { run }
+				d.rle[d.nrle] = u16(18) | u16(r - 11) << 5
+				d.nrle++
+				run -= r
 			}
-			for r >= 3 {
-				cnt := if r > 10 { 10 } else { r }
-				d.rle_sym[rle_count] = 17
-				d.rle_extra[rle_count] = u8(cnt - 3)
-				d.bl_freq[17]++
-				rle_count++
-				r -= cnt
-			}
-			for r > 0 {
-				d.rle_sym[rle_count] = 0
-				d.rle_extra[rle_count] = 0
-				d.bl_freq[0]++
-				rle_count++
-				r--
+			if run >= 3 {
+				d.rle[d.nrle] = u16(17) | u16(run - 3) << 5
+				d.nrle++
+				run = 0
 			}
 		} else {
-			d.rle_sym[rle_count] = val
-			d.rle_extra[rle_count] = 0
-			d.bl_freq[val]++
-			rle_count++
-			mut r := run - 1
-			for r >= 3 {
-				cnt := if r > 6 { 6 } else { r }
-				d.rle_sym[rle_count] = 16
-				d.rle_extra[rle_count] = u8(cnt - 3)
-				d.bl_freq[16]++
-				rle_count++
-				r -= cnt
-			}
-			for r > 0 {
-				d.rle_sym[rle_count] = val
-				d.rle_extra[rle_count] = 0
-				d.bl_freq[val]++
-				rle_count++
-				r--
+			d.rle[d.nrle] = l
+			d.nrle++
+			run--
+			for run >= 3 {
+				r := if run > 6 { 6 } else { run }
+				d.rle[d.nrle] = u16(16) | u16(r - 3) << 5
+				d.nrle++
+				run -= r
 			}
 		}
-		i += run
-	}
-	d.build_huffman(d.bl_freq, mut d.bl_len, 19, 7)
-	mut hclen_count := 19
-	for hclen_count > 4 && d.bl_len[int(cl_order[hclen_count - 1])] == 0 {
-		hclen_count--
-	}
-	mut cost := 3 + 5 + 5 + 4 + 3 * hclen_count
-	for k in 0 .. rle_count {
-		sym := int(d.rle_sym[k])
-		cost += int(d.bl_len[sym])
-		if sym == 16 {
-			cost += 2
-		} else if sym == 17 {
-			cost += 3
-		} else if sym == 18 {
-			cost += 7
+		for run > 0 {
+			d.rle[d.nrle] = l
+			d.nrle++
+			run--
 		}
 	}
-	for sym in 0 .. 286 {
-		f := d.lit_freq[sym]
-		if f > 0 {
-			cost += int(f) * int(d.lit_len[sym])
-		}
-	}
-	for sym in 0 .. 30 {
-		f := d.dist_freq[sym]
-		if f > 0 {
-			cost += int(f) * int(d.dist_len[sym])
-		}
-	}
-	cost += extra_total
-	d.dyn_lit_count = lit_count
-	d.dyn_dist_count = dist_count
-	d.dyn_hclen = hclen_count
-	d.dyn_rle_count = rle_count
-	return cost
 }
 
 @[direct_array_access]
-fn (mut d Deflater) write_tokens(mut out []u8, fixed bool) {
-	for i in 0 .. d.tok_count {
-		dist := int(d.tok_dist[i])
-		val := int(d.tok_len[i])
-		if dist == 0 {
+fn (mut d Deflater) write_tokens(mut w BitWriter, fixed bool, ns int) {
+	for k in 0 .. ns {
+		e := d.seq[k]
+		if e >> 31 == 0 {
 			if fixed {
-				d.write_bits(mut out, u32(d.fixed_lit_code[val]), int(d.fixed_lit_len[val]))
+				w.put(u32(d.fixed_lit_code[e]), int(d.fixed_lit_len[e]))
 			} else {
-				d.write_bits(mut out, u32(d.lit_code[val]), int(d.lit_len[val]))
+				w.put(u32(d.lit_code[e]), int(d.lit_len[e]))
 			}
+			continue
+		}
+		length := int((e >> 16) & 0x1ff)
+		ls := int(d.len_sym[length])
+		sym := 257 + ls
+		if fixed {
+			w.put(u32(d.fixed_lit_code[sym]), int(d.fixed_lit_len[sym]))
 		} else {
-			lc := int(d.len_sym[val])
-			sym := 257 + lc
-			if fixed {
-				d.write_bits(mut out, u32(d.fixed_lit_code[sym]), int(d.fixed_lit_len[sym]))
-			} else {
-				d.write_bits(mut out, u32(d.lit_code[sym]), int(d.lit_len[sym]))
-			}
-			eb := int(len_extra[lc])
-			if eb > 0 {
-				d.write_bits(mut out, u32(val - int(len_base[lc])), eb)
-			}
-			dc := int(d.dist_sym[dist])
-			if fixed {
-				d.write_bits(mut out, u32(d.fixed_dist_code[dc]), 5)
-			} else {
-				d.write_bits(mut out, u32(d.dist_code[dc]), int(d.dist_len[dc]))
-			}
-			deb := int(dist_extra[dc])
-			if deb > 0 {
-				d.write_bits(mut out, u32(dist - int(dist_base[dc])), deb)
-			}
+			w.put(u32(d.lit_code[sym]), int(d.lit_len[sym]))
+		}
+		eb := int(len_extra[ls])
+		if eb > 0 {
+			w.put(u32(length - int(len_base[ls])), eb)
+		}
+		dist := int(e & 0xffff)
+		ds := int((e >> 25) & 31)
+		if fixed {
+			w.put(u32(d.fixed_dist_code[ds]), 5)
+		} else {
+			w.put(u32(d.dist_code[ds]), int(d.dist_len[ds]))
+		}
+		deb := int(dist_extra[ds])
+		if deb > 0 {
+			w.put(u32(dist - int(dist_base[ds])), deb)
 		}
 	}
 	if fixed {
-		d.write_bits(mut out, u32(d.fixed_lit_code[256]), int(d.fixed_lit_len[256]))
+		w.put(u32(d.fixed_lit_code[256]), int(d.fixed_lit_len[256]))
 	} else {
-		d.write_bits(mut out, u32(d.lit_code[256]), int(d.lit_len[256]))
+		w.put(u32(d.lit_code[256]), int(d.lit_len[256]))
 	}
 }
 
-fn (mut d Deflater) write_compressed_block(mut out []u8, src []u8, start int, end int, final bool, cfg LevelConfig) {
-	n := end - start
-	extra_total := d.tokenize(src, start, end, cfg)
-	d.build_huffman(d.lit_freq, mut d.lit_len, 286, 15)
-	d.build_huffman(d.dist_freq, mut d.dist_len, 30, 15)
-	dyn_cost := d.prepare_dynamic(extra_total)
-	mut fixed_cost := 3 + extra_total
-	for sym in 0 .. 286 {
-		f := int(d.lit_freq[sym])
-		if f > 0 {
-			fixed_cost += f * int(d.fixed_lit_len[sym])
-		}
-	}
-	for sym in 0 .. 30 {
-		f := int(d.dist_freq[sym])
-		if f > 0 {
-			fixed_cost += f * 5
-		}
-	}
-	pad := (8 - ((d.bit_count + 3) % 8)) % 8
-	stored_cost := 3 + pad + 32 + n * 8
-	mut btype := 0
-	mut best := stored_cost
-	if fixed_cost < best {
-		best = fixed_cost
-		btype = 1
-	}
-	if dyn_cost < best {
-		btype = 2
-	}
-	d.write_bits(mut out, if final { u32(1) } else { u32(0) }, 1)
-	d.write_bits(mut out, u32(btype), 2)
-	if btype == 0 {
-		d.flush_align(mut out)
-		out << u8(n & 0xff)
-		out << u8((n >> 8) & 0xff)
+fn (mut d Deflater) write_stored(mut w BitWriter, src &u8, n int, final bool) {
+	w.put(if final { u32(1) } else { u32(0) }, 1)
+	w.put(0, 2)
+	w.flush()
+	unsafe {
+		mut p := w.op
+		p[0] = u8(n)
+		p[1] = u8(n >> 8)
 		nl := n ^ 0xffff
-		out << u8(nl & 0xff)
-		out << u8((nl >> 8) & 0xff)
+		p[2] = u8(nl)
+		p[3] = u8(nl >> 8)
 		if n > 0 {
-			out << src[start..end]
+			vmemcpy(p + 4, src, n)
 		}
-		return
+		w.op = p + 4 + n
 	}
-	if btype == 1 {
-		d.write_tokens(mut out, true)
-		return
+}
+
+@[direct_array_access]
+fn (mut d Deflater) write_block(src &u8, n int, ns int, last bool) {
+	huff_lengths(mut d.keys, d.lit_freq, 286, 15, mut d.lit_len, mut d.tmp_keys,
+		mut d.sort_count, mut d.huff_a)
+	huff_lengths(mut d.keys, d.dist_freq, 30, 15, mut d.dist_len, mut d.tmp_keys,
+		mut d.sort_count, mut d.huff_a)
+	mut hlit := 286
+	for hlit > 257 && d.lit_len[hlit - 1] == 0 {
+		hlit--
 	}
-	d.assign_codes(d.lit_len, mut d.lit_code, 286, 15)
-	d.assign_codes(d.dist_len, mut d.dist_code, 30, 15)
-	d.assign_codes(d.bl_len, mut d.bl_code, 19, 7)
-	d.write_bits(mut out, u32(d.dyn_lit_count - 257), 5)
-	d.write_bits(mut out, u32(d.dyn_dist_count - 1), 5)
-	d.write_bits(mut out, u32(d.dyn_hclen - 4), 4)
-	for i in 0 .. d.dyn_hclen {
-		d.write_bits(mut out, u32(d.bl_len[int(cl_order[i])]), 3)
+	mut hdist := 30
+	for hdist > 1 && d.dist_len[hdist - 1] == 0 {
+		hdist--
 	}
-	for i in 0 .. d.dyn_rle_count {
-		sym := int(d.rle_sym[i])
-		d.write_bits(mut out, u32(d.bl_code[sym]), int(d.bl_len[sym]))
+	for k in 0 .. hlit {
+		d.all_len[k] = d.lit_len[k]
+	}
+	for k in 0 .. hdist {
+		d.all_len[hlit + k] = d.dist_len[k]
+	}
+	d.rle_lengths(hlit + hdist)
+	for k in 0 .. 19 {
+		d.cl_freq[k] = 0
+	}
+	for k in 0 .. d.nrle {
+		d.cl_freq[d.rle[k] & 31]++
+	}
+	huff_lengths(mut d.keys, d.cl_freq, 19, 7, mut d.cl_len, mut d.tmp_keys, mut d.sort_count,
+		mut d.huff_a)
+	mut hclen := 19
+	for hclen > 4 && d.cl_len[cl_order[hclen - 1]] == 0 {
+		hclen--
+	}
+	mut extra := u64(0)
+	for s in 0 .. 29 {
+		extra += u64(d.lit_freq[257 + s]) * len_extra[s]
+	}
+	for s in 0 .. 30 {
+		extra += u64(d.dist_freq[s]) * dist_extra[s]
+	}
+	mut dyn := u64(3 + 14 + 3 * hclen) + extra
+	for k in 0 .. d.nrle {
+		sym := int(d.rle[k] & 31)
+		dyn += d.cl_len[sym]
 		if sym == 16 {
-			d.write_bits(mut out, u32(d.rle_extra[i]), 2)
+			dyn += 2
 		} else if sym == 17 {
-			d.write_bits(mut out, u32(d.rle_extra[i]), 3)
+			dyn += 3
 		} else if sym == 18 {
-			d.write_bits(mut out, u32(d.rle_extra[i]), 7)
+			dyn += 7
 		}
 	}
-	d.write_tokens(mut out, false)
+	mut fixed := u64(3) + extra
+	for s in 0 .. 144 {
+		f := u64(d.lit_freq[s])
+		dyn += f * d.lit_len[s]
+		fixed += f * 8
+	}
+	for s in 144 .. 256 {
+		f := u64(d.lit_freq[s])
+		dyn += f * d.lit_len[s]
+		fixed += f * 9
+	}
+	for s in 256 .. 280 {
+		f := u64(d.lit_freq[s])
+		dyn += f * d.lit_len[s]
+		fixed += f * 7
+	}
+	for s in 280 .. 286 {
+		f := u64(d.lit_freq[s])
+		dyn += f * d.lit_len[s]
+		fixed += f * 8
+	}
+	for s in 0 .. 30 {
+		dyn += u64(d.dist_freq[s]) * d.dist_len[s]
+		fixed += u64(d.dist_freq[s]) * 5
+	}
+	stored := u64(3 + 7 + 32) + u64(n) * 8
+	bfinal := if last { u32(1) } else { u32(0) }
+	mut w := d.w
+	if stored <= dyn && stored <= fixed {
+		d.write_stored(mut w, src, n, last)
+		d.w = w
+		return
+	}
+	if fixed <= dyn {
+		w.put(bfinal | 1 << 1, 3)
+		d.write_tokens(mut w, true, ns)
+	} else {
+		canonical(d.lit_len, 286, mut d.lit_code, mut d.canon_count, mut d.canon_next, d.rev8)
+		canonical(d.dist_len, 30, mut d.dist_code, mut d.canon_count, mut d.canon_next, d.rev8)
+		canonical(d.cl_len, 19, mut d.cl_code, mut d.canon_count, mut d.canon_next, d.rev8)
+		w.put(bfinal | 2 << 1, 3)
+		w.put(u32(hlit - 257) | u32(hdist - 1) << 5 | u32(hclen - 4) << 10, 14)
+		for k in 0 .. hclen {
+			w.put(u32(d.cl_len[cl_order[k]]), 3)
+		}
+		for k in 0 .. d.nrle {
+			r := d.rle[k]
+			sym := int(r & 31)
+			w.put(u32(d.cl_code[sym]), int(d.cl_len[sym]))
+			if sym == 16 {
+				w.put(u32(r >> 5), 2)
+			} else if sym == 17 {
+				w.put(u32(r >> 5), 3)
+			} else if sym == 18 {
+				w.put(u32(r >> 5), 7)
+			}
+		}
+		d.write_tokens(mut w, false, ns)
+	}
+	d.w = w
+}
+
+fn (mut d Deflater) chunk(src &u8, n int, last bool) {
+	cfg := level_config(d.level)
+	ns := d.tokenize(src, n, cfg)
+	d.write_block(src, n, ns, last)
 }
 
 @[direct_array_access]
@@ -866,76 +815,75 @@ fn (mut d Deflater) crc32(src []u8) u32 {
 }
 
 fn (mut d Deflater) gzip_into(src []u8, mut out []u8) {
+	bound := 10 + src.len + 6 * (src.len / max_chunk + 1) + 8 + 16
 	out.clear()
-	d.bit_buf = 0
-	d.bit_count = 0
-	out << u8(0x1f)
-	out << u8(0x8b)
-	out << u8(8)
-	out << u8(0)
-	out << u8(0)
-	out << u8(0)
-	out << u8(0)
-	out << u8(0)
-	xfl := if d.level == 9 {
-		u8(2)
-	} else if d.level == 1 {
-		u8(4)
-	} else {
-		u8(0)
+	out.ensure_cap(bound)
+	unsafe {
+		mut p := &u8(out.data)
+		p[0] = 0x1f
+		p[1] = 0x8b
+		p[2] = 8
+		p[3] = 0
+		p[4] = 0
+		p[5] = 0
+		p[6] = 0
+		p[7] = 0
+		p[8] = if d.level == 9 {
+			u8(2)
+		} else if d.level == 1 {
+			u8(4)
+		} else {
+			u8(0)
+		}
+		p[9] = 0xff
+		d.w = BitWriter{
+			op: p + 10
+		}
 	}
-	out << xfl
-	out << u8(0xff)
 	if d.level == 0 {
 		if src.len == 0 {
-			d.write_bits(mut out, u32(1), 1)
-			d.write_bits(mut out, u32(0), 2)
-			d.flush_align(mut out)
-			out << u8(0)
-			out << u8(0)
-			out << u8(0xff)
-			out << u8(0xff)
+			mut w := d.w
+			d.write_stored(mut w, unsafe { &u8(src.data) }, 0, true)
+			d.w = w
 		} else {
+			base := unsafe { &u8(src.data) }
 			mut start := 0
 			for start < src.len {
 				end := if start + max_chunk < src.len { start + max_chunk } else { src.len }
 				final := end == src.len
-				d.write_bits(mut out, if final { u32(1) } else { u32(0) }, 1)
-				d.write_bits(mut out, u32(0), 2)
-				d.flush_align(mut out)
-				n := end - start
-				out << u8(n & 0xff)
-				out << u8((n >> 8) & 0xff)
-				nl := n ^ 0xffff
-				out << u8(nl & 0xff)
-				out << u8((nl >> 8) & 0xff)
-				out << src[start..end]
+				mut w := d.w
+				d.write_stored(mut w, unsafe { base + start }, end - start, final)
+				d.w = w
 				start = end
 			}
 		}
 	} else {
-		cfg := level_config(d.level)
-		if src.len == 0 {
-			d.write_compressed_block(mut out, src, 0, 0, true, cfg)
-		} else {
-			mut start := 0
-			for start < src.len {
-				end := if start + max_chunk < src.len { start + max_chunk } else { src.len }
-				final := end == src.len
-				d.write_compressed_block(mut out, src, start, end, final, cfg)
-				start = end
+		base := unsafe { &u8(src.data) }
+		mut start := 0
+		for {
+			end := if start + max_chunk < src.len { start + max_chunk } else { src.len }
+			final := end == src.len
+			d.chunk(unsafe { base + start }, end - start, final)
+			start = end
+			if final {
+				break
 			}
 		}
 	}
-	d.flush_align(mut out)
+	mut w := d.w
+	w.flush()
 	crc := d.crc32(src)
-	out << u8(crc & 0xff)
-	out << u8((crc >> 8) & 0xff)
-	out << u8((crc >> 16) & 0xff)
-	out << u8((crc >> 24) & 0xff)
-	total_size := u32(src.len)
-	out << u8(total_size & 0xff)
-	out << u8((total_size >> 8) & 0xff)
-	out << u8((total_size >> 16) & 0xff)
-	out << u8((total_size >> 24) & 0xff)
+	total := u32(src.len)
+	unsafe {
+		mut p := w.op
+		p[0] = u8(crc)
+		p[1] = u8(crc >> 8)
+		p[2] = u8(crc >> 16)
+		p[3] = u8(crc >> 24)
+		p[4] = u8(total)
+		p[5] = u8(total >> 8)
+		p[6] = u8(total >> 16)
+		p[7] = u8(total >> 24)
+		out.len = int(p + 8 - &u8(out.data))
+	}
 }
