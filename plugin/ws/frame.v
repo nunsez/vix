@@ -47,8 +47,17 @@ mut:
 const ascii_high_bits = u64(0x8080808080808080)
 
 @[inline]
+fn load_u32(p &u8) u32 {
+	mut word := u32(0)
+	unsafe { vmemcpy(&word, p, int(sizeof(u32))) }
+	return word
+}
+
+@[inline]
 fn load_u64(p &u8) u64 {
-	return unsafe { *&u64(p) }
+	mut word := u64(0)
+	unsafe { vmemcpy(&word, p, int(sizeof(u64))) }
+	return word
 }
 
 // valid_utf8 checks a complete text payload. Most WebSocket traffic is ASCII,
@@ -288,19 +297,29 @@ fn (mut d FrameDecoder) decode(mut input []u8) DecodedFrame {
 }
 
 // unmask applies the four-byte mask of a client frame in place. Eight bytes at a
-// time are XORed with the repeated mask word; the tail uses the byte loop.
+// time are XORed with the repeated mask word; short payloads and the tail use the
+// byte loop. The mask word is a fixed array, not a dynamic one: a dynamic array
+// literal allocates on every frame, which costs more than the byte loop on the
+// small frames of a pipelined echo.
 @[direct_array_access]
 fn unmask(mut payload []u8, mask []u8) {
 	n := payload.len
-	mut m8 := [mask[0], mask[1], mask[2], mask[3], mask[0], mask[1], mask[2], mask[3]]
-	m64 := unsafe { load_u64(&m8[0]) }
 	mut i := 0
-	for i + 8 <= n {
-		unsafe {
-			ptr := &u64(&u8(payload.data) + i)
-			*ptr = *ptr ^ m64
+	if n >= 8 {
+		// Duplicating the four-byte mask into both halves of a u64 works in the
+		// native byte order, so the word load stays portable.
+		m32 := load_u32(mask.data)
+		m64 := u64(m32) | (u64(m32) << 32)
+		for i + 8 <= n {
+			unsafe {
+				ptr := &u8(payload.data) + i
+				mut word := u64(0)
+				vmemcpy(&word, ptr, int(sizeof(u64)))
+				word ^= m64
+				vmemcpy(ptr, &word, int(sizeof(u64)))
+			}
+			i += 8
 		}
-		i += 8
 	}
 	for i < n {
 		payload[i] ^= mask[i & 3]

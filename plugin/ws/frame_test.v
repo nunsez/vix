@@ -168,6 +168,39 @@ fn test_unmask_matches_bytewise_for_every_alignment() {
 	}
 }
 
+// test_unmask_allocates_nothing pins the mask word to the stack. A dynamic
+// array literal for it allocates once per frame, which dominated the small-frame
+// echo pipeline even though the XOR work itself is trivial.
+fn test_unmask_allocates_nothing() {
+	if !heap_is_accounted() {
+		return
+	}
+	mask := [u8(0x37), 0xfa, 0x21, 0x3d]
+	mut payload := 'hello'.bytes()
+	for _ in 0 .. 100 {
+		unmask(mut payload, mask)
+	}
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. 10_000 {
+		unmask(mut payload, mask)
+	}
+	after := gc_heap_usage().total_bytes
+	assert after == before, 'unmask allocated ${after - before} bytes'
+}
+
+// heap_is_accounted asks the heap whether an allocation measurement is
+// meaningful: a no-GC build reports no usage, so the test would pass without
+// proving anything.
+fn heap_is_accounted() bool {
+	$if vgc ? {
+		return gc_heap_usage().total_bytes > 0
+	} $else $if gcboehm ? {
+		return gc_heap_usage().total_bytes > 0
+	} $else {
+		return false
+	}
+}
+
 // test_valid_utf8_fast_path_matches_the_full_validator covers ASCII, multibyte,
 // truncated and invalid sequences through the word-scanning wrapper.
 fn test_valid_utf8_fast_path_matches_the_full_validator() {
