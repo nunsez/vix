@@ -514,8 +514,11 @@ through the `build` it already uses, so a broken deployment fails the same way i
 `viper` terminates TLS itself when configured with a certificate and key. TLS 1.2 and 1.3 with
 AEAD suites only; ALPN negotiates `http/1.1` when offered and accepts no ALPN as well. The
 certificate and key are loaded once at startup (no runtime reload, session tickets disabled).
-`takeover`, `detach`, `rt.serve`, WebSocket and SSE work over TLS. Linux uses kTLS for TLS 1.3
-when the kernel supports it and falls back to mbedTLS otherwise.
+`takeover`, `detach`, `rt.serve`, WebSocket and SSE work over TLS. The default build uses
+bundled mbedTLS, with kTLS for TLS 1.3 on Linux when the kernel supports it and the mbedTLS
+fallback otherwise. Building with `-d vix_openssl` selects the system OpenSSL backend instead
+(TLS 1.2/1.3, AEAD suites, the same ALPN and certificate contract); the benchmark entry uses
+that backend and links `libssl3`.
 
 ```v
 app := vix.new(&State{})

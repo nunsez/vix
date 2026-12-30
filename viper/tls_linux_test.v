@@ -182,6 +182,9 @@ fn tls_linux_key_update_run(openssl string, addr string, command string) (string
 }
 
 fn test_linux_ktls_tls13_key_update_rekey() ! {
+	$if vix_openssl ? {
+		return
+	}
 	os.unsetenv('VIX_NO_KTLS')
 	openssl := os.find_abs_path_of_executable('openssl') or { return }
 	if !tls_linux_kernel_takes_key_updates() {
