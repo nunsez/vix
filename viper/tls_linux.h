@@ -1,5 +1,6 @@
 // viper_tls_linux.h: Linux kTLS glue for viper's TLS 1.3 fast path. It is
-// included only from tls_linux.v and uses the mbedTLS declarations from tls.h.
+// included only from the guarded Linux kTLS source and uses the mbedTLS
+// declarations from tls.h.
 #ifndef VIPER_TLS_LINUX_H
 #define VIPER_TLS_LINUX_H
 
