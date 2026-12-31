@@ -124,6 +124,65 @@ fn (mut s MixedConn) preface_matches(c &socket_server.Connection) bool {
 	return true
 }
 
+// h2_candidate reports whether the buffer starts with the HTTP/2 preface prefix.
+// A malformed preface that still starts with it is routed to HTTP/2 so the
+// connection fails with GOAWAY(PROTOCOL_ERROR) instead of falling back to HTTP/1.
+fn (s &MixedConn) h2_candidate(c &socket_server.Connection) bool {
+	prefix := 'PRI * HTTP/2.0'
+	n := if c.filled < prefix.len { c.filled } else { prefix.len }
+	for i in 0 .. n {
+		if c.read[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// choose_plaintext selects the protocol for a plaintext connection once enough
+// bytes have arrived. An HTTP/1 request line contains ` HTTP/1.`; a line with
+// three fields and no HTTP/1 version is a malformed HTTP/2 preface and goes to
+// HTTP/2 so the peer receives GOAWAY(PROTOCOL_ERROR).
+fn (mut s MixedConn) choose_plaintext(mut c socket_server.Connection) !bool {
+	if c.filled < client_preface.len && s.preface_matches(c) {
+		return false
+	}
+	if c.filled >= client_preface.len && (s.preface_matches(c) || s.h2_candidate(c)) {
+		s.select_h2(mut c)!
+		return true
+	}
+	mut line_end := -1
+	for i in 0 .. c.filled {
+		if c.read[i] == `\n` {
+			line_end = i
+			break
+		}
+	}
+	if line_end < 0 {
+		if c.filled >= c.read.len {
+			s.select_h1(mut c)!
+			return true
+		}
+		return false
+	}
+	line := unsafe { c.read[..line_end].bytestr() }
+	if line.contains(' HTTP/1.') {
+		s.select_h1(mut c)!
+		return true
+	}
+	mut spaces := 0
+	for ch in line {
+		if ch == ` ` {
+			spaces++
+		}
+	}
+	if spaces >= 2 {
+		s.select_h2(mut c)!
+	} else {
+		s.select_h1(mut c)!
+	}
+	return true
+}
+
 fn (mut s MixedConn) choose(mut c socket_server.Connection) ! {
 	if s.delegate != socket_server.Protocol(unsafe { nil }) {
 		return
@@ -132,26 +191,14 @@ fn (mut s MixedConn) choose(mut c socket_server.Connection) ! {
 		s.select_h1(mut c)!
 		return
 	}
-	if c.filled >= client_preface.len && s.preface_matches(c) {
-		s.select_h2(mut c)!
-	} else {
-		s.select_h1(mut c)!
-	}
+	_ := s.choose_plaintext(mut c)!
 }
 
 fn (mut s MixedConn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 	if s.delegate == socket_server.Protocol(unsafe { nil }) {
 		if s.is_tls {
 			s.select_h1(mut c)!
-		} else if c.filled >= client_preface.len {
-			if s.preface_matches(c) {
-				s.select_h2(mut c)!
-			} else {
-				s.select_h1(mut c)!
-			}
-		} else if !s.preface_matches(c) {
-			s.select_h1(mut c)!
-		} else {
+		} else if !s.choose_plaintext(mut c)! {
 			return
 		}
 	}
@@ -170,19 +217,14 @@ fn (mut s MixedConn) on_full(mut c socket_server.Connection, mut h hub.Hub) bool
 	if s.delegate == socket_server.Protocol(unsafe { nil }) {
 		if s.is_tls {
 			s.select_h1(mut c) or { return false }
-		} else if c.filled >= client_preface.len {
-			if s.preface_matches(c) {
-				s.select_h2(mut c) or { return false }
-			} else {
-				s.select_h1(mut c) or { return false }
-			}
-		} else if !s.preface_matches(c) {
-			s.select_h1(mut c) or { return false }
 		} else {
-			if c.read.len < client_preface.len {
-				c.grow_read(client_preface.len)
+			selected := s.choose_plaintext(mut c) or { return false }
+			if !selected {
+				if c.read.len < client_preface.len {
+					c.grow_read(client_preface.len)
+				}
+				return true
 			}
-			return true
 		}
 	}
 	mut d := s.delegate

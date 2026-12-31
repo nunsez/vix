@@ -26,6 +26,11 @@ fn (mut r H2BodyReader) read(mut buf []u8) !int {
 	}
 	mut st := r.stream
 	mut s := st.state
+	mut deadline := i64(0)
+	if r.timeout > 0 {
+		start := if st.raw.now != 0 { i64(st.raw.now) } else { i64(time.sys_mono_now()) }
+		deadline = start + i64(r.timeout)
+	}
 	s.mu.lock()
 	for {
 		if s.closed || st.body_aborted || st.reset || st.local_closed {
@@ -37,18 +42,36 @@ fn (mut r H2BodyReader) read(mut buf []u8) !int {
 			n := if buf.len < avail { buf.len } else { avail }
 			copy(mut buf, st.body_queue[st.body_offset..st.body_offset + n])
 			st.body_offset += n
+			st.pending_recv_credit -= i64(n)
+			mut credit := i64(n)
 			if st.body_offset == st.body_queue.len {
 				st.body_queue.clear()
 				st.body_offset = 0
+				if st.pending_recv_credit > 0 {
+					credit += st.pending_recv_credit
+					st.pending_recv_credit = 0
+				}
+			}
+			mut wake := false
+			if !s.closed && !s.closing {
+				s.replenish_locked(mut st, credit)
+				wake = true
 			}
 			s.mu.unlock()
+			if wake {
+				s.wake.wake()
+			}
 			return n
 		}
 		if st.body_end {
 			s.mu.unlock()
 			return io.Eof{}
 		}
-		if r.timeout > 0 {
+		if deadline > 0 {
+			if i64(time.sys_mono_now()) >= deadline {
+				s.mu.unlock()
+				return error('http2: request timeout')
+			}
 			s.mu.unlock()
 			time.sleep(time.millisecond)
 			s.mu.lock()
@@ -81,30 +104,35 @@ fn (mut w H2StreamWriter) write(data []u8) !int {
 @[heap]
 struct H2Stream {
 mut:
-	id            u32
-	state         &H2Conn = unsafe { nil }
-	raw           vix.RawRequest
-	scratch_store vix.ScratchStore
-	body_reader   &H2BodyReader = unsafe { nil }
-	body_queue    []u8
-	body_offset   int
-	body_received i64
-	body_end      bool
-	body_aborted  bool
-	reset         bool
-	closed        bool
-	send_window   i64
-	recv_window   i64
-	send_done     bool
-	remote_closed bool
-	task_started  bool
-	task_done     bool
-	counted       bool
-	detached      bool
-	local_closed  bool
-	headers_sent  bool
-	data_sent     bool
-	conn          &H2StreamConn = unsafe { nil }
+	id                  u32
+	state               &H2Conn = unsafe { nil }
+	raw                 vix.RawRequest
+	scratch_store       vix.ScratchStore
+	body_reader         &H2BodyReader = unsafe { nil }
+	body_queue          []u8
+	body_offset         int
+	body_received       i64
+	pending_recv_credit i64
+	data_received       i64
+	expected_length     i64
+	has_expected_length bool
+	body_end            bool
+	body_aborted        bool
+	reset               bool
+	closed              bool
+	send_window         i64
+	recv_window         i64
+	write_timeout       time.Duration
+	send_done           bool
+	remote_closed       bool
+	task_started        bool
+	task_done           bool
+	counted             bool
+	detached            bool
+	local_closed        bool
+	headers_sent        bool
+	data_sent           bool
+	conn                &H2StreamConn = unsafe { nil }
 }
 
 struct RequestHead {
@@ -141,7 +169,9 @@ mut:
 	decoder                 HpackDecoder
 	encoder                 HpackEncoder
 	streams                 map[u32]&H2Stream
+	pending_streams         []&H2Stream
 	out_pending             []u8
+	out_spare               []u8
 	preface_done            bool
 	initial_settings_queued bool
 	// expect_continuation is the header block state while CONTINUATION frames
@@ -193,10 +223,12 @@ fn new_h2_state(worker &H2Worker, mut c socket_server.Connection) !&H2Conn {
 		local_initial_window:   opts.initial_window_size
 		peer_initial_window:    default_initial_window_size
 		conn_send_window:       default_initial_window_size
-		conn_recv_window:       opts.initial_window_size
+		conn_recv_window:       default_initial_window_size
 		max_concurrent_streams: opts.max_concurrent_streams
 		header_table_size:      opts.header_table_size
 		max_header_list_size:   opts.max_header_list_size
+		out_pending:            []u8{cap: 4096}
+		out_spare:              []u8{cap: 4096}
 	}
 	s.cond = sync.new_cond(&s.mu)
 	s.decoder = new_hpack_decoder()
@@ -245,17 +277,19 @@ fn (mut s H2Conn) on_close(mut c socket_server.Connection) {
 // pump_out moves frames produced by request tasks into the transport output
 // buffer and flushes them. It returns false when the connection was finished.
 fn (mut s H2Conn) pump_out(mut c socket_server.Connection, mut h hub.Hub) bool {
-	mut pending := []u8{}
 	s.mu.lock()
-	if s.out_pending.len > 0 {
-		pending = s.out_pending
-		s.out_pending = []u8{}
-	}
+	mut pending := unsafe { s.out_pending }
+	s.out_pending = s.out_spare
+	s.out_spare = []u8{}
 	closing := s.closing
 	s.mu.unlock()
 	if pending.len > 0 {
 		c.acquire_out()
 		c.out << pending
+		pending.clear()
+		s.mu.lock()
+		s.out_spare = pending
+		s.mu.unlock()
 	}
 	if c.out.len > c.sent {
 		done := c.flush(mut h)
@@ -327,9 +361,6 @@ fn (mut s H2Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 			}
 			return
 		}
-		if s.is_closing() {
-			break
-		}
 	}
 	remaining := c.filled - consumed
 	if remaining > 0 {
@@ -338,6 +369,7 @@ fn (mut s H2Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 		}
 	}
 	c.filled = remaining
+	s.schedule_pending()
 	if !s.is_closing() {
 		s.pump_out(mut c, mut h)
 	} else if c.filled == 0 {
@@ -454,11 +486,41 @@ fn (mut s H2Conn) send_rst_stream(stream_id u32, code u32) {
 	s.wake.wake()
 }
 
+// replenish_locked returns flow-control credit for bytes the handler consumed.
+// The caller holds `s.mu`.
+fn (mut s H2Conn) replenish_locked(mut st H2Stream, amount i64) {
+	if amount <= 0 {
+		return
+	}
+	st.recv_window += amount
+	s.conn_recv_window += amount
+	append_window_update_frame(mut s.out_pending, 0, u32(amount)) or {}
+	append_window_update_frame(mut s.out_pending, st.id, u32(amount)) or {}
+}
+
+// replenish_conn_locked returns connection-level credit for a frame whose data
+// was discarded, for example on a closed or reset stream.
+fn (mut s H2Conn) replenish_conn_locked(amount i64) {
+	if amount <= 0 {
+		return
+	}
+	s.conn_recv_window += amount
+	append_window_update_frame(mut s.out_pending, 0, u32(amount)) or {}
+}
+
 fn (mut s H2Conn) close_stream_locked(mut st H2Stream) {
 	if st.closed {
 		return
 	}
 	st.closed = true
+	if st.pending_recv_credit > 0 {
+		credit := st.pending_recv_credit
+		st.pending_recv_credit = 0
+		if !s.closed && !s.closing {
+			s.replenish_conn_locked(credit)
+			s.wake.wake()
+		}
+	}
 	if st.counted {
 		st.counted = false
 		if s.active_streams > 0 {
@@ -522,23 +584,18 @@ fn (mut s H2Conn) handle_frame(mut c socket_server.Connection, mut h hub.Hub, hd
 			goaway := parse_goaway(payload) or {
 				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
 			}
+			_ = goaway
 			s.mu.lock()
 			s.goaway_received = true
-			active := s.active_streams
 			s.mu.unlock()
-			_ = goaway
-			if active == 0 {
-				s.mu.lock()
-				s.closing = true
-				s.mu.unlock()
-				c.closing = true
-				return s.pump_out(mut c, mut h)
-			}
 			return true
 		}
 		frame_priority {
-			parse_priority_payload(payload) or {
+			priority := parse_priority_payload(payload) or {
 				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+			}
+			if priority.dependency == hdr.stream_id {
+				s.send_rst_stream(hdr.stream_id, code_protocol_error)
 			}
 			return true
 		}
@@ -649,7 +706,8 @@ fn (mut s H2Conn) handle_window_update(mut c socket_server.Connection, mut h hub
 		st.send_window += i64(inc)
 		if st.send_window > max_window_size {
 			s.mu.unlock()
-			return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream window overflow')
+			s.send_rst_stream(hdr.stream_id, code_flow_control_error)
+			return true
 		}
 		s.cond.broadcast()
 		s.mu.unlock()
@@ -667,12 +725,24 @@ fn (mut s H2Conn) handle_headers(mut c socket_server.Connection, mut h hub.Hub, 
 	parsed := parse_headers_payload(payload, hdr.flags) or {
 		return s.fail_connection(mut c, mut h, code_protocol_error, err.msg())
 	}
+	if parsed.has_priority && parsed.dependency == hdr.stream_id {
+		s.send_rst_stream(hdr.stream_id, code_protocol_error)
+		return true
+	}
 	end_stream := hdr.flags & flag_end_stream != 0
 	s.mu.lock()
 	existing := hdr.stream_id in s.streams
 	last := s.last_stream_id
 	s.mu.unlock()
 	if existing {
+		s.mu.lock()
+		mut existing_st := s.streams[hdr.stream_id] or { unsafe { &H2Stream(nil) } }
+		closed_remote := !isnil(existing_st) && (existing_st.remote_closed || existing_st.reset)
+		s.mu.unlock()
+		if closed_remote {
+			s.send_rst_stream(hdr.stream_id, code_stream_closed)
+			return true
+		}
 		// A HEADERS on an open stream carries trailers; it must not introduce a
 		// pseudo-header and must end the stream.
 		if !end_stream {
@@ -777,13 +847,17 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 		s.send_rst_stream(stream_id, code_protocol_error)
 		return true
 	}
+	if end_stream && head.has_content_length && head.content_length != 0 {
+		s.send_rst_stream(stream_id, code_protocol_error)
+		return true
+	}
 	s.mu.lock()
 	mut stream := s.start_stream_locked(stream_id, head, end_stream, []u8{}) or {
 		s.mu.unlock()
 		return true
 	}
+	s.pending_streams << stream
 	s.mu.unlock()
-	s.schedule_stream(stream)
 	return true
 }
 
@@ -817,6 +891,11 @@ fn (mut s H2Conn) start_stream_locked(stream_id u32, head RequestHead, complete 
 	stream.raw.loop = s.loop_ptr
 	stream.raw.conn = vix.Conn(stream.conn)
 	stream.raw.now = if s.limits.request_timeout > 0 { time.sys_mono_now() } else { 0 }
+	stream.write_timeout = s.limits.request_timeout
+	if head.has_content_length {
+		stream.has_expected_length = true
+		stream.expected_length = head.content_length
+	}
 	if complete {
 		stream.raw.source = vix.Buffered{
 			data: body
@@ -825,7 +904,8 @@ fn (mut s H2Conn) start_stream_locked(stream_id u32, head RequestHead, complete 
 		stream.remote_closed = true
 	} else {
 		stream.body_reader = &H2BodyReader{
-			stream: stream
+			stream:  stream
+			timeout: s.limits.request_timeout
 		}
 		length := if head.has_content_length { head.content_length } else { i64(-1) }
 		stream.raw.source = vix.Streaming{
@@ -842,6 +922,19 @@ fn (mut s H2Conn) start_stream_locked(stream_id u32, head RequestHead, complete 
 	}
 	stream.task_started = true
 	return stream
+}
+
+fn (mut s H2Conn) schedule_pending() {
+	s.mu.lock()
+	mut pending := s.pending_streams.clone()
+	s.pending_streams = []&H2Stream{}
+	s.mu.unlock()
+	for stream in pending {
+		if stream.reset || stream.closed {
+			continue
+		}
+		s.schedule_stream(stream)
+	}
 }
 
 fn (mut s H2Conn) schedule_stream(stream &H2Stream) {
@@ -903,12 +996,6 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 		s.mu.unlock()
 		return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: connection receive window exceeded')
 	}
-	// Replenish immediately; the queue is bounded by the application's body limit
-	// as the handler reads and by the connection window while it is blocked.
-	mut conn_update := []u8{}
-	append_frame(mut conn_update, frame_window_update, 0, 0, window_payload(u32(flow_len))) or {}
-	s.out_pending << conn_update
-	s.conn_recv_window += flow_len
 	has_stream := hdr.stream_id in s.streams
 	if !has_stream {
 		idle := hdr.stream_id > s.last_stream_id
@@ -916,8 +1003,12 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 		if idle {
 			return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: DATA on an idle stream')
 		}
-		// DATA on a closed stream is ignored after replenishing the connection
-		// window; a reset frame is not required for a stream that is gone.
+		// DATA on a closed stream is a stream error. Send RST_STREAM before the
+		// connection WINDOW_UPDATE so the error is the first frame the peer sees.
+		s.send_rst_stream(hdr.stream_id, code_stream_closed)
+		s.mu.lock()
+		s.replenish_conn_locked(flow_len)
+		s.mu.unlock()
 		return true
 	}
 	mut st := s.streams[hdr.stream_id] or { unsafe { &H2Stream(nil) } }
@@ -928,6 +1019,9 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 	if st.remote_closed || st.reset {
 		s.mu.unlock()
 		s.send_rst_stream(hdr.stream_id, code_stream_closed)
+		s.mu.lock()
+		s.replenish_conn_locked(flow_len)
+		s.mu.unlock()
 		return true
 	}
 	st.recv_window -= flow_len
@@ -935,19 +1029,37 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 		s.mu.unlock()
 		return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream receive window exceeded')
 	}
-	st.recv_window += flow_len
+	st.data_received += i64(data.len)
+	if st.has_expected_length && st.data_received > st.expected_length {
+		s.replenish_conn_locked(flow_len)
+		s.mu.unlock()
+		s.send_rst_stream(hdr.stream_id, code_protocol_error)
+		return true
+	}
+	if end_stream && st.has_expected_length && st.data_received != st.expected_length {
+		s.replenish_conn_locked(flow_len)
+		s.mu.unlock()
+		s.send_rst_stream(hdr.stream_id, code_protocol_error)
+		return true
+	}
 	if data.len > 0 && (!st.task_done || st.detached) && !st.local_closed {
+		if st.body_received + i64(data.len) > s.limits.max_body_size {
+			s.replenish_conn_locked(flow_len)
+			s.mu.unlock()
+			s.send_rst_stream(hdr.stream_id, code_enhance_your_calm)
+			return true
+		}
 		st.body_queue << data
 		st.body_received += i64(data.len)
+		st.pending_recv_credit += flow_len
+	} else {
+		// The handler no longer consumes this body (or the frame has only
+		// padding); return the credit now so the connection window cannot stall.
+		s.replenish_locked(mut st, flow_len)
 	}
 	if end_stream {
 		st.body_end = true
 		st.remote_closed = true
-	}
-	if !end_stream {
-		mut stream_update := []u8{}
-		append_frame(mut stream_update, frame_window_update, 0, hdr.stream_id, window_payload(u32(flow_len))) or {}
-		s.out_pending << stream_update
 	}
 	s.cond.broadcast()
 	if end_stream && st.task_done && st.send_done && (!st.detached || st.local_closed) {
@@ -955,12 +1067,6 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 	}
 	s.mu.unlock()
 	return true
-}
-
-fn window_payload(increment u32) []u8 {
-	mut out := []u8{}
-	append_window_update_payload(mut out, increment)
-	return out
 }
 
 fn validate_header_name(name string) bool {
@@ -1299,6 +1405,10 @@ fn (mut st H2Stream) send_data(payload []u8, end_stream bool) ! {
 		return
 	}
 	mut offset := 0
+	mut deadline := i64(0)
+	if st.write_timeout > 0 {
+		deadline = i64(time.sys_mono_now()) + i64(st.write_timeout)
+	}
 	for offset < payload.len {
 		s.mu.lock()
 		for st.send_window <= 0 || s.conn_send_window <= 0 {
@@ -1306,7 +1416,17 @@ fn (mut st H2Stream) send_data(payload []u8, end_stream bool) ! {
 				s.mu.unlock()
 				return error('http2: stream is closed')
 			}
-			s.cond.wait()
+			if deadline > 0 {
+				if i64(time.sys_mono_now()) >= deadline {
+					s.mu.unlock()
+					return error('http2: write timeout')
+				}
+				s.mu.unlock()
+				time.sleep(time.millisecond)
+				s.mu.lock()
+			} else {
+				s.cond.wait()
+			}
 		}
 		if s.closed || s.closing || st.reset || st.send_done {
 			s.mu.unlock()

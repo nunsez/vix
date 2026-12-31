@@ -335,6 +335,11 @@ pub fn append_window_update_payload(mut out []u8, increment u32) {
 	append_u32_be(mut out, increment & max_stream_id)
 }
 
+fn append_window_update_frame(mut out []u8, stream_id u32, increment u32) ! {
+	append_frame_header(mut out, 4, frame_window_update, 0, stream_id)!
+	append_u32_be(mut out, increment & max_stream_id)
+}
+
 fn parse_priority_bytes(payload []u8, at int) Priority {
 	raw := read_u32_be(payload, at)
 	return Priority{

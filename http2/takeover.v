@@ -86,4 +86,9 @@ fn (mut c H2StreamConn) set_read_timeout(d time.Duration) {
 
 fn (mut c H2StreamConn) set_write_timeout(d time.Duration) {
 	c.write_timeout = d
+	mut st := c.stream
+	mut s := st.state
+	s.mu.lock()
+	st.write_timeout = d
+	s.mu.unlock()
 }

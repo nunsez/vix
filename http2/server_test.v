@@ -88,6 +88,14 @@ fn h2_app() !&vix.App {
 }
 
 fn h2_start(app &vix.App, opts Options) !H2TestServer {
+	return h2_start_limits(app, opts, vix.Limits{
+		max_body_size:    1 << 20
+		max_header_count: 100
+		max_header_size:  65534
+	})
+}
+
+fn h2_start_limits(app &vix.App, opts Options, limits vix.Limits) !H2TestServer {
 	mut server_opts := opts
 	if server_opts.listen.len == 0 {
 		server_opts.listen = socket_server.listen_for_test(h2_free_addr()!)
@@ -97,11 +105,7 @@ fn h2_start(app &vix.App, opts Options) !H2TestServer {
 	app_opts := vix.Options{
 		shutdown_timeout: 2 * time.second
 		workers:          1
-		limits:           vix.Limits{
-			max_body_size:    1 << 20
-			max_header_count: 100
-			max_header_size:  65534
-		}
+		limits:           limits
 	}
 	spawn fn [s, app, app_opts, flag] () {
 		s.run(app, app_opts) or { eprintln('h2 test server: ${err.msg()}') }
@@ -259,7 +263,7 @@ fn (mut c H2Client) write_settings(settings []Setting) ! {
 
 fn (mut c H2Client) write_window_update(sid u32, increment u32) ! {
 	mut frame := []u8{}
-	append_frame(mut frame, frame_window_update, 0, sid, window_payload(increment))!
+	append_window_update_frame(mut frame, sid, increment)!
 	c.write(frame)!
 }
 
@@ -1071,6 +1075,234 @@ fn test_h2_idle_timeout_closes_connection() {
 		}
 	}
 	assert closed
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_receive_window_backpressure() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{
+		initial_window_size: 4
+	})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('POST', '/echo'), false)!
+	c.write_data(1, 'abcd'.bytes(), false)!
+	mut got_update := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_window_update && f.header.stream_id == 1 {
+			inc := parse_window_update(f.payload)!
+			if inc >= 4 {
+				got_update = true
+				break
+			}
+		}
+	}
+	assert got_update, 'the handler consumption must return stream flow-control credit'
+	c.write_data(1, 'efgh'.bytes(), true)!
+	resp := c.read_response(1)!
+	assert resp.body.bytestr() == 'abcdefgh'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_body_limit_resets_stream_and_keeps_connection() {
+	app := h2_app()!
+	mut t := h2_start_limits(app, Options{}, vix.Limits{
+		max_body_size:    4
+		max_header_count: 100
+		max_header_size:  65534
+	})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('POST', '/echo'), false)!
+	c.write_data(1, 'abcde'.bytes(), false)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst, 'an oversized request body must reset the stream'
+	assert code == code_enhance_your_calm
+	c.write_headers(3, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(3)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_plaintext_invalid_preface_gets_goaway() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut conn := net.dial_tcp(t.addr)!
+	conn.set_read_timeout(5 * time.second)
+	mut c := H2Client{
+		conn:    conn
+		encoder: new_hpack_encoder()
+		decoder: new_hpack_decoder()
+	}
+	c.write('INVALID CONNECTION PREFACE\r\n\r\n'.bytes())!
+	f := c.read_frame()!
+	assert f.header.ftype == frame_goaway
+	goaway := parse_goaway(f.payload)!
+	assert goaway.error_code == code_protocol_error
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_content_length_mismatch_resets_stream() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut hdrs := request_headers('POST', '/echo')
+	hdrs << HeaderField{
+		name:  'content-length'
+		value: '5'
+	}
+	c.write_headers(1, hdrs, false)!
+	c.write_data(1, 'abc'.bytes(), true)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst
+	assert code == code_protocol_error
+	c.write_headers(3, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(3)!
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_data_on_closed_stream_resets_stream() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	c.write_data(1, 'late'.bytes(), true)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst
+	assert code == code_stream_closed
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_self_dependency_resets_stream() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/hello'), false)!
+	mut payload := []u8{}
+	append_u32_be(mut payload, 1)
+	payload << u8(15)
+	mut frame := []u8{}
+	append_frame(mut frame, frame_priority, 0, 1, payload)!
+	c.write(frame)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst
+	assert code == code_protocol_error
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_stream_window_overflow_resets_stream() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('POST', '/echo'), false)!
+	c.write_window_update(1, 0x7fffffff)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst
+	assert code == code_flow_control_error
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_goaway_keeps_connection_until_peer_closes() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut goaway_payload := []u8{}
+	append_goaway_payload(mut goaway_payload, 0, code_no_error, []u8{})
+	mut goaway := []u8{}
+	append_frame(mut goaway, frame_goaway, 0, 0, goaway_payload)!
+	c.write(goaway)!
+	ping_data := '12345678'.bytes()
+	mut ping := []u8{}
+	append_frame(mut ping, frame_ping, 0, 0, ping_data)!
+	c.write(ping)!
+	mut acked := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_ping && f.header.flags & flag_ack != 0 {
+			assert f.payload == ping_data
+			acked = true
+			break
+		}
+	}
+	assert acked
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_headers_on_half_closed_remote_resets_stream() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/slow'), true)!
+	c.write_headers(1, []HeaderField{}, true)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst
+	assert code == code_stream_closed
 	c.close()
 	t.stop()!
 }
