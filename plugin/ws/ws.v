@@ -44,9 +44,10 @@ pub:
 	data []u8
 }
 
-// WsRequest is the handshake request the connection was opened with. The plugin
-// copies it before the connection is detached, because the request belongs to the
-// adapter and is reused as soon as the handler returns; a callback may read it for
+// WsRequest is the handshake request the connection was opened with. It is empty
+// unless `WsHandler.capture_request` is true; when captured, the plugin copies it
+// before the connection is detached, because the request belongs to the adapter
+// and is reused as soon as the handler returns, and a callback may read it for
 // the life of the connection.
 pub struct WsRequest {
 pub:
@@ -103,6 +104,11 @@ pub:
 	// check_origin decides whether an `Origin` header is allowed. A nil function
 	// accepts every origin. A refusal is 403.
 	check_origin fn (origin string) bool = unsafe { nil }
+	// capture_request copies the handshake request into `Ws.request`. The default
+	// is false: the snapshot allocates strings and a header list that most
+	// handlers never read, and the handshake path keeps only the protocol when
+	// it is needed. Set it to true when a callback reads `Ws.request`.
+	capture_request bool
 }
 
 // WsBudget is the shared fragment budget of one route on one loop.
@@ -149,18 +155,21 @@ pub mut:
 	// close_reason is the reason that came with `close_code`.
 	close_reason string
 pub:
-	// request is the handshake request of the connection.
+	// request is the handshake request of the connection. It is empty unless
+	// `WsHandler.capture_request` is true.
 	request WsRequest
 mut:
-	handler       WsHandler
-	decoder       FrameDecoder
-	pending       []u8
-	out_limit     int
-	last_active   i64
-	closed        bool
-	released      bool
-	budget        &WsBudget = unsafe { nil }
-	fragment_held int
+	handler            WsHandler
+	decoder            FrameDecoder
+	pending            []u8
+	out_limit          int
+	last_active        i64
+	closed             bool
+	released           bool
+	close_reason_owned bool
+	budget             &WsBudget     = unsafe { nil }
+	owner              &WsShardQueue = unsafe { nil }
+	fragment_held      int
 	// attaching is true while `hub.attach` runs; `close_called` records that
 	// `on_close` already ran. Together they let a failed attach free the object
 	// once instead of leaking it or reading a freed pointer.
@@ -231,9 +240,20 @@ fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
 // starting the handshake: the caller either closes the connection itself or the
 // hub does.
 fn (mut ws Ws) send_close(code int, reason string) {
+	ws.send_close_parts(code, reason, false)
+}
+
+// send_close_parts is send_close with ownership of `reason`: the peer's close
+// reason is copied by the plugin and released with the connection, while a
+// reason passed by the application stays the caller's.
+fn (mut ws Ws) send_close_parts(code int, reason string, owned bool) {
+	if ws.close_reason_owned {
+		vheap.release_string(ws.close_reason)
+	}
 	ws.closed = true
 	ws.close_code = code
 	ws.close_reason = reason
+	ws.close_reason_owned = owned
 	if isnil(ws.client) {
 		return
 	}
@@ -254,9 +274,13 @@ fn (mut ws Ws) send_close(code int, reason string) {
 // has no code for that case (1005 is reserved for the local API), so the reply
 // carries no payload either and the code stays 1005.
 fn (mut ws Ws) send_close_empty() {
+	if ws.close_reason_owned {
+		vheap.release_string(ws.close_reason)
+	}
 	ws.closed = true
 	ws.close_code = 1005
 	ws.close_reason = ''
+	ws.close_reason_owned = false
 	if isnil(ws.client) {
 		return
 	}
@@ -414,7 +438,7 @@ fn (mut ws Ws) control(frame DecodedFrame) {
 				ws.send_close_empty()
 			} else {
 				code := (int(frame.payload[0]) << 8) | int(frame.payload[1])
-				ws.send_close(code, frame.payload[2..].bytestr())
+				ws.send_close_parts(code, frame.payload[2..].bytestr(), true)
 			}
 			if !isnil(ws.client) {
 				ws.client.close_loop()
@@ -456,8 +480,16 @@ fn (mut ws Ws) release_buffers() {
 	}
 	ws.released = true
 	ws.release_fragment_budget()
+	ws.client = unsafe { nil }
 	vheap.release(ws.pending)
+	ws.pending = []u8{}
 	vheap.release(ws.decoder.fragment)
+	ws.decoder = FrameDecoder{}
+	if ws.close_reason_owned {
+		vheap.release_string(ws.close_reason)
+		ws.close_reason_owned = false
+	}
+	ws.close_reason = ''
 	vheap.release_string(ws.request.path)
 	vheap.release_string(ws.request.query)
 	vheap.release_string(ws.request.protocol)
@@ -466,10 +498,30 @@ fn (mut ws Ws) release_buffers() {
 		vheap.release_string(header.value)
 	}
 	vheap.release(ws.request.headers)
+	unsafe {
+		ws.request = WsRequest{}
+	}
+	ws.handler = WsHandler{}
+	ws.budget = unsafe { nil }
 }
+
+// ws_free_max bounds the per-loop reuse list of WebSocket objects, so a burst
+// of short connections does not pin every `Ws` object for the process lifetime.
+const ws_free_max = 4096
 
 fn (mut ws Ws) free_self() {
 	ws.release_buffers()
+	mut owner := ws.owner
+	ws.owner = unsafe { nil }
+	if !isnil(owner) {
+		if owner.free.len < ws_free_max {
+			vheap.grow(mut owner.free, owner.free.len + 1)
+			owner.free << unsafe { &Ws(ws) }
+		} else {
+			vheap.release_ptr(&ws)
+		}
+		return
+	}
 	vheap.release_ptr(&ws)
 }
 
@@ -499,11 +551,12 @@ fn truncate_utf8(bytes []u8, limit int) []u8 {
 // the status the handler answers with, so the caller writes one response and not
 // an error branch per rule.
 struct Handshake {
-	ok       bool
-	status   int
-	message  string
-	accept   string
-	protocol string
+	ok         bool
+	status     int
+	message    string
+	accept     [28]u8
+	accept_len int
+	protocol   string
 }
 
 fn hs_fail(status int, message string) Handshake {
@@ -515,7 +568,7 @@ fn hs_fail(status int, message string) Handshake {
 
 // token_list_has reports whether a comma-separated header value carries `token`,
 // ASCII case-insensitively. `Connection: keep-alive, Upgrade` is one such list.
-fn token_list_has(value string, token string) bool {
+fn token_list_has(value []u8, token string) bool {
 	mut i := 0
 	for i < value.len {
 		for i < value.len && (value[i] == ` ` || value[i] == `\t` || value[i] == `\r`
@@ -558,73 +611,240 @@ fn token_list_has(value string, token string) bool {
 	return false
 }
 
+// ws_b64_value returns the value of a standard base64 symbol, or -1 for any
+// other byte.
+fn ws_b64_value(c u8) int {
+	return match c {
+		`A`...`Z` { int(c - `A`) }
+		`a`...`z` { int(c - `a`) + 26 }
+		`0`...`9` { int(c - `0`) + 52 }
+		`+` { 62 }
+		`/` { 63 }
+		else { -1 }
+	}
+}
+
+// find_ws_protocol returns the first offered subprotocol that is in `protocols`,
+// without splitting the header or copying a candidate.
+fn find_ws_protocol(raw []u8, protocols []string) string {
+	mut i := 0
+	for i <= raw.len {
+		mut start := i
+		for start < raw.len && (raw[start] == ` ` || raw[start] == `\t`
+			|| raw[start] == `\r` || raw[start] == `\n` || raw[start] == `\v`
+			|| raw[start] == `\f`) {
+			start++
+		}
+		mut end := i
+		for end < raw.len && raw[end] != `,` {
+			end++
+		}
+		mut stop := end
+		for stop > start && (raw[stop - 1] == ` ` || raw[stop - 1] == `\t`
+			|| raw[stop - 1] == `\r` || raw[stop - 1] == `\n`
+			|| raw[stop - 1] == `\v` || raw[stop - 1] == `\f`) {
+			stop--
+		}
+		for p in protocols {
+			if p.len == stop - start {
+				mut same := true
+				for j in 0 .. p.len {
+					if raw[start + j] != p[j] {
+						same = false
+						break
+					}
+				}
+				if same {
+					return p
+				}
+			}
+		}
+		if end >= raw.len {
+			break
+		}
+		i = end + 1
+	}
+	return ''
+}
+
+// validate_ws_key checks that `key` is the canonical base64 encoding of 16
+// bytes. It accepts exactly the keys `base64.decode_strict` accepted for a
+// 16-byte result, without allocating or decoding a buffer nobody reads.
+fn validate_ws_key(key []u8) bool {
+	if key.len != 24 || key[22] != `=` || key[23] != `=` {
+		return false
+	}
+	for si := 0; si < 20; si += 4 {
+		if ws_b64_value(key[si]) < 0 || ws_b64_value(key[si + 1]) < 0
+			|| ws_b64_value(key[si + 2]) < 0 || ws_b64_value(key[si + 3]) < 0 {
+			return false
+		}
+	}
+	v0 := ws_b64_value(key[20])
+	v1 := ws_b64_value(key[21])
+	return v0 >= 0 && v1 >= 0 && v1 & 0x0f == 0
+}
+
+// handshake_accept computes the `Sec-WebSocket-Accept` value without allocating
+// the accept string: the digest is finalized into a stack array and encoded into
+// a stack buffer.
+fn handshake_accept(key []u8) ?[28]u8 {
+	mut digest := sha1.new()
+	digest.write(key) or {
+		unsafe { digest.free() }
+		vheap.release_ptr(digest)
+		return none
+	}
+	guid := unsafe { ws_guid.str.vbytes(ws_guid.len) }
+	digest.write(guid) or {
+		unsafe { digest.free() }
+		vheap.release_ptr(digest)
+		return none
+	}
+	mut sum := [20]u8{}
+	mut sum_view := unsafe { (&sum[0]).vbytes(20) }
+	digest.checksum_into(mut sum_view)
+	unsafe { digest.free() }
+	vheap.release_ptr(digest)
+	mut accept := [28]u8{}
+	base64.encode_in_buffer(sum_view, &accept[0])
+	return accept
+}
+
 // check_handshake validates the upgrade request and computes the accept key. It
 // writes nothing, so the caller decides the status of a refusal.
 fn check_handshake(mut req vix.Request, handler &WsHandler) Handshake {
 	if req.method() != .get {
 		return hs_fail(400, 'the WebSocket handshake must be a GET')
 	}
-	if req.header(.host) == '' {
+	if req.raw_header('host').len == 0 {
 		return hs_fail(400, 'missing Host')
 	}
-	if !token_list_has(req.header(.upgrade), 'websocket') {
+	if !token_list_has(req.raw_header('upgrade'), 'websocket') {
 		return hs_fail(400, 'missing Upgrade: websocket')
 	}
-	if !token_list_has(req.header(.connection), 'upgrade') {
+	if !token_list_has(req.raw_header('connection'), 'upgrade') {
 		return hs_fail(400, 'missing Connection: Upgrade')
 	}
-	if !token_list_has(req.header(.sec_websocket_version), '13') {
+	if !token_list_has(req.raw_header('sec-websocket-version'), '13') {
 		return hs_fail(426, 'unsupported WebSocket version')
 	}
-	key := req.header(.sec_websocket_key)
-	if key == '' {
+	key := req.raw_header('sec-websocket-key')
+	if key.len == 0 {
 		return hs_fail(400, 'missing Sec-WebSocket-Key')
 	}
-	decoded := base64.decode_strict(key) or {
-		return hs_fail(400, 'invalid Sec-WebSocket-Key')
-	}
-	if decoded.len != 16 {
+	if !validate_ws_key(key) {
 		return hs_fail(400, 'invalid Sec-WebSocket-Key')
 	}
 	if !isnil(handler.check_origin) {
-		if !handler.check_origin(req.header(.origin)) {
+		if !handler.check_origin(req.raw_header('origin').bytestr()) {
 			return hs_fail(403, 'origin refused')
 		}
 	}
 	mut protocol := ''
 	if handler.protocols.len > 0 {
-		for offer in req.header(.sec_websocket_protocol).split(',') {
-			candidate := offer.trim_space()
-			if candidate in handler.protocols {
-				protocol = candidate
-				break
-			}
+		raw_protocol := req.raw_header('sec-websocket-protocol')
+		if raw_protocol.len > 0 {
+			protocol = find_ws_protocol(raw_protocol, handler.protocols)
 		}
 		if protocol == '' {
 			return hs_fail(400, 'no supported Sec-WebSocket-Protocol')
 		}
 	}
-	accept := base64.encode(sha1.sum((key + ws_guid).bytes()))
+	accept := handshake_accept(key) or {
+		return hs_fail(400, 'invalid Sec-WebSocket-Key')
+	}
 	return Handshake{
-		ok:       true
-		accept:   accept
-		protocol: protocol
+		ok:         true
+		accept:     accept
+		accept_len: 28
+		protocol:   protocol
 	}
 }
 
-// handshake_head builds the `101` response a full hijack writes itself. It is the
-// plugin's head and not the adapter's: the transport writes no response for a
-// detached connection (D133, D143).
-fn handshake_head(hs Handshake) []u8 {
-	mut head := []u8{cap: 160}
+// put_head_bytes appends `bytes` to a stack handshake head at `n` and returns
+// the new length, or -1 when the head would not fit.
+fn put_head_bytes(mut head [256]u8, n int, bytes []u8) int {
+	if n + bytes.len > head.len {
+		return -1
+	}
+	if bytes.len == 0 {
+		return n
+	}
+	unsafe {
+		vmemcpy(&u8(&head[n]), bytes.data, bytes.len)
+	}
+	return n + bytes.len
+}
+
+// put_head_str appends the bytes of `s` to a stack handshake head at `n` and
+// returns the new length, or -1 when the head would not fit.
+fn put_head_str(mut head [256]u8, n int, s string) int {
+	return put_head_bytes(mut head, n, unsafe { s.str.vbytes(s.len) })
+}
+
+// handshake_head_into builds the `101` response in `head` and returns its length,
+// or -1 when a configured protocol does not fit. It is the plugin's head and not
+// the adapter's: the transport writes no response for a detached connection
+// (D133, D143).
+fn handshake_head_into(mut head [256]u8, hs &Handshake) int {
+	mut n := put_head_str(mut head, 0, 'HTTP/1.1 101 Switching Protocols\r\n')
+	if n < 0 {
+		return -1
+	}
+	n = put_head_str(mut head, n, 'Upgrade: websocket\r\n')
+	if n < 0 {
+		return -1
+	}
+	n = put_head_str(mut head, n, 'Connection: Upgrade\r\n')
+	if n < 0 {
+		return -1
+	}
+	n = put_head_str(mut head, n, 'Sec-WebSocket-Accept: ')
+	if n < 0 {
+		return -1
+	}
+	n = put_head_bytes(mut head, n, unsafe { (&hs.accept[0]).vbytes(hs.accept_len) })
+	if n < 0 {
+		return -1
+	}
+	n = put_head_str(mut head, n, '\r\n')
+	if n < 0 {
+		return -1
+	}
+	if hs.protocol != '' {
+		n = put_head_str(mut head, n, 'Sec-WebSocket-Protocol: ')
+		if n < 0 {
+			return -1
+		}
+		n = put_head_str(mut head, n, hs.protocol)
+		if n < 0 {
+			return -1
+		}
+		n = put_head_str(mut head, n, '\r\n')
+		if n < 0 {
+			return -1
+		}
+	}
+	n = put_head_str(mut head, n, '\r\n')
+	if n < 0 {
+		return -1
+	}
+	return n
+}
+
+// handshake_head_alloc is the fallback for a protocol string too long for the
+// stack head.
+fn handshake_head_alloc(hs &Handshake) []u8 {
+	mut head := []u8{cap: 160 + hs.protocol.len}
 	head << 'HTTP/1.1 101 Switching Protocols\r\n'.bytes()
-	head << '${vix.HeaderName.upgrade.str()}: websocket\r\n'.bytes()
-	head << '${vix.HeaderName.connection.str()}: Upgrade\r\n'.bytes()
-	head << '${vix.HeaderName.sec_websocket_accept.str()}: '.bytes()
-	head << hs.accept.bytes()
+	head << 'Upgrade: websocket\r\n'.bytes()
+	head << 'Connection: Upgrade\r\n'.bytes()
+	head << 'Sec-WebSocket-Accept: '.bytes()
+	head << unsafe { (&hs.accept[0]).vbytes(hs.accept_len) }
 	head << '\r\n'.bytes()
 	if hs.protocol != '' {
-		head << '${vix.HeaderName.sec_websocket_protocol.str()}: '.bytes()
+		head << 'Sec-WebSocket-Protocol: '.bytes()
 		head << hs.protocol.bytes()
 		head << '\r\n'.bytes()
 	}
@@ -688,57 +908,95 @@ fn new_route(handler WsHandler, loop &hub.Pool, use_serving_loop bool) vix.Handl
 		}
 		mut conn := c.detach()!
 		// The loop owns the connection from here on, and `detach` put this handler
-		// on the ordinary heap, so the snapshot and the `Ws` object outlive the
-		// request. `hs.protocol` was negotiated before the detach, so it is still the
-		// arena's and is copied.
-		request := WsRequest{
-			path:     c.req.path()
-			query:    c.req.query_string()
-			headers:  c.req.headers().clone()
-			protocol: hs.protocol.clone()
+		// on the ordinary heap, so the `Ws` object outlives the request. The request
+		// snapshot is opt-in: copying it costs strings and a header list that most
+		// handlers never read. `hs.protocol` was negotiated before the detach, so
+		// it is still the arena's and is copied when it is captured.
+		mut request := if handler.capture_request {
+			WsRequest{
+				path:     c.req.path().clone()
+				query:    c.req.query_string()
+				headers:  clone_ws_headers(c.req.headers())
+				protocol: if hs.protocol == '' { '' } else { hs.protocol.clone() }
+			}
+		} else {
+			WsRequest{}
 		}
-		conn.write(handshake_head(hs)) or {
-			conn.close() or {}
-			return
+		mut head := [256]u8{}
+		head_len := handshake_head_into(mut head, &hs)
+		if head_len >= 0 {
+			conn.write(head[..head_len]) or {
+				free_ws_request(mut request)
+				conn.close() or {}
+				return
+			}
+		} else {
+			head_alloc := handshake_head_alloc(&hs)
+			conn.write(head_alloc) or {
+				vheap.release(head_alloc)
+				free_ws_request(mut request)
+				conn.close() or {}
+				return
+			}
+			vheap.release(head_alloc)
 		}
 		if conn is hub.Conn {
 			mut hub_conn := conn as hub.Conn
-			mut ws := &Ws{
-				handler: handler
-				request: request
-				pending: []u8{cap: 1}
-			}
-			ws.decoder.max_message = if handler.max_message > 0 {
-				handler.max_message
-			} else {
-				ws_default_max_message
-			}
-			ws.last_active = time.sys_mono_now()
 			if use_serving_loop {
 				loop_ptr := c.serving_loop()
 				if isnil(loop_ptr) {
-					ws.free_self()
+					free_ws_request(mut request)
 					hub_conn.close() or {}
 					return error('ws: the serving transport has no event loop; use ws.new_on')
 				}
 				mut target := unsafe { &hub.Hub(loop_ptr) }
-				queue.enqueue_here(target, hub_conn, ws)
+				queue.enqueue_here(target, hub_conn, handler, request)
 			} else {
 				mut pool := unsafe { &hub.Pool(loop) }
 				mut target := pool.next_loop()
-				queue.enqueue(target, hub_conn, ws)
+				queue.enqueue(target, hub_conn, handler, request)
 			}
 		} else {
+			free_ws_request(mut request)
 			conn.close() or {}
 		}
 	}
 	return route
 }
 
-// WsAttach is one connection waiting for the loop to attach it.
+// clone_ws_headers copies a header list and its strings, so a captured snapshot
+// owns its data and never frees a string the request still references.
+fn clone_ws_headers(headers []vix.HeaderKV) []vix.HeaderKV {
+	mut cloned := []vix.HeaderKV{cap: headers.len}
+	for header in headers {
+		cloned << vix.HeaderKV{
+			key:   header.key.clone()
+			value: header.value.clone()
+		}
+	}
+	return cloned
+}
+
+// free_ws_request releases a captured snapshot that will never reach a `Ws`.
+fn free_ws_request(mut request WsRequest) {
+	vheap.release_string(request.path)
+	vheap.release_string(request.query)
+	vheap.release_string(request.protocol)
+	for header in request.headers {
+		vheap.release_string(header.key)
+		vheap.release_string(header.value)
+	}
+	vheap.release(request.headers)
+	request = WsRequest{}
+}
+
+// WsAttach is one connection waiting for the loop to attach it. The loop takes
+// or allocates the `Ws` object from its own free list, so a handshake on the
+// worker thread allocates no `Ws` object.
 struct WsAttach {
-	conn hub.Conn
-	ws   &Ws
+	conn    hub.Conn
+	handler WsHandler
+	request WsRequest
 }
 
 // WsAttachQueue hands new connections to the pool's loops without creating a
@@ -761,6 +1019,7 @@ mut:
 	off    int
 	wake   fn (mut hub.Hub) = unsafe { nil }
 	budget &WsBudget        = unsafe { nil }
+	free   []&Ws
 }
 
 // shard_queue returns the queue of `loop`, creating it and its wake closure on
@@ -787,15 +1046,14 @@ fn (mut q WsAttachQueue) shard_queue(loop &hub.Hub) &WsShardQueue {
 	return sq
 }
 
-fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
+fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, handler WsHandler, request WsRequest) {
 	mut sq := q.shard_queue(loop)
-	mut target_ws := unsafe { &Ws(ws) }
-	target_ws.budget = sq.budget
 	sq.lock.lock()
 	vheap.grow(mut sq.items, sq.items.len + 1)
 	sq.items << WsAttach{
-		conn: conn
-		ws:   unsafe { ws }
+		conn:    conn
+		handler: handler
+		request: request
 	}
 	sq.lock.unlock()
 	mut target := unsafe { &hub.Hub(loop) }
@@ -805,15 +1063,14 @@ fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, ws &Ws) {
 // enqueue_here is enqueue for a connection whose upgrade ran on `loop` itself.
 // The attach is queued with `post_from_loop`, so the loop reaches it on its next
 // turn without writing to the wake pipe.
-fn (mut q WsAttachQueue) enqueue_here(loop &hub.Hub, conn hub.Conn, ws &Ws) {
+fn (mut q WsAttachQueue) enqueue_here(loop &hub.Hub, conn hub.Conn, handler WsHandler, request WsRequest) {
 	mut sq := q.shard_queue(loop)
-	mut target_ws := unsafe { &Ws(ws) }
-	target_ws.budget = sq.budget
 	sq.lock.lock()
 	vheap.grow(mut sq.items, sq.items.len + 1)
 	sq.items << WsAttach{
-		conn: conn
-		ws:   unsafe { ws }
+		conn:    conn
+		handler: handler
+		request: request
 	}
 	sq.lock.unlock()
 	mut target := unsafe { &hub.Hub(loop) }
@@ -830,10 +1087,44 @@ fn (mut sq WsShardQueue) drain(mut h hub.Hub) {
 			break
 		}
 		item := sq.items[sq.off]
+		sq.items[sq.off] = WsAttach{
+			conn: hub.Conn(unsafe { nil })
+		}
 		sq.off++
 		sq.lock.unlock()
-		attach_ws(mut h, item.conn, item.ws)
+		sq.attach(mut h, item)
 	}
+}
+
+// attach prepares a reused `Ws` object for `item` on the loop and attaches it.
+fn (mut sq WsShardQueue) attach(mut h hub.Hub, item WsAttach) {
+	mut w := if sq.free.len > 0 { sq.free.pop() } else { &Ws{} }
+	w.client = unsafe { nil }
+	w.close_code = 0
+	w.close_reason = ''
+	w.close_reason_owned = false
+	unsafe {
+		w.request = item.request
+	}
+	w.handler = item.handler
+	w.decoder = FrameDecoder{
+		max_message: if item.handler.max_message > 0 {
+			item.handler.max_message
+		} else {
+			ws_default_max_message
+		}
+	}
+	w.pending = []u8{}
+	w.out_limit = 0
+	w.last_active = time.sys_mono_now()
+	w.closed = false
+	w.released = false
+	w.budget = sq.budget
+	w.owner = sq
+	w.fragment_held = 0
+	w.attaching = false
+	w.close_called = false
+	attach_ws(mut h, item.conn, w)
 }
 
 fn ws_on_open(mut cl hub.Client) {

@@ -20,7 +20,7 @@ const hub_default_close_timeout = 5 * time.second
 
 // hub_free_bufs bounds the read buffers kept for reuse, so a burst of closed
 // connections cannot hold their memory for the life of the process.
-const hub_free_bufs = 256
+const hub_free_bufs = 4096
 
 // Conn is what the reactor needs from a connection: a descriptor it can watch and
 // the adapter's own close. The hub reads and writes the descriptor itself with

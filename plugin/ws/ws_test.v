@@ -392,12 +392,13 @@ fn test_on_open_close_and_request_snapshot() {
 	opened := chan bool{cap: 1}
 	closed := chan string{cap: 1}
 	handler := WsHandler{
-		on_open:  fn [opened] (mut ws Ws) {
+		capture_request: true
+		on_open:         fn [opened] (mut ws Ws) {
 			opened <- ws.request.path == '/ws' && ws.request.query == 'token=abc'
 				&& ws.request.header('X-Token') == 'xyz' && ws.request.protocol == ''
 			ws.write_text('hi') or {}
 		}
-		on_close: fn [closed] (mut ws Ws) {
+		on_close:        fn [closed] (mut ws Ws) {
 			closed <- '${ws.close_code}:${ws.close_reason}'
 		}
 	}
@@ -724,7 +725,8 @@ fn test_broadcast_reaches_subscribers_on_every_pool_loop() {
 fn test_the_request_snapshot_survives_the_request_that_opened_it() {
 	checked := chan bool{cap: 1}
 	handler := WsHandler{
-		on_message: fn [checked] (mut ws Ws, msg WsMessage) {
+		capture_request: true
+		on_message:      fn [checked] (mut ws Ws, msg WsMessage) {
 			checked <- ws.request.path == '/ws' && ws.request.query == 'token=abc'
 				&& ws.request.header('X-Token') == 'xyz'
 			ws.write_text(msg.data.bytestr()) or {}
@@ -749,6 +751,76 @@ fn test_the_request_snapshot_survives_the_request_that_opened_it() {
 	assert payload == 'hello'.bytes()
 	got := <-checked
 	assert got, 'the request snapshot did not survive the arena'
+}
+
+fn test_the_request_snapshot_is_opt_in() {
+	opened := chan bool{cap: 1}
+	handler := WsHandler{
+		on_open: fn [opened] (mut ws Ws) {
+			opened <- ws.request.path == '' && ws.request.query == ''
+				&& ws.request.headers.len == 0 && ws.request.protocol == ''
+			ws.write_text('hi') or {}
+		}
+	}
+	app, addr, done := start_ws(handler)!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(2 * time.second)
+	conn.write_string(handshake_request('/ws?token=abc', 'dGhlIHNhbXBsZSBub25jZQ==', '13',
+		'X-Token: xyz\r\n'))!
+	read_head(mut conn)!
+	saw_open := <-opened
+	assert saw_open, 'the default snapshot must be empty'
+	op, payload := read_frame(mut conn)!
+	assert op == op_text && payload == 'hi'.bytes()
+	conn.close()!
+}
+
+fn test_a_reused_ws_resets_its_snapshot_and_close_state() {
+	opened := chan string{cap: 2}
+	closed := chan bool{cap: 2}
+	handler := WsHandler{
+		capture_request: true
+		on_open:         fn [opened] (mut ws Ws) {
+			opened <- '${ws.request.path}:${ws.close_code}:${ws.close_reason}'
+		}
+		on_close:        fn [closed] (mut ws Ws) {
+			closed <- ws.close_code == 1000
+		}
+	}
+	app, addr, done := start_ws(handler)!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	for path in ['/ws?first=1', '/ws?second=2'] {
+		mut conn := net.dial_tcp(addr)!
+		conn.set_read_timeout(2 * time.second)
+		conn.write_string(handshake_request(path, 'dGhlIHNhbXBsZSBub25jZQ==', '13', ''))!
+		read_head(mut conn)!
+		seen := <-opened
+		assert seen == '${path[..3]}:0:', 'unexpected reused state: "${seen}"'
+		conn.write(client_frame(op_close, [u8(0x03), 0xe8], true))!
+		_, _ := read_frame(mut conn)!
+		closed_ok := <-closed
+		assert closed_ok, 'expected a normal close for ${path}'
+		conn.close()!
+	}
+}
+
+fn test_validate_ws_key_accepts_only_canonical_16_byte_keys() {
+	assert validate_ws_key('dGhlIHNhbXBsZSBub25jZQ=='.bytes())
+	assert !validate_ws_key('not-base64!'.bytes())
+	assert !validate_ws_key('dGhlIHNhbXBsZSBub25jZQ='.bytes())
+	assert !validate_ws_key('dGhlIHNhbXBsZSBub25jZQ==='.bytes())
+	assert !validate_ws_key('dGhlIHNhbXBsZSBub25jZR=='.bytes()), 'non-zero unused bits must be rejected'
+	assert !validate_ws_key('dGhlIHNhbXBsZSBub25jZQ==\r\n'.bytes())
+	assert !validate_ws_key('dGhlIHNhbXBsZSBub25jZQ'.bytes())
+	assert !validate_ws_key('dGhlIHNhbXBsZSBub25j=Q'.bytes())
+	assert !validate_ws_key('dGhlIHNhbXBsZSBub25j_Q=='.bytes())
 }
 
 fn test_the_pending_buffer_is_reused_between_feeds() {

@@ -77,6 +77,11 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 
 - `hub.duration_ns(d time.Duration) i64`.
 
+## Public API added by D248 (WebSocket churn fast path)
+
+- `ws.WsHandler.capture_request`: opt in to copying the handshake request into
+  `Ws.request`; default false.
+
 ## Deferred design notes
 
 ### Ranged file body (after 0.2)

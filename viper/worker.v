@@ -180,8 +180,14 @@ mut:
 	continue_sent bool
 	st            ConnState
 	ctx           vix.Ctx
-	read_held     bool
-	out_held      bool
+	// remote_buf holds the accepted peer address inline, so `raw.remote_addr` is
+	// a view of the connection and not a heap string allocated on every accept.
+	// 46 bytes covers an IPv6 literal with room to spare; a longer value is
+	// truncated rather than allocated.
+	remote_buf [46]u8
+	remote_len int
+	read_held  bool
+	out_held   bool
 	// vconn is the connection a handler may take, and it is a view of the one the
 	// transport accepted: a connection that is never taken costs no allocation and
 	// no copy of the socket.
@@ -930,7 +936,17 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	}
 	c.st.raw.loop = voidptr(w.loop)
 	c.st.raw.scratch = &w.scratch_store
-	c.st.raw.remote_addr = if ip_len > 0 { ip_buf[..ip_len].bytestr() } else { '' }
+	c.remote_len = if ip_len > c.remote_buf.len { c.remote_buf.len } else { ip_len }
+	for i in 0 .. c.remote_len {
+		c.remote_buf[i] = ip_buf[i]
+	}
+	if c.remote_len > 0 {
+		c.st.raw.remote_addr = unsafe {
+			(&u8(&c.remote_buf[0])).vstring_with_len(c.remote_len)
+		}
+	} else {
+		c.st.raw.remote_addr = ''
+	}
 	if isnil(c.vconn) {
 		c.vconn = new_viper_conn()
 	}
@@ -1026,7 +1042,9 @@ fn (mut w Worker) release_out(mut c LoopConn) {
 }
 
 // clear_raw_views drops slices the parser borrowed from the read buffer, so an
-// idle connection does not keep a returned buffer alive.
+// idle connection does not keep a returned buffer alive. `remote_addr` is not a
+// read-buffer view: it points into the connection's inline buffer and stays valid
+// across keep-alive requests until `recycle` clears it.
 fn clear_raw_views(mut raw vix.RawRequest) {
 	raw.method = []u8{}
 	raw.path = []u8{}
@@ -1708,6 +1726,7 @@ fn (mut w Worker) recycle(mut c LoopConn) {
 	clear_raw_views(mut c.st.raw)
 	c.st.raw.conn = vix.Conn(unsafe { nil })
 	c.st.raw.remote_addr = ''
+	c.remote_len = 0
 	if w.free.len >= max_free_conns {
 		// `take` clears both handles before recycling; an ordinary finish keeps
 		// them, and they are distinct allocations.

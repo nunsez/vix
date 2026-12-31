@@ -127,3 +127,42 @@ fn test_an_untrusted_peer_is_answered_with_itself() {
 	message := <-done
 	assert message == '', 'expected a clean shutdown, got ${message}'
 }
+
+fn test_remote_addr_survives_keep_alive_requests() {
+	app, addr, done := start_app([]string{})!
+	defer {
+		app.stop() or {}
+		_ := <-done
+	}
+	mut conn := net.dial_tcp(addr)!
+	defer {
+		conn.close() or {}
+	}
+	conn.set_read_timeout(5 * time.second)
+	request := 'GET /ip HTTP/1.1\r\nHost: ${addr}\r\n\r\n'
+	for i in 0 .. 2 {
+		conn.write_string(request)!
+		mut head := []u8{}
+		mut buf := []u8{len: 1}
+		for {
+			n := conn.read(mut buf)!
+			if n <= 0 {
+				assert false, 'connection closed on request ${i}'
+			}
+			head << buf[..n]
+			if head.len >= 4 && head[head.len - 4..].bytestr() == '\r\n\r\n' {
+				break
+			}
+		}
+		mut body := []u8{}
+		mut chunk := []u8{len: 64}
+		for body.len < 9 {
+			n := conn.read(mut chunk)!
+			if n <= 0 {
+				break
+			}
+			body << chunk[..n]
+		}
+		assert body.bytestr() == '127.0.0.1', 'request ${i}: expected the peer, got "${body.bytestr()}"'
+	}
+}

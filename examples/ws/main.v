@@ -55,8 +55,9 @@ ws.onmessage = (e) => {
 
 // ws_handler captures the application state, because a WebSocket callback has no
 // `Ctx`: the context belongs to the request and is gone once the handler detaches
-// the connection. `Ws` carries the handshake request (`Ws.request`) but not the
-// application, so everything a callback needs is captured here — the state, and
+// the connection. `Ws` carries the handshake request (`Ws.request`) only when
+// `capture_request` is enabled, and never the application, so everything a
+// callback needs is captured here — the state, and
 // `app` itself if a callback needs `url_for` or the options. The hub is not a
 // separate capture either: it is a field of the state.
 fn ws_handler(state &State) vix.Handler {

@@ -339,6 +339,17 @@ fn test_a_peer_close_releases_the_buffer() ! {
 	assert h.free_bufs[0].len == 1024, 'expected a 1024-byte buffer, got ${h.free_bufs[0].len}'
 }
 
+fn test_the_free_buffer_list_is_bounded() ! {
+	mut h := new(read_buffer: 8)!
+	defer {
+		h.close()
+	}
+	for _ in 0 .. hub_free_bufs + 3 {
+		h.release_buffer([]u8{len: 8})
+	}
+	assert h.free_bufs.len == hub_free_bufs, 'expected ${hub_free_bufs} free buffers, got ${h.free_bufs.len}'
+}
+
 fn test_a_new_connection_reuses_a_freed_buffer() ! {
 	mut h := new(read_buffer: 1024)!
 	defer {

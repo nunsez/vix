@@ -54,7 +54,9 @@ pub mut:
 	// captures the address when it accepts the connection fills it always, while one
 	// that must ask the kernel per request does that only when
 	// `Options.trusted_proxy` is set. Empty means "unknown", which is what the
-	// in-process client reports unless a test names a peer.
+	// in-process client reports unless a test names a peer. The adapter owns the
+	// string; an adapter may expose a view into its connection buffer, so it is
+	// valid only for the request or connection lifetime and is not copied.
 	remote_addr string
 	// body_taken records that the body has been handed to the handler. The body
 	// is read once, and the flag is what turns a second read into an error instead
@@ -584,7 +586,8 @@ pub fn (c &Request) raw_header(name string) []u8 {
 //	println('${c.req.method()} ${c.req.path()} from ${c.req.client_ip() or { 'unknown' }}')
 //
 // The accessor parses the header on every call. A handler that reads it twice
-// should keep the first answer.
+// should keep the first answer. The returned string may be a view of the
+// connection's peer address; copy it before retaining it past the request.
 pub fn (c &Request) client_ip() ?string {
 	c.check_alive('client_ip')
 	if isnil(c.raw) {
