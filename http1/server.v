@@ -11,12 +11,13 @@ struct Server {
 
 // new returns the HTTP/1 server for `App.run`, configured with `opts`:
 //
-//	app.run(http1.new(addr: ':8080', max_conns: 2048))!
+//	app.run(http1.new(listen: [socket_server.tcp('', 8080)], max_conns: 2048))!
 //
 // The application keeps the settings it owns — `App.configure`, the environment,
 // the signals, the graceful stop and the hub loop — and passes them to `App.run`;
-// `Options` carries the listener address, buffers, connection limit, timeouts and
-// TLS certificate pair.
+// `Options` carries the listener addresses (`socket_server.tcp` and
+// `socket_server.unix`), buffers, connection limit, timeouts, TLS certificate pair
+// and ALPN preference list.
 pub fn new(opts socket_server.Options) vix.Server {
 	return &Server{
 		inner: socket_server.new_server(opts, Factory{})

@@ -169,13 +169,12 @@ fn free_addr() !string {
 // `workers` is the number of loops, and zero lets the application decide.
 fn start_server(app &vix.App, limits vix.Limits, workers int, opts socket_server.Options) !TestServer {
 	mut server_opts := opts
-	if server_opts.addr == '' {
-		server_opts.addr = free_addr()!
+	if server_opts.listen.len == 0 {
+		server_opts.listen = socket_server.listen_for_test(free_addr()!)
 	}
 	mut s := new_server(server_opts.resolved())
 	mut flag := &Flag{}
 	app_opts := vix.Options{
-		addr:             server_opts.addr
 		shutdown_timeout: 2 * time.second
 		workers:          workers
 		limits:           limits
@@ -347,7 +346,11 @@ fn ok_hello(r Response) ! {
 }
 
 fn test_new_builds_the_transport_for_app_run() {
-	mut transport := new(addr: free_addr()!, max_conns: 8, read_buffer: 8192)
+	mut transport := new(
+		listen:      socket_server.listen_for_test(free_addr()!)
+		max_conns:   8
+		read_buffer: 8192
+	)
 	transport.shutdown(time.second)!
 }
 
@@ -1085,11 +1088,10 @@ fn test_a_partial_request_keeps_its_read_buffer_until_complete() {
 
 fn test_shutdown_before_run_returns() {
 	addr := free_addr()!
-	mut transport := new(addr: addr, max_conns: 8)
+	mut transport := new(listen: socket_server.listen_for_test(addr), max_conns: 8)
 	transport.shutdown(time.second)!
 	app := vix.new(&SocketApp{})
 	opts := vix.Options{
-		addr:             addr
 		shutdown_timeout: 200 * time.millisecond
 		limits:           vix.Limits{}.resolved()
 	}

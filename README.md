@@ -50,6 +50,7 @@ spelled `vix.`; the rest of the program is the same.
 ```v
 import vix
 import vix.http1
+import vix.socket_server
 
 struct State {}
 
@@ -68,7 +69,7 @@ fn build() !&vix.App {
 
 fn main() {
 	app := build()!
-	app.run(http1.new(addr: '127.0.0.1:8080'))!
+	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }
 ```
 
@@ -499,7 +500,10 @@ fn main() {
 	app := vix.new(&State{})
 	opts := config()!
 	app.configure(opts)
-	app.run(http1.new(addr: opts.addr))!
+	addr := resolved.addr
+	host := addr.all_before_last(':')
+	port := int(strconv.parse_int(addr.all_after_last(':'), 10, 32) or { 8080 })
+	app.run(http1.new(listen: [socket_server.tcp(host, port)]))!
 }
 ```
 
@@ -512,7 +516,11 @@ through the `build` it already uses, so a broken deployment fails the same way i
 ## Deployment
 
 `http1` terminates TLS itself when configured with a certificate and key. TLS 1.2 and 1.3 with
-AEAD suites only; ALPN negotiates `http/1.1` when offered and accepts no ALPN as well. The
+AEAD suites only; the ALPN preference list defaults to `http/1.1` and is configured with
+`alpn`, and a client that offers no ALPN is accepted. `listen` takes one or more
+`socket_server.Address` values: `socket_server.tcp(host, port)` and
+`socket_server.unix(path)`. A Unix listener reports its path from `bound_addr()`, removes the
+path on shutdown, and replaces a stale socket only with `unlink_existing: true`. The
 certificate and key are loaded once at startup (no runtime reload, session tickets disabled).
 `takeover`, `detach`, `rt.serve`, WebSocket and SSE work over TLS. The default build uses
 bundled mbedTLS, with kTLS for TLS 1.3 on Linux when the kernel supports it and the mbedTLS
@@ -525,9 +533,9 @@ app := vix.new(&State{})
 app.routes(fn (mut r vix.Router) ! {
 	r.get('/hello', hello)!
 })!
-plain := http1.new(addr: '0.0.0.0:8080')
+plain := http1.new(listen: [socket_server.tcp('', 8080)])
 tls := http1.new(
-	addr: '0.0.0.0:8081'
+	listen: [socket_server.tcp('', 8081)]
 	tls_cert: '/certs/server.crt'
 	tls_key: '/certs/server.key'
 )

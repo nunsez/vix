@@ -24,23 +24,77 @@ static void vix_ossl_ignore_sigpipe(void) {
 }
 #endif
 
-// Only HTTP/1.1 is supported; an empty or default ALPN offer resolves to this.
-static int vix_ossl_alpn_select(SSL *ssl, const unsigned char **out,
-		unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg) {
-	(void)ssl;
-	(void)arg;
-	unsigned int i = 0;
-	while (i + 1 <= inlen) {
-		unsigned int l = in[i++];
-		if (l == 0 || i + l > inlen) {
+typedef struct {
+	SSL_CTX *ctx;
+	char *alpn_storage;
+	char **alpn_protos;
+	int alpn_count;
+} vix_ossl_config;
+
+static int vix_ossl_parse_alpn(vix_ossl_config *c, const char *alpn) {
+	const char *src = (alpn != NULL && alpn[0] != 0) ? alpn : "http/1.1";
+	size_t len = strlen(src);
+	int count = 1;
+	int index = 0;
+	char *p = NULL;
+	for (size_t j = 0; j < len; j++) {
+		if (src[j] == '\n') {
+			count++;
+		}
+	}
+	c->alpn_storage = (char *)malloc(len + 1);
+	if (c->alpn_storage == NULL) {
+		return -1;
+	}
+	memcpy(c->alpn_storage, src, len + 1);
+	c->alpn_protos = (char **)calloc((size_t)count + 1, sizeof(char *));
+	if (c->alpn_protos == NULL) {
+		free(c->alpn_storage);
+		c->alpn_storage = NULL;
+		return -1;
+	}
+	p = c->alpn_storage;
+	for (int i = 0; i < count; i++) {
+		if (*p == 0) {
+			return -1;
+		}
+		c->alpn_protos[index++] = p;
+		char *nl = strchr(p, '\n');
+		if (nl != NULL) {
+			*nl = 0;
+			p = nl + 1;
+		} else {
 			break;
 		}
-		if (l == 8 && memcmp(in + i, "http/1.1", 8) == 0) {
-			*out = in + i;
-			*outlen = (unsigned char)l;
-			return SSL_TLSEXT_ERR_OK;
+	}
+	c->alpn_protos[index] = NULL;
+	c->alpn_count = index;
+	return index > 0 ? 0 : -1;
+}
+
+static int vix_ossl_alpn_select(SSL *ssl, const unsigned char **out,
+		unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg) {
+	vix_ossl_config *c = (vix_ossl_config *)arg;
+	(void)ssl;
+	if (c == NULL) {
+		return SSL_TLSEXT_ERR_NOACK;
+	}
+	for (int s = 0; s < c->alpn_count; s++) {
+		const char *proto = c->alpn_protos[s];
+		size_t plen = strlen(proto);
+		unsigned int i = 0;
+		while (i + 1 <= inlen) {
+			unsigned int l = in[i++];
+			if (l == 0 || i + l > inlen) {
+				break;
+			}
+			if ((size_t)l == plen && memcmp(in + i, proto, plen) == 0) {
+				*out = in + i;
+				*outlen = (unsigned char)l;
+				return SSL_TLSEXT_ERR_OK;
+			}
+			i += l;
 		}
-		i += l;
 	}
 	return SSL_TLSEXT_ERR_NOACK;
 }
@@ -49,15 +103,26 @@ static int vix_ossl_alpn_select(SSL *ssl, const unsigned char **out,
 // applies the server policy. It returns NULL on failure and writes an error
 // code to *err: 3 configuration, 4 policy, 5 certificate, 6 key, 7 pair,
 // 9 ALPN.
-static SSL_CTX *vix_ossl_config_new(const char *cert_path, const char *key_path, int *err) {
+static vix_ossl_config *vix_ossl_config_new(const char *cert_path, const char *key_path, const char *alpn, int *err) {
 #ifndef _WIN32
 	pthread_once(&vix_ossl_sigpipe_once, vix_ossl_ignore_sigpipe);
 #endif
-	SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
-	if (ctx == NULL) {
+	vix_ossl_config *c = (vix_ossl_config *)calloc(1, sizeof(vix_ossl_config));
+	if (c == NULL) {
 		*err = 3;
 		return NULL;
 	}
+	c->ctx = SSL_CTX_new(TLS_server_method());
+	if (c->ctx == NULL) {
+		*err = 3;
+		free(c);
+		return NULL;
+	}
+	if (vix_ossl_parse_alpn(c, alpn) != 0) {
+		*err = 9;
+		goto fail;
+	}
+	SSL_CTX *ctx = c->ctx;
 	ERR_clear_error();
 	SSL_CTX_set_options(ctx, SSL_OP_CIPHER_SERVER_PREFERENCE | SSL_OP_NO_TICKET
 #ifdef SSL_OP_NO_RENEGOTIATION
@@ -99,7 +164,7 @@ static SSL_CTX *vix_ossl_config_new(const char *cert_path, const char *key_path,
 		goto fail;
 	}
 #endif
-	SSL_CTX_set_alpn_select_cb(ctx, vix_ossl_alpn_select, NULL);
+	SSL_CTX_set_alpn_select_cb(ctx, vix_ossl_alpn_select, c);
 	if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1) {
 		*err = 5;
 		goto fail;
@@ -113,22 +178,34 @@ static SSL_CTX *vix_ossl_config_new(const char *cert_path, const char *key_path,
 		goto fail;
 	}
 	ERR_clear_error();
-	return ctx;
+	return c;
 
 fail:
 	ERR_clear_error();
-	SSL_CTX_free(ctx);
+	if (c->ctx != NULL) {
+		SSL_CTX_free(c->ctx);
+		c->ctx = NULL;
+	}
+	free(c->alpn_protos);
+	free(c->alpn_storage);
+	free(c);
 	return NULL;
 }
 
-static void vix_ossl_config_free(SSL_CTX *ctx) {
-	if (ctx != NULL) {
-		SSL_CTX_free(ctx);
+static void vix_ossl_config_free(vix_ossl_config *c) {
+	if (c == NULL) {
+		return;
 	}
+	if (c->ctx != NULL) {
+		SSL_CTX_free(c->ctx);
+	}
+	free(c->alpn_protos);
+	free(c->alpn_storage);
+	free(c);
 }
 
-static SSL *vix_ossl_ssl_new(SSL_CTX *ctx, int fd) {
-	SSL *ssl = SSL_new(ctx);
+static SSL *vix_ossl_ssl_new(vix_ossl_config *c, int fd) {
+	SSL *ssl = SSL_new(c->ctx);
 	if (ssl == NULL) {
 		return NULL;
 	}
@@ -213,6 +290,25 @@ static int vix_ossl_has_pending(SSL *ssl) {
 	}
 #endif
 	return SSL_pending(ssl) > 0 ? 1 : 0;
+}
+
+static int vix_ossl_alpn_selected(SSL *ssl, char *buf, int cap) {
+	const unsigned char *data = NULL;
+	unsigned int len = 0;
+	if (ssl == NULL || buf == NULL || cap <= 0) {
+		return 0;
+	}
+	SSL_get0_alpn_selected(ssl, &data, &len);
+	if (data == NULL || len == 0) {
+		buf[0] = 0;
+		return 0;
+	}
+	if ((int)len >= cap) {
+		len = (unsigned int)(cap - 1);
+	}
+	memcpy(buf, data, len);
+	buf[len] = 0;
+	return (int)len;
 }
 
 static void vix_ossl_shutdown(SSL *ssl) {

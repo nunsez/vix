@@ -31,11 +31,12 @@ mut:
 
 // ProtocolFactory creates the protocol's per-worker state and per-connection
 // state. The transport calls `new_worker` once per event loop,
-// `new_connection` for every accepted connection and `refuse` for a connection
-// rejected by the connection limit.
+// `new_connection` for every accepted connection with the ALPN protocol the TLS
+// handshake selected (empty for plaintext and for a client that offered none)
+// and `refuse` for a connection rejected by the connection limit.
 pub interface ProtocolFactory {
 	new_worker(opts Options, body_buffer_max int) voidptr
-	new_connection(worker voidptr, mut c Connection) !Protocol
+	new_connection(worker voidptr, mut c Connection, alpn string) !Protocol
 	free_worker(worker voidptr)
 	refuse(fd int, opts Options)
 }

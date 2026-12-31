@@ -59,7 +59,7 @@ fn run_server(addr string) ! {
 		r.get('/', hello)!
 		r.get('/__rss', rss)!
 	})!
-	app.run(http1.new(addr: addr))!
+	app.run(http1.new(listen: wire.listen(addr)))!
 }
 
 fn execute(connections int) ! {

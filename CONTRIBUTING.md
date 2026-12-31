@@ -232,7 +232,7 @@ fn build(db &DB) !&vix.App {
 
 fn main() {
 	app := build(open_db())!
-	app.run(http1.new(addr: ':8080'))!
+	app.run(http1.new(listen: [socket_server.tcp('', 8080)]))!
 }
 ```
 

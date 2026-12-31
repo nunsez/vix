@@ -48,7 +48,7 @@ fn run() ! {
 	mut done := chan string{}
 	spawn fn [mut app, addr, done] () {
 		mut message := ''
-		app.run(http1.new(addr: addr)) or { message = err.msg() }
+		app.run(http1.new(listen: wire.listen(addr))) or { message = err.msg() }
 		done <- message
 	}()
 	wire.wait_listening(addr, 5 * time.second)!

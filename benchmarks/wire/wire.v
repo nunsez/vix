@@ -1,8 +1,10 @@
 module wire
 
 import net
+import strconv
 import strings
 import time
+import vix.socket_server
 
 // content_length_name is the header the client frames a response by.
 const content_length_name = 'content-length:'
@@ -25,6 +27,13 @@ pub struct Reply {
 pub:
 	status   int
 	body_len int
+}
+
+// listen parses a host:port benchmark address into a socket_server listener list.
+pub fn listen(addr string) []socket_server.Address {
+	host := addr.all_before_last(':')
+	port := int(strconv.parse_int(addr.all_after_last(':'), 10, 32) or { 0 })
+	return [socket_server.tcp(host, port)]
 }
 
 // dial opens a keep-alive connection to `addr` and bounds every read and write by

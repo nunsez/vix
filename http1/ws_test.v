@@ -4,6 +4,7 @@ import io
 import net
 import time
 import vix
+import vix.socket_server
 import vix.plugin.ws
 
 // The socket test of the hub seam: a handler detaches its connection and the
@@ -25,7 +26,7 @@ fn free_addr() !string {
 
 fn serve_ws(mut app vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(new(addr: addr)) or { message = err.msg() }
+	app.run(new(listen: socket_server.listen_for_test(addr))) or { message = err.msg() }
 	done <- message
 }
 

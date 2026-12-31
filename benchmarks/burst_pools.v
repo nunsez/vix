@@ -89,7 +89,7 @@ fn run_server(addr string, workers int) ! {
 		r.get('/bytes', bytes_route)!
 		r.get('/__rss', rss_route)!
 	})!
-	app.run(http1.new(addr: addr))!
+	app.run(http1.new(listen: wire.listen(addr)))!
 }
 
 fn execute(connections int, burst bool) ! {

@@ -18,10 +18,13 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 static int vix_socket_server_set_cloexec(int fd) {
@@ -173,6 +176,111 @@ static int vix_socket_server_listen(const char *host, int port, int backlog, int
 	return fd;
 }
 
+
+// vix_socket_server_listen_unix binds one AF_UNIX stream listener. The path
+// must not exist unless unlink_existing is set, and an existing non-socket is
+// never removed. On success the descriptor is non-blocking and close-on-exec.
+static int vix_socket_server_listen_unix(const char *path, int backlog, int unlink_existing, char *err, int err_cap) {
+	struct sockaddr_un addr;
+	struct stat st;
+	int fd = -1;
+	if (err != NULL && err_cap > 0) {
+		err[0] = 0;
+	}
+	if (path == NULL || path[0] == 0) {
+		vix_socket_server_write_error(err, err_cap, "unix socket path is required", EINVAL);
+		return -1;
+	}
+	if (strlen(path) >= sizeof(addr.sun_path)) {
+		vix_socket_server_write_error(err, err_cap, "unix socket path is too long", ENAMETOOLONG);
+		return -1;
+	}
+	if (lstat(path, &st) == 0) {
+		if (!unlink_existing) {
+			vix_socket_server_write_error(err, err_cap, "unix socket path already exists", EADDRINUSE);
+			return -1;
+		}
+		if (!S_ISSOCK(st.st_mode)) {
+			vix_socket_server_write_error(err, err_cap, "unix socket path exists and is not a socket", EEXIST);
+			return -1;
+		}
+		if (unlink(path) != 0) {
+			vix_socket_server_write_error(err, err_cap, "cannot unlink the existing unix socket", errno);
+			return -1;
+		}
+	} else if (errno != ENOENT) {
+		vix_socket_server_write_error(err, err_cap, "cannot inspect the unix socket path", errno);
+		return -1;
+	}
+	fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (fd < 0) {
+		vix_socket_server_write_error(err, err_cap, "cannot create the unix socket", errno);
+		return -1;
+	}
+	if (vix_socket_server_set_cloexec(fd) != 0 || vix_socket_server_set_nonblocking(fd) != 0) {
+		int saved = errno;
+		close(fd);
+		vix_socket_server_write_error(err, err_cap, "cannot configure the unix socket", saved);
+		return -1;
+	}
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	strcpy(addr.sun_path, path);
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		int saved = errno;
+		close(fd);
+		vix_socket_server_write_error(err, err_cap, "cannot bind the unix socket", saved);
+		return -1;
+	}
+	if (listen(fd, backlog) != 0) {
+		int saved = errno;
+		close(fd);
+		unlink(path);
+		vix_socket_server_write_error(err, err_cap, "cannot listen on the unix socket", saved);
+		return -1;
+	}
+	return fd;
+}
+
+// vix_socket_server_unlink removes a socket path the server created.
+static int vix_socket_server_unlink(const char *path) {
+	if (path == NULL || path[0] == 0) {
+		return 0;
+	}
+	return unlink(path);
+}
+
+// vix_socket_server_poll waits for readiness on a small set of listener
+// descriptors and writes the ready indexes into `ready`. A negative result is
+// an error (EINTR included); zero is a timeout.
+static int vix_socket_server_poll(int *fds, int count, int timeout_ms, int *ready, int ready_cap) {
+	struct pollfd pfds[64];
+	int i = 0;
+	int n = 0;
+	int r = 0;
+	if (count < 0 || count > 64 || ready_cap < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (i = 0; i < count; i++) {
+		pfds[i].fd = fds[i];
+		pfds[i].events = POLLIN;
+		pfds[i].revents = 0;
+	}
+	r = poll(pfds, (nfds_t)count, timeout_ms);
+	if (r <= 0) {
+		return r;
+	}
+	for (i = 0; i < count; i++) {
+		if ((pfds[i].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+			if (n < ready_cap) {
+				ready[n++] = i;
+			}
+		}
+	}
+	return n;
+}
+
 // vix_socket_server_accept accepts one connection from a listener. The accepted socket is
 // non-blocking and close-on-exec, TCP_NODELAY is set (and SO_NOSIGPIPE on macOS,
 // where send has no MSG_NOSIGNAL), and the peer IP literal is written to `ip`
@@ -218,11 +326,13 @@ static int vix_socket_server_accept(int listen_fd, char *ip, int ip_cap, int *ip
 	if (fd < 0) {
 		return -1;
 	}
-	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
-		int saved = errno;
-		close(fd);
-		errno = saved;
-		return -1;
+	if (peer.ss_family == AF_INET || peer.ss_family == AF_INET6) {
+		if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
+			int saved = errno;
+			close(fd);
+			errno = saved;
+			return -1;
+		}
 	}
 #if defined(__APPLE__)
 	if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0) {

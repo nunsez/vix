@@ -47,9 +47,6 @@ static const uint16_t vix_tls_groups[] = {
 	MBEDTLS_SSL_IANA_TLS_GROUP_NONE,
 };
 
-// Only HTTP/1.1 is supported; an empty or default ALPN offer resolves to this.
-static const char *vix_tls_alpn[] = {"http/1.1", NULL};
-
 typedef struct {
 	mbedtls_ssl_config conf;
 	mbedtls_x509_crt cert;
@@ -57,7 +54,54 @@ typedef struct {
 	mbedtls_entropy_context entropy;
 	mbedtls_ctr_drbg_context drbg;
 	int no_ktls;
+	char *alpn_storage;
+	char **alpn_protos;
+	int alpn_count;
 } vix_tls_config;
+
+// vix_tls_parse_alpn copies a newline-separated protocol list into an array
+// owned by the config. An empty list falls back to http/1.1.
+static int vix_tls_parse_alpn(vix_tls_config *c, const char *alpn) {
+	const char *src = (alpn != NULL && alpn[0] != 0) ? alpn : "http/1.1";
+	size_t len = strlen(src);
+	int count = 1;
+	int i = 0;
+	int index = 0;
+	char *p = NULL;
+	for (size_t j = 0; j < len; j++) {
+		if (src[j] == '\n') {
+			count++;
+		}
+	}
+	c->alpn_storage = (char *)malloc(len + 1);
+	if (c->alpn_storage == NULL) {
+		return -1;
+	}
+	memcpy(c->alpn_storage, src, len + 1);
+	c->alpn_protos = (char **)calloc((size_t)count + 1, sizeof(char *));
+	if (c->alpn_protos == NULL) {
+		free(c->alpn_storage);
+		c->alpn_storage = NULL;
+		return -1;
+	}
+	p = c->alpn_storage;
+	for (i = 0; i < count; i++) {
+		if (*p == 0) {
+			return -1;
+		}
+		c->alpn_protos[index++] = p;
+		char *nl = strchr(p, '\n');
+		if (nl != NULL) {
+			*nl = 0;
+			p = nl + 1;
+		} else {
+			break;
+		}
+	}
+	c->alpn_protos[index] = NULL;
+	c->alpn_count = index;
+	return index > 0 ? 0 : -1;
+}
 
 // vix_tls_rng is the config's RNG. A config belongs to one worker loop, so the
 // generator needs no lock; the certificate and key are read-only after startup.
@@ -83,7 +127,7 @@ static int vix_tls_init(void) {
 // server policy. It returns NULL on failure and writes an error code to *err:
 // 1 init, 2 rng seed, 3 defaults, 4 policy, 5 certificate, 6 key, 7 pair,
 // 8 own_cert, 9 alpn.
-static vix_tls_config *vix_tls_config_new(const char *cert_path, const char *key_path, int *err) {
+static vix_tls_config *vix_tls_config_new(const char *cert_path, const char *key_path, const char *alpn, int *err) {
 	vix_tls_config *c = (vix_tls_config *)calloc(1, sizeof(vix_tls_config));
 	if (c == NULL) {
 		*err = 3;
@@ -124,7 +168,11 @@ static vix_tls_config *vix_tls_config_new(const char *cert_path, const char *key
 #if defined(MBEDTLS_SSL_EARLY_DATA)
 	mbedtls_ssl_conf_early_data(&c->conf, MBEDTLS_SSL_EARLY_DATA_DISABLED);
 #endif
-	if (mbedtls_ssl_conf_alpn_protocols(&c->conf, vix_tls_alpn) != 0) {
+	if (vix_tls_parse_alpn(c, alpn) != 0) {
+		*err = 9;
+		goto fail;
+	}
+	if (mbedtls_ssl_conf_alpn_protocols(&c->conf, (const char *const *)c->alpn_protos) != 0) {
 		*err = 9;
 		goto fail;
 	}
@@ -152,6 +200,8 @@ fail:
 	mbedtls_pk_free(&c->key);
 	mbedtls_ctr_drbg_free(&c->drbg);
 	mbedtls_entropy_free(&c->entropy);
+	free(c->alpn_protos);
+	free(c->alpn_storage);
 	free(c);
 	return NULL;
 }
@@ -165,6 +215,8 @@ static void vix_tls_config_free(vix_tls_config *c) {
 	mbedtls_pk_free(&c->key);
 	mbedtls_ctr_drbg_free(&c->drbg);
 	mbedtls_entropy_free(&c->entropy);
+	free(c->alpn_protos);
+	free(c->alpn_storage);
 	vix_tls_wipe(c, sizeof(*c));
 	free(c);
 }
@@ -355,9 +407,19 @@ static int vix_tls_ssl_close_notify(mbedtls_ssl_context *ssl) {
 	return mbedtls_ssl_close_notify(ssl);
 }
 
-static int vix_tls_ssl_alpn_http11(mbedtls_ssl_context *ssl) {
+static int vix_tls_ssl_alpn_selected(mbedtls_ssl_context *ssl, char *buf, int cap) {
 	const char *p = mbedtls_ssl_get_alpn_protocol(ssl);
-	return p != NULL && strcmp(p, "http/1.1") == 0 ? 1 : 0;
+	size_t len = 0;
+	if (p == NULL || buf == NULL || cap <= 0) {
+		return 0;
+	}
+	len = strlen(p);
+	if ((int)len >= cap) {
+		len = (size_t)(cap - 1);
+	}
+	memcpy(buf, p, len);
+	buf[len] = 0;
+	return (int)len;
 }
 
 static int vix_tls_ssl_in_ctr(mbedtls_ssl_context *ssl, unsigned char out[8]) {

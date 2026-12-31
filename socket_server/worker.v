@@ -29,7 +29,8 @@ fn C.vix_tls_poll(fd int, write int, timeout_ms int) int
 const vix_socket_server_id_bit = u64(1) << 63
 const vix_socket_server_slot_shift = 43
 const vix_socket_server_slot_limit = u64(1) << 20
-const vix_socket_server_conn_mask = (u64(1) << vix_socket_server_slot_shift) - 1
+const vix_socket_server_listener_bit = u64(1) << 42
+const vix_socket_server_conn_mask = vix_socket_server_listener_bit - 1
 const vix_socket_server_slot_mask = (vix_socket_server_slot_limit - 1) << vix_socket_server_slot_shift
 
 // accept_batch is how many connections one listener event accepts before the
@@ -69,6 +70,17 @@ mut:
 	workers []&Worker
 }
 
+// WorkerListener is one listening socket owned by a worker loop. On Linux TCP
+// addresses get one SO_REUSEPORT listener per worker.
+struct WorkerListener {
+mut:
+	fd         int = -1
+	id         u64
+	registered bool
+	paused     bool
+	backoff    time.Duration
+}
+
 // A Worker is one event loop and the connections it serves. The loop is the
 // phase-9 hub, so a worker owns no backend and no timer heap of its own: it
 // registers each accepted descriptor with its watch callbacks and reads the clock
@@ -76,10 +88,10 @@ mut:
 struct Worker {
 mut:
 	srv &Server
-	// state is the transport state of the loop this worker serves, and
-	// listener_id is the worker's registration id on that loop.
-	state       &LoopState = unsafe { nil }
-	listener_id u64
+	// state is the transport state of the loop this worker serves, and base_id
+	// is the worker's registration id prefix on that loop.
+	state   &LoopState = unsafe { nil }
+	base_id u64
 	// tls is this worker's TLS configuration, nil when TLS is disabled. It is
 	// created before the loop starts and freed after the loop stops, so the
 	// handshake path owns the RNG and the certificate without a lock.
@@ -101,14 +113,11 @@ mut:
 	// that a later connection reused an earlier one.
 	made    int
 	stopped u64
-	// listener_fd is the listening socket this worker accepts from on Linux,
-	// where every worker has its own SO_REUSEPORT socket. It stays -1 on a
-	// platform whose accept loop hands connections to the workers through
+	// listeners are the TCP listening sockets this worker accepts from on Linux,
+	// where every worker has its own SO_REUSEPORT sockets. The slice is empty on
+	// a platform whose accept loop hands connections to the workers through
 	// `incoming`.
-	listener_fd         int = -1
-	listener_registered bool
-	listener_paused     bool
-	accept_backoff      time.Duration
+	listeners []WorkerListener
 	// incoming is the fallback handoff for a platform whose SO_REUSEPORT does not
 	// balance connections: the accept thread appends accepted descriptors and
 	// posts one persistent wake closure, and the loop drains the queue. On Linux
@@ -681,7 +690,7 @@ fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 		w.owned_loop = false
 	}
 	if srv.opts.tls_cert != '' {
-		w.tls = new_tls_config(srv.opts.tls_cert, srv.opts.tls_key) or {
+		w.tls = new_tls_config(srv.opts.tls_cert, srv.opts.tls_key, srv.opts.alpn) or {
 			if w.owned_loop {
 				w.loop.close()
 			}
@@ -707,12 +716,10 @@ fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 		return error('${err_prefix}too many listeners on one loop')
 	}
 	w.state = state
-	w.listener_id = vix_socket_server_id_bit | (u64(state.workers.len) << vix_socket_server_slot_shift)
+	w.base_id = vix_socket_server_id_bit | (u64(state.workers.len) << vix_socket_server_slot_shift)
 	state.workers << w
-	$if !linux {
-		w.wake_attach = fn [w] (mut h hub.Hub) {
-			w.drain_incoming(mut h)
-		}
+	w.wake_attach = fn [w] (mut h hub.Hub) {
+		w.drain_incoming(mut h)
 	}
 	return w
 }
@@ -793,21 +800,21 @@ fn worker_on_timeout(mut h hub.Hub, id u64) {
 
 // worker_on_listener accepts a batch of connections on the worker's own loop.
 fn worker_on_listener(mut h hub.Hub, id u64) {
-	if id & vix_socket_server_conn_mask != 0 {
+	if id & vix_socket_server_listener_bit == 0 {
 		return
 	}
 	w := worker_of(h, id) or { return }
-	w.on_listener(mut h)
+	w.on_listener(mut h, int(id & vix_socket_server_conn_mask))
 }
 
 // worker_on_listener_retry re-arms a listener that was paused after a failed
 // accept. The backoff is a timer on the loop, never a sleep on its thread.
 fn worker_on_listener_retry(mut h hub.Hub, id u64) {
-	if id & vix_socket_server_conn_mask != 0 {
+	if id & vix_socket_server_listener_bit == 0 {
 		return
 	}
 	w := worker_of(h, id) or { return }
-	w.on_listener_retry(mut h)
+	w.on_listener_retry(mut h, int(id & vix_socket_server_conn_mask))
 }
 
 // run drives the loop until the worker is told to stop.
@@ -840,79 +847,99 @@ fn new_tcp_conn(fd int) &net.TcpConn {
 	return conn
 }
 
-fn (mut w Worker) on_listener(mut h hub.Hub) {
-	if w.listener_fd < 0 {
+fn (mut w Worker) on_listener(mut h hub.Hub, index int) {
+	if index < 0 || index >= w.listeners.len {
 		return
 	}
 	if stdatomic.load_u64(&w.srv.stopping) != 0 {
-		w.close_listener(mut h)
+		w.close_listener(mut h, index)
+		return
+	}
+	fd := w.listeners[index].fd
+	if fd < 0 {
 		return
 	}
 	for _ in 0 .. accept_batch {
 		mut ip_buf := [64]u8{}
 		mut ip_len := 0
-		fd := accept_fd(w.listener_fd, &ip_buf[0], 64, &ip_len)
-		if fd < 0 {
+		conn_fd := accept_fd(fd, &ip_buf[0], 64, &ip_len)
+		if conn_fd < 0 {
 			code := C.errno
 			if code == C.EINTR {
 				continue
 			}
 			if code == C.EAGAIN || code == C.EWOULDBLOCK {
-				w.accept_backoff = 0
+				w.listeners[index].backoff = 0
 				return
 			}
-			w.accept_backoff = next_accept_backoff(w.accept_backoff)
-			w.pause_listener(mut h)
+			w.listeners[index].backoff = next_accept_backoff(w.listeners[index].backoff)
+			w.pause_listener(mut h, index)
 			return
 		}
-		w.accept_backoff = 0
+		w.listeners[index].backoff = 0
 		if !w.srv.reserve_conn() {
-			w.srv.factory.refuse(fd, w.srv.opts)
+			w.srv.factory.refuse(conn_fd, w.srv.opts)
 			continue
 		}
-		w.attach_fd(mut h, fd, ip_buf, ip_len) or {}
+		w.attach_fd(mut h, conn_fd, ip_buf, ip_len) or {}
 	}
 }
 
 // pause_listener removes the listener's read interest and schedules a retry
 // after the current backoff. The timer reuses the listener's registration id,
 // which is not a connection id.
-fn (mut w Worker) pause_listener(mut h hub.Hub) {
-	if w.listener_paused {
+fn (mut w Worker) pause_listener(mut h hub.Hub, index int) {
+	if index < 0 || index >= w.listeners.len || w.listeners[index].paused {
 		return
 	}
-	w.listener_paused = true
-	h.set_interest(w.listener_id, false, false) or {}
-	h.add_timer(w.listener_id, h.now() + hub.duration_ns(w.accept_backoff), worker_on_listener_retry)
+	w.listeners[index].paused = true
+	id := w.listeners[index].id
+	h.set_interest(id, false, false) or {}
+	h.add_timer(id, h.now() + hub.duration_ns(w.listeners[index].backoff), worker_on_listener_retry)
 }
 
 // on_listener_retry re-arms the listener and tries again; another transient
 // failure pauses it again with the next backoff.
-fn (mut w Worker) on_listener_retry(mut h hub.Hub) {
-	w.listener_paused = false
-	h.set_interest(w.listener_id, true, false) or {
-		w.pause_listener(mut h)
+fn (mut w Worker) on_listener_retry(mut h hub.Hub, index int) {
+	if index < 0 || index >= w.listeners.len {
 		return
 	}
-	w.on_listener(mut h)
+	w.listeners[index].paused = false
+	id := w.listeners[index].id
+	h.set_interest(id, true, false) or {
+		w.pause_listener(mut h, index)
+		return
+	}
+	w.on_listener(mut h, index)
 }
 
-// close_listener closes this worker's listener from the loop thread, or from the
-// server thread while the loop has not started. Unwatching first keeps the
-// backend from referring to a closed descriptor.
-fn (mut w Worker) close_listener(mut h hub.Hub) {
-	if w.listener_fd < 0 {
+// close_listener closes one of this worker's listeners from the loop thread, or
+// from the server thread while the loop has not started. Unwatching first keeps
+// the backend from referring to a closed descriptor.
+fn (mut w Worker) close_listener(mut h hub.Hub, index int) {
+	if index < 0 || index >= w.listeners.len {
 		return
 	}
-	h.remove_timer(w.listener_id)
-	if w.listener_registered {
-		h.unwatch(w.listener_id) or {}
-		w.listener_registered = false
+	if w.listeners[index].fd < 0 {
+		return
 	}
-	fd := w.listener_fd
-	w.listener_fd = -1
-	w.listener_paused = false
+	id := w.listeners[index].id
+	h.remove_timer(id)
+	if w.listeners[index].registered {
+		h.unwatch(id) or {}
+		w.listeners[index].registered = false
+	}
+	fd := w.listeners[index].fd
+	w.listeners[index].fd = -1
+	w.listeners[index].paused = false
 	close_fd(fd)
+}
+
+// close_listeners closes every listener this worker owns.
+fn (mut w Worker) close_listeners(mut h hub.Hub) {
+	for i in 0 .. w.listeners.len {
+		w.close_listener(mut h, i)
+	}
 }
 
 // attach_fd registers an accepted descriptor with this worker's loop and arms
@@ -930,7 +957,7 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	} else {
 		reset_tcp_conn(mut conn, fd)
 	}
-	c.id = w.listener_id | w.next_id
+	c.id = w.base_id | w.next_id
 	w.next_id++
 	c.fd = fd
 	c.last = h.now()
@@ -962,7 +989,7 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	c.vconn.released = 0
 	stdatomic.store_u64(&c.vconn.closing, 0)
 	stdatomic.store_u64(&c.vconn.tls_live, if isnil(c.tls) { 0 } else { 1 })
-	c.proto = w.srv.factory.new_connection(w.proto_worker, mut c) or {
+	c.proto = w.srv.factory.new_connection(w.proto_worker, mut c, c.negotiated_alpn()) or {
 		free_loop_tls(mut c)
 		conn.close() or {}
 		w.recycle(mut c)
@@ -986,6 +1013,15 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 		w.srv.opts.idle_timeout
 	}
 	h.add_timer(c.id, c.last + hub.duration_ns(timeout), worker_on_timeout)
+}
+
+// negotiated_alpn returns the ALPN protocol selected by the TLS handshake, or an
+// empty string for plaintext and for a client that offered no ALPN.
+fn (c &Connection) negotiated_alpn() string {
+	if isnil(c.tls) {
+		return ''
+	}
+	return c.tls.negotiated_alpn()
 }
 
 // new_conn allocates a connection object. Its read and output buffers are leased
@@ -1478,7 +1514,7 @@ fn (mut w Worker) take(mut h hub.Hub, mut c Connection, close bool) {
 // posted has already answered. A shared loop is stopped by the application after
 // every server has drained, so one server does not stop it under another.
 fn (mut w Worker) close_all(mut h hub.Hub) {
-	w.close_listener(mut h)
+	w.close_listeners(mut h)
 	ids := w.conns.keys()
 	for id in ids {
 		mut c := w.conns[id] or { continue }

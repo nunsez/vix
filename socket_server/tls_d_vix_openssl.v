@@ -31,7 +31,7 @@ mut:
 	wlen           int
 }
 
-fn C.vix_ossl_config_new(cert &char, key &char, err &int) voidptr
+fn C.vix_ossl_config_new(cert &char, key &char, alpn &char, err &int) voidptr
 fn C.vix_ossl_config_free(ctx voidptr)
 fn C.vix_ossl_ssl_new(ctx voidptr, fd int) voidptr
 fn C.vix_ossl_ssl_free(ssl voidptr)
@@ -40,10 +40,12 @@ fn C.vix_ossl_read(ssl voidptr, buf &u8, len u64) int
 fn C.vix_ossl_write(ssl voidptr, buf &u8, len u64) int
 fn C.vix_ossl_has_pending(ssl voidptr) int
 fn C.vix_ossl_shutdown(ssl voidptr)
+fn C.vix_ossl_alpn_selected(ssl voidptr, buf &char, cap int) int
 
-fn new_tls_config(cert_path string, key_path string) !&TlsConfig {
+fn new_tls_config(cert_path string, key_path string, alpn []string) !&TlsConfig {
 	mut err := 0
-	raw := C.vix_ossl_config_new(&char(cert_path.str), &char(key_path.str), &err)
+	alpn_list := if alpn.len > 0 { alpn.join('\n') } else { 'http/1.1' }
+	raw := C.vix_ossl_config_new(&char(cert_path.str), &char(key_path.str), &char(alpn_list.str), &err)
 	if isnil(raw) {
 		return error('${err_prefix}${tls_config_error(err, cert_path, key_path)}')
 	}
@@ -102,6 +104,18 @@ fn (mut t TlsConn) handshake_step() TlsHs {
 	}
 	t.handshaking = false
 	return .failed
+}
+
+fn (t &TlsConn) negotiated_alpn() string {
+	if t.closed || isnil(t.ossl) {
+		return ''
+	}
+	mut buf := [256]u8{}
+	n := C.vix_ossl_alpn_selected(t.ossl, &char(&buf[0]), 256)
+	if n <= 0 {
+		return ''
+	}
+	return unsafe { buf[..n].bytestr() }
 }
 
 fn (t &TlsConn) has_pending() bool {

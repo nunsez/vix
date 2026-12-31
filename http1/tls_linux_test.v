@@ -65,11 +65,10 @@ fn tls_linux_request(addr string, path string) !string {
 fn tls_linux_round_trip() ! {
 	app := tls_linux_app()!
 	opts := socket_server.Options{
-		addr:     tls_linux_addr()!
+		listen:   socket_server.listen_for_test(tls_linux_addr()!)
 		tls_cert: tls_linux_cert
 		tls_key:  tls_linux_key
 	}
-	addr := opts.addr
 	mut s := new_server(opts.resolved())
 	app_opts := vix.Options{
 		shutdown_timeout: 2 * time.second
@@ -92,6 +91,7 @@ fn tls_linux_round_trip() ! {
 		}
 		time.sleep(time.millisecond)
 	}
+	addr := s.bound_addr()
 	hello := tls_linux_request(addr, '/hello')!
 	assert hello.contains('hello linux tls'), hello
 	big := tls_linux_request(addr, '/big')!
@@ -192,11 +192,10 @@ fn test_linux_ktls_tls13_key_update_rekey() ! {
 	}
 	app := tls_linux_app()!
 	opts := socket_server.Options{
-		addr:     tls_linux_addr()!
+		listen:   socket_server.listen_for_test(tls_linux_addr()!)
 		tls_cert: tls_linux_cert
 		tls_key:  tls_linux_key
 	}
-	addr := opts.addr
 	mut s := new_server(opts.resolved())
 	app_opts := vix.Options{
 		shutdown_timeout: 2 * time.second
@@ -219,6 +218,7 @@ fn test_linux_ktls_tls13_key_update_rekey() ! {
 		}
 		time.sleep(time.millisecond)
 	}
+	addr := s.bound_addr()
 	rx_before := tls_linux_stat('TlsRxRekeyOk')
 	tx_before := tls_linux_stat('TlsTxRekeyOk')
 	rx_err_before := tls_linux_stat('TlsRxRekeyError')

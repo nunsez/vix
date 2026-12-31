@@ -59,7 +59,7 @@ mut:
 	updates    int
 }
 
-fn C.vix_tls_config_new(cert &char, key &char, err &int) &C.vix_tls_config
+fn C.vix_tls_config_new(cert &char, key &char, alpn &char, err &int) &C.vix_tls_config
 fn C.vix_tls_config_free(c &C.vix_tls_config)
 fn C.vix_tls_config_no_ktls(c &C.vix_tls_config) int
 fn C.vix_tls_config_set_no_ktls(c &C.vix_tls_config)
@@ -70,7 +70,7 @@ fn C.vix_tls_ssl_handshake(ssl &C.mbedtls_ssl_context) int
 fn C.vix_tls_ssl_read(ssl &C.mbedtls_ssl_context, buf &u8, len u64) int
 fn C.vix_tls_ssl_write(ssl &C.mbedtls_ssl_context, buf &u8, len u64) int
 fn C.vix_tls_ssl_close_notify(ssl &C.mbedtls_ssl_context) int
-fn C.vix_tls_ssl_alpn_http11(ssl &C.mbedtls_ssl_context) int
+fn C.vix_tls_ssl_alpn_selected(ssl &C.mbedtls_ssl_context, buf &char, cap int) int
 fn C.vix_tls_bio_init(b &C.vix_bio, fd int, buf &u8, cap u64)
 fn C.vix_tls_bind_bio(ssl &C.mbedtls_ssl_context, b &C.vix_bio)
 fn C.vix_tls_bio_readable(b &C.vix_bio)
@@ -81,12 +81,13 @@ fn C.vix_tls_wipe_secrets(s &C.vix_tls_secrets)
 fn C.vix_tls_check_pending(ssl &C.mbedtls_ssl_context) int
 fn C.vix_tls_version_is13(ssl &C.mbedtls_ssl_context) int
 
-fn new_tls_config(cert_path string, key_path string) !&TlsConfig {
+fn new_tls_config(cert_path string, key_path string, alpn []string) !&TlsConfig {
 	// Keep net.mbedtls linked: it supplies the bundled mbedTLS objects and the
 	// C types declared there.
 	_ = mbedtls.SSLConnectConfig{}
 	mut err := 0
-	raw := C.vix_tls_config_new(&char(cert_path.str), &char(key_path.str), &err)
+	alpn_list := if alpn.len > 0 { alpn.join('\n') } else { 'http/1.1' }
+	raw := C.vix_tls_config_new(&char(cert_path.str), &char(key_path.str), &char(alpn_list.str), &err)
 	if isnil(raw) {
 		return error('${err_prefix}${tls_config_error(err, cert_path, key_path)}')
 	}
@@ -176,6 +177,18 @@ fn (mut t TlsConn) fallback_after_handshake() {
 		t.inbuf = []u8{len: t.read_ahead}
 	}
 	C.vix_tls_bio_set_buf(&t.bio, t.inbuf.data, u64(t.inbuf.len))
+}
+
+fn (t &TlsConn) negotiated_alpn() string {
+	if t.closed || !t.ssl_ready {
+		return ''
+	}
+	mut buf := [256]u8{}
+	n := C.vix_tls_ssl_alpn_selected(&t.ssl, &char(&buf[0]), 256)
+	if n <= 0 {
+		return ''
+	}
+	return unsafe { buf[..n].bytestr() }
 }
 
 fn (t &TlsConn) has_pending() bool {

@@ -506,5 +506,5 @@ fn run_server(addr string, cfg BenchConfig) ! {
 	spec25 := page_spec(target_25k)
 	spec100 := page_spec(target_100k)
 	mut app := build(spec25, spec100, cfg)!
-	app.run(http1.new(addr: addr))!
+	app.run(http1.new(listen: wire.listen(addr)))!
 }

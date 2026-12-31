@@ -1,5 +1,7 @@
 module socket_server
 
+#include <errno.h>
+
 import hub
 import sync
 import sync.stdatomic
@@ -25,7 +27,7 @@ const listen_backlog = 4096
 const accept_backoff_max = 100 * time.millisecond
 
 // Options is the transport's configuration. It carries only what the transport
-// decides: the listener address, the buffers it owns, how many connections it
+// decides: the listener addresses, the buffers it owns, how many connections it
 // serves at once, how long it waits and the TLS certificate pair. The deployment
 // settings — the workers, the limits and the shutdown timeout — belong to the
 // application and reach the transport through `App.run`, so there is one source
@@ -51,14 +53,17 @@ pub mut:
 	max_conns      int
 	idle_timeout   time.Duration
 	header_timeout time.Duration
-	// addr is the listener address, for example `:8080` or `127.0.0.1:8080`.
-	// It is required; `App.listen` is for adapters that read the application's
-	// address.
-	addr string
+	// listen is the list of listener addresses; at least one is required.
+	listen []Address
 	// tls_cert is the PEM certificate chain path. Empty disables TLS.
 	tls_cert string
 	// tls_key is the PEM private key path. Required when tls_cert is set.
 	tls_key string
+	// alpn is the ALPN protocol preference list offered by a TLS listener. Empty
+	// defaults to http/1.1.
+	alpn []string
+	// unlink_existing removes a stale Unix socket at the path before binding.
+	unlink_existing bool
 }
 
 // resolved returns `o` with every unset field replaced by its default.
@@ -79,20 +84,42 @@ fn (o Options) resolved() Options {
 	if r.header_timeout <= 0 {
 		r.header_timeout = default_header_timeout
 	}
+	if r.alpn.len == 0 {
+		r.alpn = ['http/1.1']
+	}
 	return r
 }
 
-// validate_opts checks the listener address and the TLS pair before a listener
+// validate_opts checks the listener addresses and the TLS pair before a listener
 // is bound.
 fn validate_opts(opts Options) ! {
-	if opts.addr == '' {
-		return error('${err_prefix}Options.addr is required; pass it to http1.new')
+	if opts.listen.len == 0 {
+		return error('${err_prefix}Options.listen is required; pass at least one address to http1.new')
+	}
+	for addr in opts.listen {
+		match addr {
+			Tcp {
+				if addr.port < 0 || addr.port > 65535 {
+					return error('${err_prefix}Options.listen has an invalid TCP port ${addr.port}')
+				}
+			}
+			Unix {
+				if addr.path == '' {
+					return error('${err_prefix}Options.listen has an empty Unix socket path')
+				}
+			}
+		}
 	}
 	if (opts.tls_cert == '') != (opts.tls_key == '') {
 		if opts.tls_cert == '' {
 			return error('${err_prefix}Options.tls_key requires Options.tls_cert')
 		}
 		return error('${err_prefix}Options.tls_cert requires Options.tls_key')
+	}
+	for proto in opts.alpn {
+		if proto.len == 0 || proto.len > 255 {
+			return error('${err_prefix}Options.alpn contains an invalid protocol name')
+		}
 	}
 }
 
@@ -117,6 +144,17 @@ pub fn new_server(opts Options, factory ProtocolFactory) &Server {
 // adapter contract's. On Linux the loops accept from the listeners they watch and
 // `run` waits for shutdown; on a platform without balanced SO_REUSEPORT `run`
 // keeps the dedicated accept loop. `shutdown` closes the listeners.
+// SharedListener is one listener the server's shared accept loop polls. Unix
+// listeners and TCP listeners on platforms without balanced SO_REUSEPORT live
+// here; Linux TCP listeners belong to the workers instead.
+struct SharedListener {
+mut:
+	addr      Address
+	fd        int = -1
+	bound     string
+	unix_path string
+}
+
 // Server is the socket transport driven by `App.run`. It owns listeners, worker
 // loops, TLS sessions, buffers and connection lifecycle; the protocol factory
 // owns HTTP framing and request handling.
@@ -133,10 +171,10 @@ mut:
 	// prepare has bound them and empty before that.
 	bound    string
 	stopping u64
-	// listener_fd is the fallback accept loop's blocking listener on a platform
-	// whose SO_REUSEPORT does not balance connections. On Linux it stays -1 and
-	// every worker owns its own listener.
-	listener_fd int = -1
+	// shared_listeners are the listeners the shared accept loop polls: Unix
+	// listeners on every platform and TCP listeners on a platform whose
+	// SO_REUSEPORT does not balance connections.
+	shared_listeners []SharedListener
 	// workers are the event loops, each on its own thread, and each owning the
 	// connections it accepted. A connection is handed to one of them and never
 	// moves, so its state is touched by one thread.
@@ -213,7 +251,6 @@ pub fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 		s.mu.unlock()
 		return err
 	}
-	addr := s.opts.addr
 	s.app = app
 	s.limits = opts.limits
 	s.body_buffer_max = opts.body_buffer_max
@@ -255,59 +292,100 @@ pub fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 		return err
 	}
 	// Bind after the TLS configurations loaded, so a bad certificate or key is
-	// reported before a port is taken. On Linux every worker gets its own
-	// SO_REUSEPORT listener, so the kernel spreads connections across loops with
-	// no shared socket lock. A platform whose SO_REUSEPORT does not balance
-	// connections (macOS) keeps the dedicated accept loop and hands accepted
-	// sockets to the workers' queues; the loops do not watch the listener there.
-	$if linux {
-		reuse_port := count > 1
-		mut bind_addr := addr
-		for mut w in s.workers {
-			fd, bound := listen_socket(bind_addr, reuse_port) or {
-				s.mu.unlock()
-				s.close_prepared_workers()
-				return err
+	// reported before a port is taken. On Linux every TCP address gets one
+	// SO_REUSEPORT listener per worker, so the kernel spreads connections across
+	// loops with no shared socket lock. Unix listeners and TCP listeners on a
+	// platform whose SO_REUSEPORT does not balance connections use the shared
+	// accept loop and hand accepted sockets to the workers' queues.
+	for addr in s.opts.listen {
+		match addr {
+			Tcp {
+				$if linux {
+					reuse_port := count > 1
+					mut bind_addr := addr
+					mut bound_addr := ''
+					for wi in 0 .. s.workers.len {
+						fd, bound := listen_socket(bind_addr, reuse_port) or {
+							s.mu.unlock()
+							s.close_prepared_workers()
+							return err
+						}
+						if bound_addr == '' {
+							bound_addr = bound
+							if reuse_port {
+								host, port := split_addr(bound) or {
+									close_fd(fd)
+									s.mu.unlock()
+									s.close_prepared_workers()
+									return err
+								}
+								bind_addr = Tcp{
+									host: host
+									port: port
+								}
+							}
+						}
+						mut w := s.workers[wi]
+						idx := w.listeners.len
+						w.listeners << WorkerListener{
+							fd: fd
+							id: w.base_id | vix_socket_server_listener_bit | u64(idx)
+						}
+					}
+					if s.bound == '' {
+						s.bound = bound_addr
+					}
+				} $else {
+					fd, bound := listen_socket(addr, false) or {
+						s.mu.unlock()
+						s.close_prepared_workers()
+						return err
+					}
+					s.shared_listeners << SharedListener{
+						addr:  addr
+						fd:    fd
+						bound: bound
+					}
+					if s.bound == '' {
+						s.bound = bound
+					}
+				}
 			}
-			w.listener_fd = fd
-			if s.bound == '' {
-				s.bound = bound
-				// Every worker must bind the same resolved address and port.
-				if reuse_port {
-					bind_addr = bound
+			Unix {
+				fd := listen_unix(addr.path, s.opts.unlink_existing) or {
+					s.mu.unlock()
+					s.close_prepared_workers()
+					return err
+				}
+				s.shared_listeners << SharedListener{
+					addr:      addr
+					fd:        fd
+					bound:     addr.path
+					unix_path: addr.path
+				}
+				if s.bound == '' {
+					s.bound = addr.path
 				}
 			}
 		}
-		// Register the listeners while the loops are still idle: a shared loop is
-		// not running yet and an owned loop starts in run.
+	}
+	// Register the worker listeners while the loops are still idle: a shared loop
+	// is not running yet and an owned loop starts in run.
+	$if linux {
 		for mut w in s.workers {
-			w.loop.watch(hub.Watch{
-				id:      w.listener_id
-				fd:      w.listener_fd
-				read:    true
-				on_read: worker_on_listener
-			}) or {
-				s.mu.unlock()
-				s.close_prepared_workers()
-				return err
+			for mut l in w.listeners {
+				w.loop.watch(hub.Watch{
+					id:      l.id
+					fd:      l.fd
+					read:    true
+					on_read: worker_on_listener
+				}) or {
+					s.mu.unlock()
+					s.close_prepared_workers()
+					return err
+				}
+				l.registered = true
 			}
-			w.listener_registered = true
-		}
-	} $else {
-		fd, bound := listen_socket(addr, false) or {
-			s.mu.unlock()
-			s.close_prepared_workers()
-			return err
-		}
-		set_listener_blocking(fd) or {
-			close_fd(fd)
-			s.mu.unlock()
-			s.close_prepared_workers()
-			return err
-		}
-		s.listener_fd = fd
-		if s.bound == '' {
-			s.bound = bound
 		}
 	}
 	s.prepared = true
@@ -318,11 +396,9 @@ pub fn (mut s Server) prepare(app &vix.App, opts vix.Options) ! {
 // started them. Shared loops belong to the application's hub and are left
 // untouched; their listener watches are removed before the sockets close.
 fn (mut s Server) close_prepared_workers() {
-	s.close_server_listener()
-	for w in s.workers {
-		if w.listener_fd >= 0 {
-			w.close_listener(mut w.loop)
-		}
+	s.close_shared_listeners()
+	for mut w in s.workers {
+		w.close_listeners(mut w.loop)
 		if w.owned_loop {
 			w.loop.close()
 		}
@@ -332,17 +408,22 @@ fn (mut s Server) close_prepared_workers() {
 	s.bound = ''
 }
 
-// close_server_listener closes the fallback accept loop's listener, if one was
-// bound. It takes the descriptor under the lock so shutdown and a failed prepare
-// cannot close it twice.
-fn (mut s Server) close_server_listener() {
+// close_shared_listeners closes the shared accept loop's listeners and removes
+// the Unix socket paths this server created. It is idempotent.
+fn (mut s Server) close_shared_listeners() {
 	s.mu.lock()
-	fd := s.listener_fd
-	s.listener_fd = -1
-	s.mu.unlock()
-	if fd >= 0 {
-		close_fd(fd)
+	for mut l in s.shared_listeners {
+		if l.fd >= 0 {
+			fd := l.fd
+			l.fd = -1
+			close_fd(fd)
+		}
+		if l.unix_path != '' {
+			unlink_socket(l.unix_path)
+			l.unix_path = ''
+		}
 	}
+	s.mu.unlock()
 }
 
 // run starts the transport loops and serves until shutdown.
@@ -370,59 +451,96 @@ pub fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	for w in s.workers {
 		workers << w
 	}
+	has_shared := s.shared_listeners.len > 0
 	s.mu.unlock()
 	for w in workers {
 		if w.owned_loop {
 			spawn w.run()
 		}
 	}
+	if has_shared {
+		spawn s.accept_shared(workers)
+	}
 	defer {
 		s.mu.lock()
 		s.running = false
 		s.mu.unlock()
 	}
-	$if linux {
-		// The listeners are watched by the loops themselves, so run has no accept
-		// loop to unblock: it waits for shutdown to announce that accepting stopped.
+	// The listeners are watched by the loops or the shared accept thread, so run
+	// waits for shutdown to announce that accepting stopped.
+	s.mu.lock()
+	for stdatomic.load_u64(&s.stopping) == 0 {
+		s.stop_cond.wait()
+	}
+	s.mu.unlock()
+}
+
+// accept_shared polls the shared listeners and hands accepted connections to the
+// workers in turn. It runs on its own thread while the loops serve; a non-blocking
+// accept never stalls a loop, and the poll timeout lets shutdown stop it without
+// closing a descriptor underneath a syscall.
+fn (mut s Server) accept_shared(workers []&Worker) {
+	mut fds := []int{len: s.shared_listeners.len}
+	mut ready := []int{len: s.shared_listeners.len}
+	mut next := 0
+	for {
+		if stdatomic.load_u64(&s.stopping) != 0 {
+			return
+		}
 		s.mu.lock()
-		for stdatomic.load_u64(&s.stopping) == 0 {
-			s.stop_cond.wait()
+		count := s.shared_listeners.len
+		if count == 0 {
+			s.mu.unlock()
+			return
+		}
+		for i in 0 .. count {
+			fds[i] = s.shared_listeners[i].fd
 		}
 		s.mu.unlock()
-	} $else {
-		// The fallback accept loop runs on this thread and hands each connection
-		// to a worker in turn. Shutdown closes the listener to unblock accept.
-		listener_fd := s.listener_fd
-		mut next := 0
-		mut backoff := time.Duration(0)
-		for {
-			if stdatomic.load_u64(&s.stopping) != 0 {
-				return
+		rc := poll_listeners(fds[..count], 100, ready)
+		if stdatomic.load_u64(&s.stopping) != 0 {
+			return
+		}
+		if rc <= 0 {
+			if rc < 0 {
+				time.sleep(time.millisecond)
 			}
-			mut ip_buf := [64]u8{}
-			mut ip_len := 0
-			fd := accept_fd(listener_fd, &ip_buf[0], 64, &ip_len)
-			if fd < 0 {
-				if C.errno == C.EINTR {
-					continue
-				}
-				if stdatomic.load_u64(&s.stopping) != 0 {
-					return
-				}
-				backoff = next_accept_backoff(backoff)
-				time.sleep(backoff)
+			continue
+		}
+		for j in 0 .. rc {
+			idx := ready[j]
+			if idx < 0 || idx >= count {
 				continue
 			}
-			backoff = 0
-			if !s.reserve_conn() {
-				s.factory.refuse(fd, s.opts)
-				continue
-			}
-			w := workers[next % workers.len]
-			next++
-			w.enqueue_conn(fd, ip_buf, ip_len)
+			next += s.accept_shared_batch(fds[idx], workers, next)
 		}
 	}
+}
+
+// accept_shared_batch drains one shared listener up to the batch limit and
+// returns how many connections it queued.
+fn (mut s Server) accept_shared_batch(fd int, workers []&Worker, next int) int {
+	mut accepted := 0
+	for _ in 0 .. accept_batch {
+		mut ip_buf := [64]u8{}
+		mut ip_len := 0
+		conn_fd := accept_fd(fd, &ip_buf[0], 64, &ip_len)
+		if conn_fd < 0 {
+			code := C.errno
+			if code == C.EINTR {
+				continue
+			}
+			return accepted
+		}
+		if !s.reserve_conn() {
+			s.factory.refuse(conn_fd, s.opts)
+			continue
+		}
+		w := workers[(next + accepted) % workers.len]
+		accepted++
+		w.enqueue_conn(conn_fd, ip_buf, ip_len)
+	}
+	return accepted
 }
 
 // stop_workers stops the loops a failed start already launched and waits for
@@ -476,11 +594,9 @@ pub fn (mut s Server) shutdown(timeout time.Duration) ! {
 			s.stop_cond.broadcast()
 		}
 		s.mu.unlock()
-		s.close_server_listener()
-		for w in workers {
-			if w.listener_fd >= 0 {
-				w.close_listener(mut w.loop)
-			}
+		s.close_shared_listeners()
+		for mut w in workers {
+			w.close_listeners(mut w.loop)
 			if w.owned_loop {
 				w.loop.close()
 			}
@@ -494,7 +610,7 @@ pub fn (mut s Server) shutdown(timeout time.Duration) ! {
 		s.stop_cond.broadcast()
 	}
 	s.mu.unlock()
-	s.close_server_listener()
+	s.close_shared_listeners()
 	if post {
 		for w in workers {
 			w.loop.post(fn [w] (mut h hub.Hub) {

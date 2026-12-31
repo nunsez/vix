@@ -1,9 +1,18 @@
 module socket_server
 
+import strconv
 import sync.stdatomic
 import time
 
 $if test {
+	// listen_for_test builds a one-address listener list from a host:port string,
+	// so tests that already speak addresses stay readable.
+	pub fn listen_for_test(addr string) []Address {
+		host := addr.all_before_last(':')
+		port := int(strconv.parse_int(addr.all_after_last(':'), 10, 32) or { return []Address{} })
+		return [tcp(host, port)]
+	}
+
 	struct TestFactory {}
 
 	fn (f TestFactory) new_worker(opts Options, body_buffer_max int) voidptr {
@@ -12,9 +21,10 @@ $if test {
 		return unsafe { nil }
 	}
 
-	fn (f TestFactory) new_connection(worker voidptr, mut c Connection) !Protocol {
+	fn (f TestFactory) new_connection(worker voidptr, mut c Connection, alpn string) !Protocol {
 		_ = worker
 		_ = c
+		_ = alpn
 		return error('no protocol in a transport unit test')
 	}
 
@@ -62,14 +72,20 @@ $if test {
 		return s.workers.len
 	}
 
-	// test_server_listener_fd returns the shared fallback listener descriptor.
+	// test_server_listener_fd returns the first shared listener descriptor.
 	pub fn (s &Server) test_server_listener_fd() int {
-		return s.listener_fd
+		if s.shared_listeners.len == 0 {
+			return -1
+		}
+		return s.shared_listeners[0].fd
 	}
 
-	// test_worker_listener_fd returns one worker's listener descriptor.
+	// test_worker_listener_fd returns one worker's first listener descriptor.
 	pub fn (s &Server) test_worker_listener_fd(i int) int {
-		return s.workers[i].listener_fd
+		if i < 0 || i >= s.workers.len || s.workers[i].listeners.len == 0 {
+			return -1
+		}
+		return s.workers[i].listeners[0].fd
 	}
 
 	// test_worker_made returns how many connection objects one worker allocated.

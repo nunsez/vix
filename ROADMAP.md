@@ -29,7 +29,7 @@ the example build; a regression over 20% in a benchmark blocks the change.
   parser, framing, response writer and takeover into `http1`; remove `viper` and update
   examples, benchmarks and tests. Done when the gate, example build and HTTP/1
   benchmarks are green within 20%.
-- [ ] **25.3 Unix listeners and protocol selection** — D250, D251.
+- [x] **25.3 Unix listeners and protocol selection** — D250, D251.
   Add `Address = Tcp | Unix`, Unix bind/accept/cleanup and tests; make TLS ALPN a
   configured list. Done when Unix socket and ALPN tests pass and HTTP/1 runs through the
   protocol seam.

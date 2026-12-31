@@ -179,7 +179,7 @@ fn run_transport(name string) ! {
 fn run_server(mut app vix.App, name string, addr string, done chan string) {
 	mut message := ''
 	if name == 'http1' {
-		app.run(http1.new(addr: addr)) or { message = err.msg() }
+		app.run(http1.new(listen: wire.listen(addr))) or { message = err.msg() }
 	} else {
 		app.run(fast.new(addr: addr)) or { message = err.msg() }
 	}

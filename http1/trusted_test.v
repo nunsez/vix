@@ -3,6 +3,7 @@ module http1
 import net
 import time
 import vix
+import vix.socket_server
 
 // The socket test of the trusted-proxy seam: the core decides whether to read a
 // forwarding header, and what it decides with is the peer the transport reported.
@@ -23,7 +24,7 @@ fn free_addr() !string {
 
 fn serve_trust(mut app vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(new(addr: addr)) or { message = err.msg() }
+	app.run(new(listen: socket_server.listen_for_test(addr))) or { message = err.msg() }
 	done <- message
 }
 

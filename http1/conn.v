@@ -72,7 +72,8 @@ fn (f Factory) free_worker(worker voidptr) {
 	vheap.release_ptr(w)
 }
 
-fn (f Factory) new_connection(worker voidptr, mut t socket_server.Connection) !socket_server.Protocol {
+fn (f Factory) new_connection(worker voidptr, mut t socket_server.Connection, alpn string) !socket_server.Protocol {
+	_ = alpn
 	mut w := unsafe { &Worker(worker) }
 	mut s := if w.free.len > 0 { w.free.pop() } else { &Conn{} }
 	s.worker = w
