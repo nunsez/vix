@@ -146,10 +146,9 @@ static int vix_ktls_install(int fd, mbedtls_ssl_context *ssl, vix_tls_secrets *s
 		return keys;
 	}
 	s->suite = suite;
-#ifdef TLS_RX_EXPECT_NO_PAD
-	int one = 1;
-	setsockopt(fd, SOL_TLS, TLS_RX_EXPECT_NO_PAD, &one, sizeof one);
-#endif
+	// TLS_RX_EXPECT_NO_PAD enables opportunistic zero-copy receive, which
+	// corrupts plaintext when one recv spans more than one TLS record on
+	// Linux 6.15; keep the default copy path.
 	return 0;
 }
 

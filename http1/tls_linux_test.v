@@ -117,6 +117,72 @@ fn test_linux_no_ktls_env_falls_back_to_mbedtls() ! {
 	tls_linux_round_trip()!
 }
 
+fn test_linux_ktls_receives_multiple_records_in_one_read() ! {
+	os.unsetenv('VIX_NO_KTLS')
+	app := tls_linux_app()!
+	opts := socket_server.Options{
+		listen: socket_server.listen_for_test(tls_linux_addr()!)
+		tls:    socket_server.TlsConfig{
+			cert: tls_linux_cert
+			key:  tls_linux_key
+		}
+	}
+	mut s := new_server(opts.resolved())
+	app_opts := vix.Options{
+		shutdown_timeout: 2 * time.second
+		workers:          1
+		limits:           vix.Limits{
+			max_body_size:    1 << 20
+			max_header_count: 100
+			max_header_size:  65534
+		}
+	}
+	done := chan string{cap: 1}
+	worker := spawn fn [s, app, app_opts, done] () {
+		mut msg := ''
+		s.run(app, app_opts) or { msg = err.msg() }
+		done <- msg
+	}()
+	for _ in 0 .. 500 {
+		if s.bound_addr() != '' {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	addr := s.bound_addr()
+	host := addr.all_before_last(':')
+	port := int(strconv.parse_int(addr.all_after_last(':'), 10, 32) or { return error('bad port') })
+	// Write two separate TLS records back to back before reading a response, so
+	// the server's kTLS receive path must decrypt both when one recv spans them.
+	for _ in 0 .. 8 {
+		mut conn := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{
+			validate:       false
+			read_timeout:   5 * time.second
+			write_timeout:  5 * time.second
+			alpn_protocols: ['http/1.1']
+		})!
+		conn.dial(host, port)!
+		conn.write_string('GET /hello HTTP/1.1\r\nHost: x\r\n\r\n')!
+		conn.write_string('GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')!
+		mut out := []u8{}
+		mut buf := []u8{len: 4096}
+		for {
+			n := conn.read(mut buf) or { break }
+			if n <= 0 {
+				break
+			}
+			out << buf[..n]
+		}
+		conn.close() or {}
+		text := out.bytestr()
+		assert text.count('hello linux tls') == 2, text
+	}
+	s.shutdown(2 * time.second)!
+	message := <-done
+	worker.wait()
+	assert message == '', message
+}
+
 fn tls_linux_stat(name string) u64 {
 	// `/proc/net/tls_stat` is a procfs file with no seekable size, so read it
 	// through a pipe rather than `os.read_file`, which calls fseek.

@@ -25,6 +25,7 @@ mut:
 	ossl           voidptr = unsafe { nil }
 	handshaking    bool
 	handshake_done bool
+	alpn           string
 	want_read      bool
 	want_write     bool
 	closed         bool
@@ -92,6 +93,7 @@ fn (mut t TlsConn) handshake_step() TlsHs {
 	if ret == 0 {
 		t.handshaking = false
 		t.handshake_done = true
+		t.alpn = t.selected_alpn()
 		return .done
 	}
 	if ret == 1 {
@@ -106,16 +108,20 @@ fn (mut t TlsConn) handshake_step() TlsHs {
 	return .failed
 }
 
-fn (t &TlsConn) negotiated_alpn() string {
-	if t.closed || isnil(t.ossl) {
-		return ''
-	}
+fn (t &TlsConn) selected_alpn() string {
 	mut buf := [256]u8{}
 	n := C.vix_ossl_alpn_selected(t.ossl, &char(&buf[0]), 256)
 	if n <= 0 {
 		return ''
 	}
 	return unsafe { buf[..n].bytestr() }
+}
+
+fn (t &TlsConn) negotiated_alpn() string {
+	if t.closed {
+		return ''
+	}
+	return t.alpn
 }
 
 fn (t &TlsConn) has_pending() bool {

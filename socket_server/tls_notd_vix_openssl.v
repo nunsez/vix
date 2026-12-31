@@ -46,6 +46,7 @@ mut:
 	read_ahead     int
 	handshaking    bool
 	handshake_done bool
+	alpn           string
 	ktls           bool
 	secrets        C.vix_tls_secrets
 	want_read      bool
@@ -141,6 +142,7 @@ fn (mut t TlsConn) handshake_step() TlsHs {
 	if ret == 0 {
 		t.handshaking = false
 		t.handshake_done = true
+		t.alpn = t.selected_alpn()
 		if !t.after_handshake() {
 			t.handshaking = false
 			return .failed
@@ -179,16 +181,23 @@ fn (mut t TlsConn) fallback_after_handshake() {
 	C.vix_tls_bio_set_buf(&t.bio, t.inbuf.data, u64(t.inbuf.len))
 }
 
-fn (t &TlsConn) negotiated_alpn() string {
-	if t.closed || !t.ssl_ready {
-		return ''
-	}
+// selected_alpn reads the ALPN protocol from the live TLS context. It is
+// captured at handshake completion because the Linux kTLS path frees the
+// mbedTLS context before the transport selects the protocol.
+fn (t &TlsConn) selected_alpn() string {
 	mut buf := [256]u8{}
 	n := C.vix_tls_ssl_alpn_selected(&t.ssl, &char(&buf[0]), 256)
 	if n <= 0 {
 		return ''
 	}
 	return unsafe { buf[..n].bytestr() }
+}
+
+fn (t &TlsConn) negotiated_alpn() string {
+	if t.closed {
+		return ''
+	}
+	return t.alpn
 }
 
 fn (t &TlsConn) has_pending() bool {
