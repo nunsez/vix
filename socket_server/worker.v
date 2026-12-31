@@ -989,12 +989,13 @@ fn (mut w Worker) attach_fd(mut h hub.Hub, fd int, ip_buf [64]u8, ip_len int) ! 
 	c.vconn.released = 0
 	stdatomic.store_u64(&c.vconn.closing, 0)
 	stdatomic.store_u64(&c.vconn.tls_live, if isnil(c.tls) { 0 } else { 1 })
-	c.proto = w.srv.factory.new_connection(w.proto_worker, mut c, c.negotiated_alpn()) or {
-		free_loop_tls(mut c)
-		conn.close() or {}
-		w.recycle(mut c)
-		w.srv.release_conn()
-		return err
+	if isnil(c.tls) {
+		c.proto = w.srv.factory.new_connection(w.proto_worker, mut c, '') or {
+			conn.close() or {}
+			w.recycle(mut c)
+			w.srv.release_conn()
+			return err
+		}
 	}
 	w.set_conn(c)
 	h.watch(hub.Watch{
@@ -1137,6 +1138,14 @@ fn (mut w Worker) tls_handshake_step(mut h hub.Hub, mut c Connection) int {
 	c.tls.readable()
 	match c.tls.handshake_step() {
 		.done {
+			// The protocol is created after the handshake so a TLS listener can
+			// select it from the negotiated ALPN protocol.
+			if c.proto == Protocol(unsafe { nil }) {
+				c.proto = w.srv.factory.new_connection(w.proto_worker, mut c, c.negotiated_alpn()) or {
+					w.finish(mut h, mut c)
+					return -1
+				}
+			}
 			// The idle timer starts when the handshake ends, not when the socket
 			// was accepted: a slow handshake is bounded by header_timeout.
 			now := h.now()
@@ -1527,4 +1536,39 @@ fn (mut w Worker) close_all(mut h hub.Hub) {
 		h.stop()
 	}
 	stdatomic.store_u64(&w.stopped, 1)
+}
+
+// ConnectionWake is a thread-safe handle that wakes the connection's loop and
+// lets its protocol drain output produced by a request task. It carries the loop
+// and the connection registration id, not a pointer to the connection, so a
+// wake that arrives after the connection finished resolves nothing and returns.
+pub struct ConnectionWake {
+mut:
+	loop &hub.Hub = unsafe { nil }
+	id   u64
+}
+
+// wake_handle returns the handle a protocol task uses to wake this connection's
+// loop.
+pub fn (mut c Connection) wake_handle() ConnectionWake {
+	return ConnectionWake{
+		loop: c.worker.loop
+		id:   c.id
+	}
+}
+
+// wake posts one protocol flush to the connection's loop. It is safe to call
+// from any thread and after the connection closed: the callback resolves the
+// connection by id and does nothing when it is gone.
+pub fn (w ConnectionWake) wake() {
+	if isnil(w.loop) {
+		return
+	}
+	loop := w.loop
+	id := w.id
+	loop.post(fn [id] (mut h hub.Hub) {
+		mut worker := worker_of(h, id) or { return }
+		mut c := worker.conns[id] or { return }
+		c.proto.on_write(mut c, mut h) or { worker.finish(mut h, mut c) }
+	})
 }

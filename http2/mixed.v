@@ -1,0 +1,195 @@
+module http2
+
+import hub
+import vix.internal.heap as vheap
+import vix.socket_server
+import vix.http1
+
+// H2Worker is the per-loop protocol state. It owns the HTTP/1 worker state used
+// for the fallback protocol and the HTTP/2 options shared by all connections on
+// the loop.
+struct H2Worker {
+mut:
+	h1_factory      socket_server.ProtocolFactory
+	h1_worker       voidptr
+	h2_opts         Options
+	body_buffer_max int
+}
+
+// Factory implements the socket transport protocol factory for HTTP/2. It is
+// mixed: TLS connections select by ALPN, plaintext connections select by the
+// HTTP/2 client preface, and HTTP/1.1 is delegated to the http1 module.
+struct Factory {
+mut:
+	opts Options
+}
+
+fn new_factory(opts Options) Factory {
+	return Factory{
+		opts: opts
+	}
+}
+
+fn (f Factory) new_worker(opts socket_server.Options, body_buffer_max int) voidptr {
+	mut w := &H2Worker{
+		h1_factory:      http1.new_protocol_factory()
+		h2_opts:         f.opts
+		body_buffer_max: body_buffer_max
+	}
+	w.h1_worker = w.h1_factory.new_worker(opts, body_buffer_max)
+	return voidptr(w)
+}
+
+fn (f Factory) free_worker(worker voidptr) {
+	if isnil(worker) {
+		return
+	}
+	mut w := unsafe { &H2Worker(worker) }
+	if !isnil(w.h1_worker) {
+		w.h1_factory.free_worker(w.h1_worker)
+		w.h1_worker = unsafe { nil }
+	}
+	vheap.release_ptr(w)
+}
+
+fn (f Factory) new_connection(worker voidptr, mut c socket_server.Connection, alpn string) !socket_server.Protocol {
+	mut w := unsafe { &H2Worker(worker) }
+	mut s := &MixedConn{
+		worker: w
+		alpn:   alpn
+		is_tls: c.is_tls()
+	}
+	if alpn == 'h2' {
+		s.select_h2(mut c)!
+	} else if s.is_tls || alpn != '' {
+		s.select_h1(mut c)!
+	}
+	return s
+}
+
+fn (f Factory) refuse(fd int, opts socket_server.Options) {
+	http1.new_protocol_factory().refuse(fd, opts)
+}
+
+// MixedConn is the protocol state of a mixed listener connection. It picks h2 or
+// HTTP/1.1 once and forwards every protocol callback to the selected state.
+@[heap]
+struct MixedConn {
+mut:
+	worker   &H2Worker = unsafe { nil }
+	alpn     string
+	is_tls   bool
+	delegate socket_server.Protocol = socket_server.Protocol(unsafe { nil })
+}
+
+fn (mut s MixedConn) select_h2(mut c socket_server.Connection) ! {
+	s.delegate = new_h2_connection(s.worker, mut c)!
+}
+
+fn (mut s MixedConn) select_h1(mut c socket_server.Connection) ! {
+	s.delegate = s.worker.h1_factory.new_connection(s.worker.h1_worker, mut c, s.alpn)!
+}
+
+fn (mut s MixedConn) preface_matches(c &socket_server.Connection) bool {
+	n := if c.filled < client_preface.len { c.filled } else { client_preface.len }
+	for i in 0 .. n {
+		if c.read[i] != client_preface[i] {
+			return false
+		}
+	}
+	return true
+}
+
+fn (mut s MixedConn) choose(mut c socket_server.Connection) ! {
+	if s.delegate != socket_server.Protocol(unsafe { nil }) {
+		return
+	}
+	if s.is_tls {
+		s.select_h1(mut c)!
+		return
+	}
+	if c.filled >= client_preface.len && s.preface_matches(c) {
+		s.select_h2(mut c)!
+	} else {
+		s.select_h1(mut c)!
+	}
+}
+
+fn (mut s MixedConn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
+	if s.delegate == socket_server.Protocol(unsafe { nil }) {
+		if s.is_tls {
+			s.select_h1(mut c)!
+		} else if c.filled >= client_preface.len {
+			if s.preface_matches(c) {
+				s.select_h2(mut c)!
+			} else {
+				s.select_h1(mut c)!
+			}
+		} else if !s.preface_matches(c) {
+			s.select_h1(mut c)!
+		} else {
+			return
+		}
+	}
+	mut d := s.delegate
+	d.on_data(mut c, mut h)!
+}
+
+fn (mut s MixedConn) on_write(mut c socket_server.Connection, mut h hub.Hub) ! {
+	if s.delegate != socket_server.Protocol(unsafe { nil }) {
+		mut d := s.delegate
+		d.on_write(mut c, mut h)!
+	}
+}
+
+fn (mut s MixedConn) on_full(mut c socket_server.Connection, mut h hub.Hub) bool {
+	if s.delegate == socket_server.Protocol(unsafe { nil }) {
+		if s.is_tls {
+			s.select_h1(mut c) or { return false }
+		} else if c.filled >= client_preface.len {
+			if s.preface_matches(c) {
+				s.select_h2(mut c) or { return false }
+			} else {
+				s.select_h1(mut c) or { return false }
+			}
+		} else if !s.preface_matches(c) {
+			s.select_h1(mut c) or { return false }
+		} else {
+			if c.read.len < client_preface.len {
+				c.grow_read(client_preface.len)
+			}
+			return true
+		}
+	}
+	mut d := s.delegate
+	return d.on_full(mut c, mut h)
+}
+
+fn (s &MixedConn) is_read_idle() bool {
+	if s.delegate == socket_server.Protocol(unsafe { nil }) {
+		return true
+	}
+	return s.delegate.is_read_idle()
+}
+
+fn (mut s MixedConn) on_read_idle(mut c socket_server.Connection) {
+	if s.delegate != socket_server.Protocol(unsafe { nil }) {
+		mut d := s.delegate
+		d.on_read_idle(mut c)
+	}
+}
+
+fn (mut s MixedConn) on_close(mut c socket_server.Connection) {
+	if s.delegate != socket_server.Protocol(unsafe { nil }) {
+		mut d := s.delegate
+		d.on_close(mut c)
+		s.delegate = socket_server.Protocol(unsafe { nil })
+	}
+}
+
+fn (mut s MixedConn) state_ptr() voidptr {
+	if s.delegate != socket_server.Protocol(unsafe { nil }) {
+		return s.delegate.state_ptr()
+	}
+	return voidptr(s)
+}

@@ -1,0 +1,1401 @@
+module http2
+
+import hub
+import io
+import os
+import strconv
+import strings
+import sync
+import time
+import vix
+import vix.adapter.kit
+import vix.socket_server
+
+// H2BodyReader is the streaming request body of one HTTP/2 stream. Reads block
+// on the connection condition until the connection loop appends DATA or ends the
+// stream, so the handler task waits without blocking the connection loop.
+struct H2BodyReader {
+mut:
+	stream &H2Stream = unsafe { nil }
+}
+
+fn (mut r H2BodyReader) read(mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	mut st := r.stream
+	mut s := st.state
+	s.mu.lock()
+	for {
+		if s.closed || st.body_aborted || st.reset {
+			s.mu.unlock()
+			return error('http2: stream is closed')
+		}
+		if st.body_offset < st.body_queue.len {
+			avail := st.body_queue.len - st.body_offset
+			n := if buf.len < avail { buf.len } else { avail }
+			copy(mut buf, st.body_queue[st.body_offset..st.body_offset + n])
+			st.body_offset += n
+			if st.body_offset == st.body_queue.len {
+				st.body_queue.clear()
+				st.body_offset = 0
+			}
+			s.mu.unlock()
+			return n
+		}
+		if st.body_end {
+			s.mu.unlock()
+			return io.Eof{}
+		}
+		s.cond.wait()
+	}
+	return 0
+}
+
+// H2StreamWriter is the io.Writer a Stream producer writes to. Every write
+// becomes flow-controlled DATA frames on the stream.
+struct H2StreamWriter {
+mut:
+	stream &H2Stream = unsafe { nil }
+}
+
+fn (mut w H2StreamWriter) write(data []u8) !int {
+	if data.len == 0 {
+		return 0
+	}
+	mut st := w.stream
+	st.send_data(data, false)!
+	return data.len
+}
+
+// H2Stream is one HTTP/2 stream: its request data, body queue, send window and
+// response state. Streams share the connection lock; all mutable fields are
+// protected by `state.mu`.
+@[heap]
+struct H2Stream {
+mut:
+	id            u32
+	state         &H2Conn = unsafe { nil }
+	raw           vix.RawRequest
+	scratch_store vix.ScratchStore
+	body_reader   &H2BodyReader = unsafe { nil }
+	body_queue    []u8
+	body_offset   int
+	body_received i64
+	body_end      bool
+	body_aborted  bool
+	reset         bool
+	closed        bool
+	send_window   i64
+	recv_window   i64
+	send_done     bool
+	remote_closed bool
+	task_started  bool
+	task_done     bool
+	counted       bool
+}
+
+struct RequestHead {
+	method             []u8
+	path               []u8
+	query              []u8
+	headers            []u8
+	header_count       int
+	content_length     i64
+	has_content_length bool
+}
+
+// H2Conn is the HTTP/2 connection state driven by the socket transport loop.
+// The loop owns frame parsing and writes to the socket; request tasks own their
+// stream request/response and hand frames to the connection through `out_pending`
+// under `mu`, then wake the loop through `wake`.
+@[heap]
+struct H2Conn {
+mut:
+	worker          &H2Worker = unsafe { nil }
+	opts            Options
+	app             &vix.App = unsafe { nil }
+	limits          vix.Limits
+	body_buffer_max int
+	remote_addr     string
+	loop_ptr        voidptr
+	wake            socket_server.ConnectionWake
+	mu              sync.Mutex
+	cond            &sync.Cond = unsafe { nil }
+	date            kit.DateCache
+	decoder         HpackDecoder
+	encoder         HpackEncoder
+	streams         map[u32]&H2Stream
+	out_pending     []u8
+	preface_done    bool
+	// expect_continuation is the header block state while CONTINUATION frames
+	// finish a HEADERS frame.
+	expect_continuation bool
+	cont_stream_id      u32
+	cont_end_stream     bool
+	cont_trailers       bool
+	cont_block          []u8
+	// Settings and flow-control windows.
+	local_max_frame_size     int
+	peer_max_frame_size      int
+	local_initial_window     int
+	peer_initial_window      int
+	conn_send_window         i64
+	conn_recv_window         i64
+	max_concurrent_streams   int
+	header_table_size        int
+	max_header_list_size     int
+	last_stream_id           u32
+	last_processed_stream_id u32
+	active_streams           int
+	closing                  bool
+	closed                   bool
+	goaway_received          bool
+	goaway_sent              bool
+}
+
+fn new_h2_connection(worker &H2Worker, mut c socket_server.Connection) !socket_server.Protocol {
+	opts := worker.h2_opts
+	mut s := &H2Conn{
+		worker:                 worker
+		opts:                   opts
+		app:                    c.app()
+		limits:                 c.limits()
+		body_buffer_max:        worker.body_buffer_max
+		remote_addr:            c.remote_addr().clone()
+		loop_ptr:               c.loop_ptr()
+		wake:                   c.wake_handle()
+		local_max_frame_size:   opts.max_frame_size
+		peer_max_frame_size:    default_max_frame_size
+		local_initial_window:   opts.initial_window_size
+		peer_initial_window:    default_initial_window_size
+		conn_send_window:       default_initial_window_size
+		conn_recv_window:       opts.initial_window_size
+		max_concurrent_streams: opts.max_concurrent_streams
+		header_table_size:      opts.header_table_size
+		max_header_list_size:   opts.max_header_list_size
+	}
+	s.cond = sync.new_cond(&s.mu)
+	s.decoder = new_hpack_decoder()
+	s.decoder.set_max_table_size(s.header_table_size)
+	s.encoder = new_hpack_encoder()
+	return s
+}
+
+fn (mut s H2Conn) is_closing() bool {
+	s.mu.lock()
+	closing := s.closing
+	s.mu.unlock()
+	return closing
+}
+
+fn (s &H2Conn) state_ptr() voidptr {
+	return voidptr(s)
+}
+
+fn (s &H2Conn) is_read_idle() bool {
+	return true
+}
+
+fn (mut s H2Conn) on_read_idle(mut c socket_server.Connection) {
+	_ = c
+}
+
+fn (mut s H2Conn) on_close(mut c socket_server.Connection) {
+	_ = c
+	s.mu.lock()
+	s.closed = true
+	s.closing = true
+	for id in s.streams.keys() {
+		if mut st := s.streams[id] {
+			st.body_aborted = true
+			st.reset = true
+			st.body_end = true
+		}
+	}
+	s.cond.broadcast()
+	s.mu.unlock()
+}
+
+// pump_out moves frames produced by request tasks into the transport output
+// buffer and flushes them. It returns false when the connection was finished.
+fn (mut s H2Conn) pump_out(mut c socket_server.Connection, mut h hub.Hub) bool {
+	mut pending := []u8{}
+	s.mu.lock()
+	if s.out_pending.len > 0 {
+		pending = s.out_pending
+		s.out_pending = []u8{}
+	}
+	closing := s.closing
+	s.mu.unlock()
+	if pending.len > 0 {
+		c.acquire_out()
+		c.out << pending
+	}
+	if c.out.len > c.sent {
+		done := c.flush(mut h)
+		if c.finished {
+			return false
+		}
+		if done && c.closing {
+			c.finish(mut h)
+			return false
+		}
+		return true
+	}
+	if closing || c.closing {
+		c.closing = true
+		c.finish(mut h)
+		return false
+	}
+	return true
+}
+
+fn (mut s H2Conn) on_write(mut c socket_server.Connection, mut h hub.Hub) ! {
+	s.pump_out(mut c, mut h)
+}
+
+fn (mut s H2Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
+	mut consumed := 0
+	if !s.preface_done {
+		if c.filled < client_preface.len {
+			return
+		}
+		if c.read[..client_preface.len].bytestr() != client_preface {
+			s.fail_connection(mut c, mut h, code_protocol_error, 'http2: invalid client preface')
+			return
+		}
+		consumed = client_preface.len
+		s.preface_done = true
+		s.queue_initial_settings()
+	}
+	for {
+		avail := c.filled - consumed
+		if avail < frame_header_size {
+			break
+		}
+		hdr := decode_frame_header(c.read[consumed..c.filled], s.local_max_frame_size) or {
+			s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+			return
+		}
+		validate_frame_header(hdr) or {
+			s.fail_connection(mut c, mut h, code_protocol_error, err.msg())
+			return
+		}
+		if s.expect_continuation && hdr.ftype != frame_continuation {
+			s.fail_connection(mut c, mut h, code_protocol_error, 'http2: expected CONTINUATION frame')
+			return
+		}
+		total := frame_header_size + hdr.length
+		if avail < total {
+			break
+		}
+		payload := unsafe { c.read[consumed + frame_header_size..consumed + total] }
+		consumed += total
+		alive := s.handle_frame(mut c, mut h, hdr, payload)
+		if !alive {
+			if !c.finished && s.is_closing() {
+				c.closing = true
+				s.pump_out(mut c, mut h)
+			}
+			return
+		}
+		if s.is_closing() {
+			break
+		}
+	}
+	remaining := c.filled - consumed
+	if remaining > 0 {
+		unsafe {
+			vmemmove(&c.read[0], &c.read[consumed], remaining)
+		}
+	}
+	c.filled = remaining
+	if !s.is_closing() {
+		s.pump_out(mut c, mut h)
+	} else if c.filled == 0 {
+		// Keep the output path alive when the connection is closing; the loop
+		// finishes it after the GOAWAY frame is flushed.
+		s.pump_out(mut c, mut h)
+	}
+}
+
+fn (mut s H2Conn) on_full(mut c socket_server.Connection, mut h hub.Hub) bool {
+	if !s.preface_done {
+		if c.filled < client_preface.len {
+			if c.read.len < client_preface.len {
+				c.grow_read(client_preface.len)
+			}
+			return true
+		}
+	}
+	if c.filled < frame_header_size {
+		next := if c.read.len < 64 { 64 } else { c.read.len * 2 }
+		c.grow_read(next)
+		return true
+	}
+	hdr := decode_frame_header(c.read[..c.filled], s.local_max_frame_size) or {
+		s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+		return false
+	}
+	validate_frame_header(hdr) or {
+		s.fail_connection(mut c, mut h, code_protocol_error, err.msg())
+		return false
+	}
+	need := frame_header_size + hdr.length
+	if c.read.len < need {
+		c.grow_read(need)
+	}
+	return true
+}
+
+fn (mut s H2Conn) queue_initial_settings() {
+	mut payload := []u8{}
+	settings := [
+		Setting{
+			id:    setting_max_concurrent_streams
+			value: u32(s.max_concurrent_streams)
+		},
+		Setting{
+			id:    setting_initial_window_size
+			value: u32(s.local_initial_window)
+		},
+		Setting{
+			id:    setting_max_frame_size
+			value: u32(s.local_max_frame_size)
+		},
+		Setting{
+			id:    setting_header_table_size
+			value: u32(s.header_table_size)
+		},
+		Setting{
+			id:    setting_max_header_list_size
+			value: u32(s.max_header_list_size)
+		},
+	]
+	append_settings_payload(mut payload, settings)
+	s.mu.lock()
+	append_frame(mut s.out_pending, frame_settings, 0, 0, payload) or {}
+	s.mu.unlock()
+}
+
+fn (mut s H2Conn) fail_connection(mut c socket_server.Connection, mut h hub.Hub, code u32, msg string) bool {
+	s.mu.lock()
+	if !s.closing {
+		s.closing = true
+		s.goaway_sent = true
+		mut payload := []u8{}
+		append_goaway_payload(mut payload, s.last_processed_stream_id, code, msg.bytes())
+		append_frame(mut s.out_pending, frame_goaway, 0, 0, payload) or {}
+		for id in s.streams.keys() {
+			if mut st := s.streams[id] {
+				st.body_aborted = true
+				st.reset = true
+				st.body_end = true
+				st.send_done = true
+			}
+		}
+		s.cond.broadcast()
+	}
+	s.mu.unlock()
+	c.closing = true
+	return s.pump_out(mut c, mut h)
+}
+
+fn (mut s H2Conn) send_rst_stream(stream_id u32, code u32) {
+	mut payload := []u8{}
+	append_rst_stream_payload(mut payload, code)
+	s.mu.lock()
+	append_frame(mut s.out_pending, frame_rst_stream, 0, stream_id, payload) or {}
+	if stream_id in s.streams {
+		mut st := s.streams[stream_id] or { unsafe { &H2Stream(nil) } }
+		if !isnil(st) {
+			st.reset = true
+			st.body_aborted = true
+			st.body_end = true
+			st.send_done = true
+			s.cond.broadcast()
+			s.close_stream_locked(mut st)
+		}
+	}
+	s.mu.unlock()
+	s.wake.wake()
+}
+
+fn (mut s H2Conn) close_stream_locked(mut st H2Stream) {
+	if st.closed {
+		return
+	}
+	st.closed = true
+	if st.counted {
+		st.counted = false
+		if s.active_streams > 0 {
+			s.active_streams--
+		}
+	}
+	if st.id in s.streams {
+		s.streams.delete(st.id)
+	}
+	s.cond.broadcast()
+}
+
+fn (mut s H2Conn) handle_frame(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
+	match hdr.ftype {
+		frame_settings {
+			return s.handle_settings(mut c, mut h, hdr, payload)
+		}
+		frame_ping {
+			if hdr.flags & flag_ack != 0 {
+				return true
+			}
+			data := parse_ping(payload) or {
+				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+			}
+			mut out := []u8{}
+			append_frame(mut out, frame_ping, flag_ack, 0, data[..]) or {
+				return s.fail_connection(mut c, mut h, code_internal_error, err.msg())
+			}
+			s.mu.lock()
+			s.out_pending << out
+			s.mu.unlock()
+			return true
+		}
+		frame_window_update {
+			return s.handle_window_update(mut c, mut h, hdr, payload)
+		}
+		frame_rst_stream {
+			code := parse_rst_stream(payload) or {
+				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+			}
+			s.mu.lock()
+			if hdr.stream_id in s.streams {
+				mut st := s.streams[hdr.stream_id] or { unsafe { &H2Stream(nil) } }
+				if !isnil(st) {
+					st.reset = true
+					st.body_aborted = true
+					st.body_end = true
+					st.send_done = true
+					s.cond.broadcast()
+					s.close_stream_locked(mut st)
+				}
+			} else if hdr.stream_id > s.last_stream_id {
+				s.mu.unlock()
+				return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: RST_STREAM on an idle stream')
+			}
+			s.mu.unlock()
+			_ = code
+			return true
+		}
+		frame_goaway {
+			goaway := parse_goaway(payload) or {
+				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+			}
+			s.mu.lock()
+			s.goaway_received = true
+			active := s.active_streams
+			s.mu.unlock()
+			_ = goaway
+			if active == 0 {
+				s.mu.lock()
+				s.closing = true
+				s.mu.unlock()
+				c.closing = true
+				return s.pump_out(mut c, mut h)
+			}
+			return true
+		}
+		frame_priority {
+			parse_priority_payload(payload) or {
+				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+			}
+			return true
+		}
+		frame_push_promise {
+			return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: client sent PUSH_PROMISE')
+		}
+		frame_headers {
+			return s.handle_headers(mut c, mut h, hdr, payload)
+		}
+		frame_continuation {
+			return s.handle_continuation(mut c, mut h, hdr, payload)
+		}
+		frame_data {
+			return s.handle_data(mut c, mut h, hdr, payload)
+		}
+		else {
+			return true
+		}
+	}
+}
+
+fn (mut s H2Conn) handle_settings(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
+	if hdr.flags & flag_ack != 0 {
+		return true
+	}
+	settings := parse_settings(payload) or {
+		return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+	}
+	s.mu.lock()
+	for setting in settings {
+		validate_setting(setting) or {
+			s.mu.unlock()
+			return s.fail_connection(mut c, mut h, code_protocol_error, err.msg())
+		}
+		match setting.id {
+			setting_initial_window_size {
+				delta := i64(setting.value) - i64(s.peer_initial_window)
+				s.peer_initial_window = int(setting.value)
+				for id in s.streams.keys() {
+					mut st := s.streams[id] or { continue }
+					st.send_window += delta
+					if st.send_window > max_window_size {
+						s.mu.unlock()
+						return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream window overflow')
+					}
+				}
+				s.cond.broadcast()
+			}
+			setting_max_frame_size {
+				s.peer_max_frame_size = int(setting.value)
+			}
+			setting_header_table_size {
+				s.encoder.set_peer_max_table_size(int(setting.value))
+			}
+			else {}
+		}
+	}
+	mut ack := []u8{}
+	append_frame(mut ack, frame_settings, flag_ack, 0, []u8{}) or {
+		s.mu.unlock()
+		return s.fail_connection(mut c, mut h, code_internal_error, err.msg())
+	}
+	s.out_pending << ack
+	s.mu.unlock()
+	return true
+}
+
+fn (mut s H2Conn) handle_window_update(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
+	inc := parse_window_update(payload) or {
+		return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
+	}
+	if inc == 0 {
+		if hdr.stream_id == 0 {
+			return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: zero connection WINDOW_UPDATE')
+		}
+		s.send_rst_stream(hdr.stream_id, code_protocol_error)
+		return true
+	}
+	s.mu.lock()
+	if hdr.stream_id == 0 {
+		s.conn_send_window += i64(inc)
+		if s.conn_send_window > max_window_size {
+			s.mu.unlock()
+			return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: connection window overflow')
+		}
+		s.cond.broadcast()
+		s.mu.unlock()
+		return true
+	}
+	if hdr.stream_id in s.streams {
+		mut st := s.streams[hdr.stream_id] or { unsafe { &H2Stream(nil) } }
+		if isnil(st) {
+			s.mu.unlock()
+			return true
+		}
+		st.send_window += i64(inc)
+		if st.send_window > max_window_size {
+			s.mu.unlock()
+			return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream window overflow')
+		}
+		s.cond.broadcast()
+		s.mu.unlock()
+		return true
+	}
+	idle := hdr.stream_id > s.last_stream_id
+	s.mu.unlock()
+	if idle {
+		return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: WINDOW_UPDATE on an idle stream')
+	}
+	return true
+}
+
+fn (mut s H2Conn) handle_headers(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
+	parsed := parse_headers_payload(payload, hdr.flags) or {
+		return s.fail_connection(mut c, mut h, code_protocol_error, err.msg())
+	}
+	end_stream := hdr.flags & flag_end_stream != 0
+	s.mu.lock()
+	existing := hdr.stream_id in s.streams
+	last := s.last_stream_id
+	s.mu.unlock()
+	if existing {
+		// A HEADERS on an open stream carries trailers; it must not introduce a
+		// pseudo-header and must end the stream.
+		if !end_stream {
+			s.send_rst_stream(hdr.stream_id, code_protocol_error)
+			return true
+		}
+		if hdr.flags & flag_end_headers != 0 {
+			return s.finish_headers(hdr.stream_id, true, true, parsed.fragment)
+		}
+		s.mu.lock()
+		s.expect_continuation = true
+		s.cont_stream_id = hdr.stream_id
+		s.cont_end_stream = end_stream
+		s.cont_trailers = true
+		s.cont_block = parsed.fragment.clone()
+		s.mu.unlock()
+		return true
+	}
+	if hdr.stream_id == 0 || hdr.stream_id % 2 == 0 {
+		return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: client stream id must be odd')
+	}
+	if hdr.stream_id <= last {
+		return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: stream id did not increase')
+	}
+	s.mu.lock()
+	s.last_stream_id = hdr.stream_id
+	if s.active_streams >= s.max_concurrent_streams {
+		s.mu.unlock()
+		s.send_rst_stream(hdr.stream_id, code_refused_stream)
+		return true
+	}
+	if hdr.flags & flag_end_headers != 0 {
+		s.mu.unlock()
+		return s.finish_headers(hdr.stream_id, false, end_stream, parsed.fragment)
+	}
+	s.expect_continuation = true
+	s.cont_stream_id = hdr.stream_id
+	s.cont_end_stream = end_stream
+	s.cont_trailers = false
+	s.cont_block = parsed.fragment.clone()
+	s.mu.unlock()
+	return true
+}
+
+fn (mut s H2Conn) handle_continuation(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
+	s.mu.lock()
+	if !s.expect_continuation || hdr.stream_id != s.cont_stream_id {
+		s.mu.unlock()
+		return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: unexpected CONTINUATION')
+	}
+	s.cont_block << payload
+	if hdr.flags & flag_end_headers == 0 {
+		s.mu.unlock()
+		return true
+	}
+	stream_id := s.cont_stream_id
+	trailers := s.cont_trailers
+	end_stream := s.cont_end_stream
+	block := s.cont_block
+	s.cont_block = []u8{}
+	s.expect_continuation = false
+	s.mu.unlock()
+	return s.finish_headers(stream_id, trailers, end_stream, block)
+}
+
+fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, block []u8) bool {
+	mut fields := []HeaderField{}
+	s.mu.lock()
+	s.decoder.decode(block, mut fields, s.max_header_list_size) or {
+		s.mu.unlock()
+		// HPACK errors are connection errors; the caller's loop will close after
+		// the GOAWAY is queued.
+		return s.fail_connection_plain(code_compression_error, err.msg())
+	}
+	if trailers {
+		if stream_id in s.streams {
+			mut st := s.streams[stream_id] or { unsafe { &H2Stream(nil) } }
+			if isnil(st) {
+				s.mu.unlock()
+				return true
+			}
+			if !validate_trailers(fields) {
+				s.mu.unlock()
+				s.send_rst_stream(stream_id, code_protocol_error)
+				return true
+			}
+			if end_stream {
+				st.body_end = true
+				st.remote_closed = true
+			}
+			if st.task_done && st.send_done {
+				s.close_stream_locked(mut st)
+			} else {
+				s.cond.broadcast()
+			}
+		}
+		s.mu.unlock()
+		return true
+	}
+	s.mu.unlock()
+	head := parse_request_headers(fields, stream_id) or {
+		s.send_rst_stream(stream_id, code_protocol_error)
+		return true
+	}
+	mut stream := &H2Stream{
+		id:          stream_id
+		state:       unsafe { &H2Conn(nil) }
+		send_window: i64(default_initial_window_size)
+		recv_window: i64(default_initial_window_size)
+		counted:     true
+	}
+	s.mu.lock()
+	if s.closing {
+		s.mu.unlock()
+		return true
+	}
+	stream.state = s
+	stream.send_window = i64(s.peer_initial_window)
+	stream.recv_window = i64(s.local_initial_window)
+	stream.raw.method = head.method
+	stream.raw.path = head.path
+	stream.raw.query = head.query
+	stream.raw.headers = head.headers
+	stream.raw.header_count = head.header_count
+	stream.raw.remote_addr = s.remote_addr
+	stream.raw.scratch = &stream.scratch_store
+	stream.raw.loop = s.loop_ptr
+	stream.raw.now = if s.limits.request_timeout > 0 { time.sys_mono_now() } else { 0 }
+	if end_stream {
+		stream.raw.source = vix.Buffered{
+			data: []u8{}
+		}
+		stream.body_end = true
+		stream.remote_closed = true
+	} else {
+		stream.body_reader = &H2BodyReader{
+			stream: stream
+		}
+		length := if head.has_content_length { head.content_length } else { i64(-1) }
+		stream.raw.source = vix.Streaming{
+			reader: io.Reader(stream.body_reader)
+			length: length
+		}
+	}
+	s.streams[stream_id] = stream
+	s.active_streams++
+	s.last_processed_stream_id = if stream_id > s.last_processed_stream_id {
+		stream_id
+	} else {
+		s.last_processed_stream_id
+	}
+	s.mu.unlock()
+	stream.task_started = true
+	spawn run_stream_task(s, stream)
+	return true
+}
+
+// fail_connection_plain queues a GOAWAY without a transport connection. It is
+// used from finish_headers, which has no hub handle; the next loop callback
+// flushes the queued frame and closes the connection.
+fn (mut s H2Conn) fail_connection_plain(code u32, msg string) bool {
+	s.mu.lock()
+	if !s.closing {
+		s.closing = true
+		s.goaway_sent = true
+		mut payload := []u8{}
+		append_goaway_payload(mut payload, s.last_processed_stream_id, code, msg.bytes())
+		append_frame(mut s.out_pending, frame_goaway, 0, 0, payload) or {}
+		for id in s.streams.keys() {
+			if mut st := s.streams[id] {
+				st.body_aborted = true
+				st.reset = true
+				st.body_end = true
+				st.send_done = true
+			}
+		}
+		s.cond.broadcast()
+	}
+	s.mu.unlock()
+	s.wake.wake()
+	return false
+}
+
+fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
+	data := parse_data_payload(payload, hdr.flags) or {
+		return s.fail_connection(mut c, mut h, code_protocol_error, err.msg())
+	}
+	flow_len := i64(hdr.length)
+	end_stream := hdr.flags & flag_end_stream != 0
+	s.mu.lock()
+	s.conn_recv_window -= flow_len
+	if s.conn_recv_window < 0 {
+		s.mu.unlock()
+		return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: connection receive window exceeded')
+	}
+	// Replenish immediately; the queue is bounded by the application's body limit
+	// as the handler reads and by the connection window while it is blocked.
+	mut conn_update := []u8{}
+	append_frame(mut conn_update, frame_window_update, 0, 0, window_payload(u32(flow_len))) or {}
+	s.out_pending << conn_update
+	s.conn_recv_window += flow_len
+	has_stream := hdr.stream_id in s.streams
+	if !has_stream {
+		idle := hdr.stream_id > s.last_stream_id
+		s.mu.unlock()
+		if idle {
+			return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: DATA on an idle stream')
+		}
+		// DATA on a closed stream is ignored after replenishing the connection
+		// window; a reset frame is not required for a stream that is gone.
+		return true
+	}
+	mut st := s.streams[hdr.stream_id] or { unsafe { &H2Stream(nil) } }
+	if isnil(st) {
+		s.mu.unlock()
+		return true
+	}
+	if st.remote_closed || st.reset {
+		s.mu.unlock()
+		s.send_rst_stream(hdr.stream_id, code_stream_closed)
+		return true
+	}
+	st.recv_window -= flow_len
+	if st.recv_window < 0 {
+		s.mu.unlock()
+		return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream receive window exceeded')
+	}
+	st.recv_window += flow_len
+	if data.len > 0 {
+		st.body_queue << data
+		st.body_received += i64(data.len)
+	}
+	if end_stream {
+		st.body_end = true
+		st.remote_closed = true
+	}
+	if !end_stream {
+		mut stream_update := []u8{}
+		append_frame(mut stream_update, frame_window_update, 0, hdr.stream_id, window_payload(u32(flow_len))) or {}
+		s.out_pending << stream_update
+	}
+	s.cond.broadcast()
+	if end_stream && st.task_done && st.send_done {
+		s.close_stream_locked(mut st)
+	}
+	s.mu.unlock()
+	return true
+}
+
+fn window_payload(increment u32) []u8 {
+	mut out := []u8{}
+	append_window_update_payload(mut out, increment)
+	return out
+}
+
+fn validate_header_name(name string) bool {
+	if name.len == 0 {
+		return false
+	}
+	for i in 0 .. name.len {
+		b := name[i]
+		if b >= `A` && b <= `Z` {
+			return false
+		}
+		if b <= 0x20 || b >= 0x7f || b == `:` {
+			return false
+		}
+	}
+	return true
+}
+
+fn has_line_break_bytes(s string) bool {
+	for i in 0 .. s.len {
+		if s[i] == 0 || s[i] == `\r` || s[i] == `\n` {
+			return true
+		}
+	}
+	return false
+}
+
+fn is_forbidden_request_header(name string) bool {
+	return name == 'connection' || name == 'keep-alive' || name == 'proxy-connection'
+		|| name == 'transfer-encoding' || name == 'upgrade'
+}
+
+fn validate_trailers(fields []HeaderField) bool {
+	for hf in fields {
+		if hf.name.starts_with(':') || !validate_header_name(hf.name) || has_line_break_bytes(hf.value) {
+			return false
+		}
+		if is_forbidden_request_header(hf.name) {
+			return false
+		}
+		if hf.name == 'te' && !strings.equal_fold(hf.value, 'trailers') {
+			return false
+		}
+	}
+	return true
+}
+
+fn parse_request_headers(fields []HeaderField, stream_id u32) !RequestHead {
+	mut method := ''
+	mut path := ''
+	mut scheme := ''
+	mut authority := ''
+	mut seen_regular := false
+	mut regular := []HeaderField{}
+	mut cookies := []string{}
+	mut has_length := false
+	mut content_length := i64(0)
+	for hf in fields {
+		if hf.name.len == 0 || has_line_break_bytes(hf.value) {
+			return h2_error(code_protocol_error, stream_id, 'http2: invalid header')
+		}
+		if hf.name.starts_with(':') {
+			if seen_regular {
+				return h2_error(code_protocol_error, stream_id, 'http2: pseudo-header after regular header')
+			}
+			match hf.name {
+				':method' {
+					if method != '' || hf.value == '' {
+						return h2_error(code_protocol_error, stream_id, 'http2: invalid :method')
+					}
+					method = hf.value
+				}
+				':path' {
+					if path != '' || hf.value == '' {
+						return h2_error(code_protocol_error, stream_id, 'http2: invalid :path')
+					}
+					path = hf.value
+				}
+				':scheme' {
+					if scheme != '' || hf.value == '' {
+						return h2_error(code_protocol_error, stream_id, 'http2: invalid :scheme')
+					}
+					scheme = hf.value
+				}
+				':authority' {
+					if authority != '' {
+						return h2_error(code_protocol_error, stream_id, 'http2: duplicate :authority')
+					}
+					authority = hf.value
+				}
+				else {
+					return h2_error(code_protocol_error, stream_id, 'http2: unknown pseudo-header ${hf.name}')
+				}
+			}
+			continue
+		}
+		seen_regular = true
+		if !validate_header_name(hf.name) {
+			return h2_error(code_protocol_error, stream_id, 'http2: invalid header name')
+		}
+		if is_forbidden_request_header(hf.name) {
+			return h2_error(code_protocol_error, stream_id, 'http2: forbidden header ${hf.name}')
+		}
+		if hf.name == 'te' && !strings.equal_fold(hf.value, 'trailers') {
+			return h2_error(code_protocol_error, stream_id, 'http2: TE must be trailers')
+		}
+		if hf.name == 'cookie' {
+			cookies << hf.value
+			continue
+		}
+		if hf.name == 'content-length' {
+			n := strconv.parse_int(hf.value.trim_space(), 10, 64) or {
+				return h2_error(code_protocol_error, stream_id, 'http2: invalid content-length')
+			}
+			if n < 0 {
+				return h2_error(code_protocol_error, stream_id, 'http2: invalid content-length')
+			}
+			if has_length && n != content_length {
+				return h2_error(code_protocol_error, stream_id, 'http2: conflicting content-length')
+			}
+			has_length = true
+			content_length = n
+		}
+		regular << hf
+	}
+	if method == '' || path == '' || scheme == '' {
+		return h2_error(code_protocol_error, stream_id, 'http2: missing request pseudo-header')
+	}
+	if method == 'CONNECT' {
+		return h2_error(code_protocol_error, stream_id, 'http2: CONNECT is not supported')
+	}
+	if !path.starts_with('/') {
+		return h2_error(code_protocol_error, stream_id, 'http2: path must start with /')
+	}
+	mut path_part := path
+	mut query_part := ''
+	if q := path.index('?') {
+		path_part = path[..q]
+		query_part = path[q + 1..]
+	}
+	mut headers := []u8{}
+	mut header_count := 0
+	if authority != '' {
+		headers << 'Host: '.bytes()
+		headers << authority.bytes()
+		headers << '\r\n'.bytes()
+		header_count++
+	}
+	for hf in regular {
+		headers << hf.name.bytes()
+		headers << ': '.bytes()
+		headers << hf.value.bytes()
+		headers << '\r\n'.bytes()
+		header_count++
+	}
+	if cookies.len > 0 {
+		headers << 'Cookie: '.bytes()
+		for i, c in cookies {
+			if i > 0 {
+				headers << '; '.bytes()
+			}
+			headers << c.bytes()
+		}
+		headers << '\r\n'.bytes()
+		header_count++
+	}
+	return RequestHead{
+		method:             method.bytes()
+		path:               path_part.bytes()
+		query:              query_part.bytes()
+		headers:            headers
+		header_count:       header_count
+		content_length:     content_length
+		has_content_length: has_length
+	}
+}
+
+// run_stream_task serves one HTTP/2 stream on its own task. The context and
+// scratch belong to the task; the connection loop never blocks on the handler.
+fn run_stream_task(state &H2Conn, stream &H2Stream) {
+	mut s := unsafe { &H2Conn(state) }
+	mut st := unsafe { &H2Stream(stream) }
+	mut ctx := vix.Ctx{}
+	mut scratch := kit.new_worker(body_buffer_max: s.body_buffer_max)
+	scratch.seed(mut ctx)
+	s.app.serve_into(mut ctx, &st.raw)
+	scratch.store(&ctx)
+	scratch.free()
+	st.respond(&ctx)
+	ctx.clear_after_response()
+	s.finish_task(mut st)
+}
+
+fn (mut s H2Conn) finish_task(mut st H2Stream) {
+	s.mu.lock()
+	st.task_done = true
+	if (st.send_done && st.remote_closed) || st.reset {
+		s.close_stream_locked(mut st)
+	}
+	s.mu.unlock()
+}
+
+fn parse_response_headers(block []u8) []HeaderField {
+	mut out := []HeaderField{}
+	mut at := 0
+	for at < block.len {
+		mut end := at
+		for end < block.len && block[end] != `\n` {
+			end++
+		}
+		mut line_end := end
+		if line_end > at && block[line_end - 1] == `\r` {
+			line_end--
+		}
+		if line_end > at {
+			line := block[at..line_end].bytestr()
+			if colon := line.index(':') {
+				if colon > 0 {
+					name := line[..colon].trim_space().to_lower()
+					value := line[colon + 1..].trim_space()
+					if name != '' && name != 'connection' && name != 'keep-alive'
+						&& name != 'proxy-connection' && name != 'transfer-encoding'
+						&& name != 'upgrade' && name != 'date' && name != 'content-length' {
+						out << HeaderField{
+							name:  name
+							value: value
+						}
+					}
+				}
+			}
+		}
+		at = if end < block.len { end + 1 } else { block.len }
+	}
+	return out
+}
+
+fn (mut s H2Conn) date_line() string {
+	s.mu.lock()
+	line := s.date.refresh().clone()
+	s.mu.unlock()
+	return line
+}
+
+fn (mut st H2Stream) send_headers(headers []HeaderField, end_stream bool) ! {
+	mut s := st.state
+	s.mu.lock()
+	if s.closed || s.closing || st.reset || st.send_done {
+		s.mu.unlock()
+		return error('http2: stream is closed')
+	}
+	mut block := []u8{}
+	s.encoder.encode(headers, mut block)!
+	append_headers_frames(mut s.out_pending, st.id, block, end_stream, s.peer_max_frame_size)!
+	if end_stream {
+		st.send_done = true
+	}
+	s.mu.unlock()
+	s.wake.wake()
+}
+
+fn append_headers_frames(mut out []u8, stream_id u32, block []u8, end_stream bool, max_frame int) ! {
+	if block.len <= max_frame {
+		mut flags := flag_end_headers
+		if end_stream {
+			flags |= flag_end_stream
+		}
+		append_frame(mut out, frame_headers, flags, stream_id, block)!
+		return
+	}
+	mut offset := 0
+	mut first := true
+	for offset < block.len {
+		n := if block.len - offset < max_frame { block.len - offset } else { max_frame }
+		chunk := block[offset..offset + n]
+		last := offset + n >= block.len
+		if first {
+			mut flags := u8(0)
+			if last {
+				flags |= flag_end_headers
+			}
+			if end_stream && last {
+				flags |= flag_end_stream
+			}
+			append_frame(mut out, frame_headers, flags, stream_id, chunk)!
+			first = false
+		} else {
+			flags := if last { flag_end_headers } else { u8(0) }
+			append_frame(mut out, frame_continuation, flags, stream_id, chunk)!
+		}
+		offset += n
+	}
+}
+
+fn (mut st H2Stream) send_data(payload []u8, end_stream bool) ! {
+	mut s := st.state
+	if payload.len == 0 {
+		if !end_stream {
+			return
+		}
+		s.mu.lock()
+		if s.closed || s.closing || st.reset || st.send_done {
+			s.mu.unlock()
+			return error('http2: stream is closed')
+		}
+		append_frame(mut s.out_pending, frame_data, flag_end_stream, st.id, []u8{}) or {
+			s.mu.unlock()
+			return err
+		}
+		st.send_done = true
+		s.mu.unlock()
+		s.wake.wake()
+		return
+	}
+	mut offset := 0
+	for offset < payload.len {
+		s.mu.lock()
+		for st.send_window <= 0 || s.conn_send_window <= 0 {
+			if s.closed || s.closing || st.reset || st.send_done {
+				s.mu.unlock()
+				return error('http2: stream is closed')
+			}
+			s.cond.wait()
+		}
+		if s.closed || s.closing || st.reset || st.send_done {
+			s.mu.unlock()
+			return error('http2: stream is closed')
+		}
+		mut avail := payload.len - offset
+		if avail > s.peer_max_frame_size {
+			avail = s.peer_max_frame_size
+		}
+		if i64(avail) > st.send_window {
+			avail = int(st.send_window)
+		}
+		if i64(avail) > s.conn_send_window {
+			avail = int(s.conn_send_window)
+		}
+		if avail <= 0 {
+			s.mu.unlock()
+			continue
+		}
+		last := offset + avail >= payload.len
+		flags := if last && end_stream { flag_end_stream } else { u8(0) }
+		append_frame(mut s.out_pending, frame_data, flags, st.id, payload[offset..offset + avail]) or {
+			s.mu.unlock()
+			return err
+		}
+		st.send_window -= i64(avail)
+		s.conn_send_window -= i64(avail)
+		offset += avail
+		if last && end_stream {
+			st.send_done = true
+		}
+		s.mu.unlock()
+		s.wake.wake()
+	}
+}
+
+fn build_response_fields(status int, block []u8, content_type string, date string, content_length i64, has_length bool) []HeaderField {
+	mut fields := []HeaderField{}
+	fields << HeaderField{
+		name:  ':status'
+		value: status.str()
+	}
+	if date != '' {
+		fields << HeaderField{
+			name:  'date'
+			value: date
+		}
+	}
+	if content_type != '' {
+		fields << HeaderField{
+			name:  'content-type'
+			value: content_type
+		}
+	}
+	for hf in parse_response_headers(block) {
+		fields << hf
+	}
+	if has_length {
+		fields << HeaderField{
+			name:  'content-length'
+			value: content_length.str()
+		}
+	}
+	return fields
+}
+
+fn (mut st H2Stream) respond(ctx &vix.Ctx) {
+	mut s := st.state
+	status := ctx.resp.status
+	method := st.raw.method
+	head_request := kit.is_head(method)
+	bodyless := kit.bodyless(status)
+	mut payload := []u8{}
+	mut produce := vix.StreamProducer(unsafe { nil })
+	mut file_path := ''
+	mut is_file := false
+	mut is_stream := false
+	mut is_bytes := false
+	match ctx.resp.body {
+		vix.Text {
+			payload = ctx.resp.body.value.bytes()
+		}
+		vix.Bytes {
+			payload = ctx.resp.body_buf
+			is_bytes = true
+		}
+		vix.BytesView {
+			payload = ctx.resp.body.bytes()
+			is_bytes = true
+		}
+		vix.File {
+			file_path = ctx.resp.body.path
+			is_file = true
+		}
+		vix.Stream {
+			produce = ctx.resp.body.produce
+			is_stream = true
+		}
+	}
+	mut final_status := status
+	mut content_type := ''
+	if is_file {
+		content_type = kit.resolve_content_type(ctx.resp.headers,
+			ctx.resp.content_type_or(ctx.resp.content_type), vix.mime_for(file_path))
+	} else if is_stream {
+		content_type = kit.resolve_content_type(ctx.resp.headers,
+			ctx.resp.content_type_or(ctx.resp.content_type), 'application/octet-stream')
+	} else {
+		fallback := if is_bytes && !ctx.resp.content_type_is_set() && ctx.resp.content_type == '' {
+			'application/octet-stream'
+		} else {
+			ctx.resp.content_type_or(ctx.resp.content_type)
+		}
+		content_type = kit.resolve_content_type(ctx.resp.headers, fallback, '')
+	}
+	mut has_length := !is_file && !is_stream
+	mut length := i64(payload.len)
+	if is_file {
+		file_text := os.read_file(file_path) or {
+			eprintln('vix/http2: cannot serve "${file_path}": ${err.msg()}')
+			final_status = 500
+			payload = 'the file cannot be read'.bytes()
+			length = i64(payload.len)
+			has_length = true
+			content_type = ''
+			is_file = false
+			''
+		}
+		if is_file {
+			payload = file_text.bytes()
+			length = i64(payload.len)
+			has_length = true
+		}
+	}
+	with_body := !bodyless && !head_request
+	date := s.date_line()
+	mut fields := build_response_fields(final_status, ctx.resp.headers, content_type, date, length,
+		has_length && !bodyless)
+	if !with_body {
+		st.send_headers(fields, true) or {
+			eprintln('vix/http2: response headers failed: ${err.msg()}')
+			return
+		}
+		return
+	}
+	if is_stream {
+		st.send_headers(fields, false) or {
+			eprintln('vix/http2: response headers failed: ${err.msg()}')
+			return
+		}
+		mut writer := H2StreamWriter{
+			stream: st
+		}
+		mut completed := false
+		produce_guarded(mut writer, produce, &completed)
+		if completed {
+			st.send_data([]u8{}, true) or {
+				eprintln('vix/http2: response end failed: ${err.msg()}')
+			}
+		} else {
+			s.send_rst_stream(st.id, code_internal_error)
+		}
+		return
+	}
+	if payload.len == 0 {
+		st.send_headers(fields, true) or {
+			eprintln('vix/http2: response headers failed: ${err.msg()}')
+			return
+		}
+		return
+	}
+	st.send_headers(fields, false) or {
+		eprintln('vix/http2: response headers failed: ${err.msg()}')
+		return
+	}
+	st.send_data(payload, true) or {
+		eprintln('vix/http2: response body failed: ${err.msg()}')
+	}
+}
+
+fn produce_guarded(mut writer H2StreamWriter, produce vix.StreamProducer, completed &bool) {
+	defer {
+		if msg := recover() {
+			eprintln('vix/http2: panic in a stream producer: ${msg}')
+		}
+	}
+	mut out := io.Writer(&writer)
+	produce(mut out) or {
+		eprintln('vix/http2: stream producer failed: ${err.msg()}')
+		return
+	}
+	unsafe {
+		*completed = true
+	}
+}

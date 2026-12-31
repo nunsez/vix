@@ -346,3 +346,9 @@ fn clear_raw_views(mut raw vix.RawRequest) {
 	raw.headers = []u8{}
 	raw.source = vix.Buffered{}
 }
+
+// new_protocol_factory returns the HTTP/1 protocol factory so a mixed-protocol
+// server can delegate HTTP/1 connections to this module.
+pub fn new_protocol_factory() socket_server.ProtocolFactory {
+	return Factory{}
+}

@@ -1,0 +1,472 @@
+module http2
+
+import io
+import net
+import net.mbedtls
+import sync.stdatomic
+import time
+import vix
+import vix.socket_server
+
+struct H2State {}
+
+struct H2TestFlag {
+mut:
+	set u64
+}
+
+struct H2TestServer {
+mut:
+	server &Server
+	flag   &H2TestFlag
+	addr   string
+}
+
+fn h2_free_addr() !string {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.str().all_after_last(':')
+	listener.close() or {}
+	return '127.0.0.1:${port}'
+}
+
+fn h2_app() !&vix.App {
+	app := vix.new(&H2State{})
+	app.routes(fn (mut r vix.Router) ! {
+		r.get('/hello', fn (mut c vix.Ctx) ! {
+			c.resp.text('hello h2')
+		})!
+		r.post('/echo', fn (mut c vix.Ctx) ! {
+			c.resp.text(c.req.body_str()!)
+		})!
+		r.get('/slow', fn (mut c vix.Ctx) ! {
+			time.sleep(120 * time.millisecond)
+			c.resp.text('slow')
+		})!
+		r.get('/fast', fn (mut c vix.Ctx) ! {
+			c.resp.text('fast')
+		})!
+		r.get('/stream', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.Stream{
+				produce: fn (mut w io.Writer) ! {
+					w.write('one'.bytes())!
+					w.write('two'.bytes())!
+					w.write('three'.bytes())!
+				}
+			}
+		})!
+	})!
+	return app
+}
+
+fn h2_start(app &vix.App, opts Options) !H2TestServer {
+	mut server_opts := opts
+	if server_opts.listen.len == 0 {
+		server_opts.listen = socket_server.listen_for_test(h2_free_addr()!)
+	}
+	mut s := new_server(server_opts)
+	mut flag := &H2TestFlag{}
+	app_opts := vix.Options{
+		shutdown_timeout: 2 * time.second
+		workers:          1
+		limits:           vix.Limits{
+			max_body_size:    1 << 20
+			max_header_count: 100
+			max_header_size:  65534
+		}
+	}
+	spawn fn [s, app, app_opts, flag] () {
+		s.run(app, app_opts) or { eprintln('h2 test server: ${err.msg()}') }
+		stdatomic.store_u64(&flag.set, 1)
+	}()
+	for _ in 0 .. 500 {
+		if s.bound_addr() != '' {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	bound := s.bound_addr()
+	if bound == '' {
+		return error('the h2 server did not bind')
+	}
+	return H2TestServer{
+		server: s
+		flag:   flag
+		addr:   bound
+	}
+}
+
+fn (t H2TestServer) stop() ! {
+	t.server.shutdown(2 * time.second)!
+	for _ in 0 .. 500 {
+		if stdatomic.load_u64(&t.flag.set) != 0 {
+			return
+		}
+		time.sleep(time.millisecond)
+	}
+	return error('the h2 server loop did not return')
+}
+
+struct TestFrame {
+	header  FrameHeader
+	payload []u8
+}
+
+struct H2Client {
+mut:
+	conn     &net.TcpConn     = unsafe { nil }
+	tls_conn &mbedtls.SSLConn = unsafe { nil }
+	buf      []u8
+	encoder  HpackEncoder
+	decoder  HpackDecoder
+	next_sid u32 = 1
+}
+
+fn h2_open(addr string) !H2Client {
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	mut c := H2Client{
+		conn:    conn
+		encoder: new_hpack_encoder()
+		decoder: new_hpack_decoder()
+	}
+	c.send_preface()!
+	return c
+}
+
+fn h2_open_tls(addr string, alpn []string) !H2Client {
+	host := addr.all_before_last(':')
+	port := int(strconv_parse(addr.all_after_last(':')))
+	mut conn := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{
+		validate:       false
+		read_timeout:   5 * time.second
+		write_timeout:  5 * time.second
+		alpn_protocols: alpn
+	})!
+	conn.dial(host, port)!
+	mut c := H2Client{
+		tls_conn: conn
+		encoder:  new_hpack_encoder()
+		decoder:  new_hpack_decoder()
+	}
+	c.send_preface()!
+	return c
+}
+
+fn (mut c H2Client) send_preface() ! {
+	mut pre := []u8{}
+	pre << client_preface.bytes()
+	mut settings := []u8{}
+	append_frame(mut settings, frame_settings, 0, 0, []u8{})!
+	pre << settings
+	c.write(pre)!
+}
+
+fn (mut c H2Client) close() {
+	if !isnil(c.tls_conn) {
+		c.tls_conn.close() or {}
+		return
+	}
+	c.conn.close() or {}
+}
+
+fn (mut c H2Client) write(data []u8) ! {
+	if !isnil(c.tls_conn) {
+		c.tls_conn.write(data)!
+		return
+	}
+	c.conn.write(data)!
+}
+
+fn (mut c H2Client) fill() ! {
+	mut chunk := []u8{len: 8192}
+	n := if !isnil(c.tls_conn) {
+		c.tls_conn.read(mut chunk)!
+	} else {
+		c.conn.read(mut chunk)!
+	}
+	if n <= 0 {
+		return error('connection closed')
+	}
+	c.buf << chunk[..n]
+}
+
+fn (mut c H2Client) read_frame() !TestFrame {
+	for {
+		if c.buf.len >= frame_header_size {
+			hdr := decode_frame_header(c.buf, max_frame_size_limit)!
+			total := frame_header_size + hdr.length
+			if c.buf.len >= total {
+				payload := c.buf[frame_header_size..total].clone()
+				c.buf = c.buf[total..].clone()
+				return TestFrame{
+					header:  hdr
+					payload: payload
+				}
+			}
+		}
+		c.fill()!
+	}
+}
+
+fn (mut c H2Client) write_headers(sid u32, headers []HeaderField, end_stream bool) ! {
+	mut block := []u8{}
+	c.encoder.encode(headers, mut block)!
+	mut flags := flag_end_headers
+	if end_stream {
+		flags |= flag_end_stream
+	}
+	mut frame := []u8{}
+	append_frame(mut frame, frame_headers, flags, sid, block)!
+	c.write(frame)!
+}
+
+fn (mut c H2Client) write_data(sid u32, data []u8, end_stream bool) ! {
+	mut flags := u8(0)
+	if end_stream {
+		flags |= flag_end_stream
+	}
+	mut frame := []u8{}
+	append_frame(mut frame, frame_data, flags, sid, data)!
+	c.write(frame)!
+}
+
+struct H2Response {
+	stream_id u32
+	status    int
+	headers   []HeaderField
+	body      []u8
+	end       bool
+}
+
+fn (mut c H2Client) read_response(sid u32) !H2Response {
+	mut block := []u8{}
+	mut headers := []HeaderField{}
+	mut body := []u8{}
+	mut got_headers := false
+	mut status := 0
+	mut end := false
+	for !end {
+		f := c.read_frame()!
+		match f.header.ftype {
+			frame_headers {
+				if f.header.stream_id == sid {
+					parsed := parse_headers_payload(f.payload, f.header.flags)!
+					block << parsed.fragment
+					if f.header.flags & flag_end_headers != 0 {
+						c.decoder.decode(block, mut headers, 0)!
+						got_headers = true
+						for hf in headers {
+							if hf.name == ':status' {
+								status = int(strconv_parse(hf.value))
+							}
+						}
+					}
+					if f.header.flags & flag_end_stream != 0 {
+						end = true
+					}
+				}
+			}
+			frame_continuation {
+				if f.header.stream_id == sid {
+					block << f.payload
+					if f.header.flags & flag_end_headers != 0 {
+						c.decoder.decode(block, mut headers, 0)!
+						got_headers = true
+						for hf in headers {
+							if hf.name == ':status' {
+								status = int(strconv_parse(hf.value))
+							}
+						}
+					}
+				}
+			}
+			frame_data {
+				if f.header.stream_id == sid {
+					data := parse_data_payload(f.payload, f.header.flags)!
+					body << data
+					if f.header.flags & flag_end_stream != 0 {
+						end = true
+					}
+				}
+			}
+			else {}
+		}
+	}
+	assert got_headers
+	return H2Response{
+		stream_id: sid
+		status:    status
+		headers:   headers
+		body:      body
+		end:       end
+	}
+}
+
+fn strconv_parse(s string) i64 {
+	mut n := i64(0)
+	for b in s.bytes() {
+		n = n * 10 + i64(b - `0`)
+	}
+	return n
+}
+
+fn request_headers(method string, path string) []HeaderField {
+	return [
+		HeaderField{
+			name:  ':method'
+			value: method
+		},
+		HeaderField{
+			name:  ':scheme'
+			value: 'http'
+		},
+		HeaderField{
+			name:  ':path'
+			value: path
+		},
+		HeaderField{
+			name:  ':authority'
+			value: 'localhost'
+		},
+	]
+}
+
+fn test_h2c_prior_knowledge_get() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_multiplexed_streams() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	// Send the slow stream first and the fast stream right behind it. The fast
+	// response must not wait for the slow handler.
+	mut batch := []u8{}
+	mut block1 := []u8{}
+	c.encoder.encode(request_headers('GET', '/slow'), mut block1)!
+	append_frame(mut batch, frame_headers, flag_end_headers | flag_end_stream, 1, block1)!
+	mut block3 := []u8{}
+	c.encoder.encode(request_headers('GET', '/fast'), mut block3)!
+	append_frame(mut batch, frame_headers, flag_end_headers | flag_end_stream, 3, block3)!
+	c.write(batch)!
+	mut order := []u32{}
+	mut bodies := map[u32]string{}
+	mut statuses := map[u32]int{}
+	for order.len < 2 {
+		f := c.read_frame()!
+		if f.header.ftype != frame_headers {
+			continue
+		}
+		sid := f.header.stream_id
+		if sid == 0 || sid in order {
+			continue
+		}
+		parsed := parse_headers_payload(f.payload, f.header.flags)!
+		mut headers := []HeaderField{}
+		c.decoder.decode(parsed.fragment, mut headers, 0)!
+		mut status := 0
+		for hf in headers {
+			if hf.name == ':status' {
+				status = int(strconv_parse(hf.value))
+			}
+		}
+		mut body := []u8{}
+		mut end := f.header.flags & flag_end_stream != 0
+		for !end {
+			next := c.read_frame()!
+			if next.header.ftype == frame_data && next.header.stream_id == sid {
+				body << parse_data_payload(next.payload, next.header.flags)!
+				if next.header.flags & flag_end_stream != 0 {
+					end = true
+				}
+			}
+		}
+		order << sid
+		bodies[sid] = body.bytestr()
+		statuses[sid] = status
+	}
+	assert order.len == 2
+	assert order[0] == 3, 'expected the fast stream first, got ${order}'
+	assert statuses[1] == 200 && statuses[3] == 200
+	assert bodies[1] == 'slow'
+	assert bodies[3] == 'fast'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_streaming_request_body() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut headers := request_headers('POST', '/echo')
+	headers << HeaderField{
+		name:  'content-length'
+		value: '5'
+	}
+	c.write_headers(1, headers, false)!
+	c.write_data(1, 'hel'.bytes(), false)!
+	c.write_data(1, 'lo'.bytes(), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_streaming_response() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/stream'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'onetwothree'
+	c.close()
+	t.stop()!
+}
+
+fn test_plaintext_http1_fallback() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut conn := net.dial_tcp(t.addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write('GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes())!
+	mut buf := []u8{len: 4096}
+	mut out := []u8{}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		out << buf[..n]
+	}
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 200 OK'), text
+	assert text.ends_with('hello h2'), text
+	conn.close() or {}
+	t.stop()!
+}
+
+fn test_tls_alpn_h2() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{
+		tls_cert: 'socket_server/testdata/tls_cert.pem'
+		tls_key:  'socket_server/testdata/tls_key.pem'
+	})!
+	mut c := h2_open_tls(t.addr, ['h2'])!
+	assert c.tls_conn.negotiated_alpn() == 'h2'
+	c.write_headers(1, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}

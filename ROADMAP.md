@@ -37,7 +37,7 @@ the example build; a regression over 20% in a benchmark blocks the change.
   Implement frames, HPACK (static/dynamic tables, Huffman), settings and unit tests
   against RFC vectors; no server integration yet. Done when the codec tests and
   microbenchmarks pass.
-- [ ] **25.5 HTTP/2 connection and request/response** — D251, D252.
+- [x] **25.5 HTTP/2 connection and request/response** — D251, D252.
   Implement connection/stream state, SETTINGS/PING/WINDOW_UPDATE/RST_STREAM/GOAWAY,
   request mapping, buffered and streamed bodies, in-memory responses, TLS ALPN `h2`
   and h2c prior knowledge. Done when single-stream and multiplexed socket tests pass.
