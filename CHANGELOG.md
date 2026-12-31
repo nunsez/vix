@@ -7,16 +7,57 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
+
+### Added
+
+- **Zero-copy request and response paths.** `Request.body_bytes()` returns a buffered body as
+  a view of the adapter buffer, `Request.body_reader()` returns a concrete `BodyReader`, and
+  `Response.bytes_view()` sets a request-scoped `BytesView` body without copying, and `Body`
+  gains the `BytesView` variant (`Response.snapshot()` materializes it as `Text`). The
+  transport surface adds `kit.ResponseBody` and `kit.write_response_head_dated()`: `viper`
+  writes the head and body with one scatter-gather call and copies the remainder into its
+  output buffer on a partial write or block (D242, D243).
+- **Optional OpenSSL TLS backend in `viper`.** Building with `-d vix_openssl` selects the
+  system OpenSSL record layer; the default build stays on bundled mbedTLS with the Linux kTLS
+  path. Both backends share the TLS contract, and their state is isolated by
+  compile-time-selected files (D245).
 
 ### Changed
 
-- **Hub timers use a monotonic nanosecond clock and sub-millisecond waits.** `Hub.now()`/`HubOpts.now` are monotonic ns, Linux waits with `epoll_pwait2` (per-loop fallback to `epoll_wait`), and BSD/macOS pass a `timespec`; wall-clock time remains only in the `Date` header. Each timer leaves the heap before its callback runs, a timer added by a callback waits for the next turn, and the loop flushes timer writes at the end of the turn (D247, E254).
-- **`vix.middleware.gzip` encodes JSON bodies ~1.6x faster and ~11% smaller.** The pure-V DEFLATE encoder now uses four-byte hashing, chunk-sized hash tables, lazy matching, packed tokens, a raw-pointer bit writer and faster Huffman construction; the default level 4 remains the best by effective score (D246, E252).
+- **`viper` validates the HTTP/1.1 request head strictly before dispatch.** Exactly one
+  non-empty `Host` matching the RFC 3986 allowlist, an absolute-form target normalized to its
+  path and authority, an RFC 9110 method token, a visible-ASCII target, no NUL or bare CR in
+  the header block, a 400 for an overflowing chunk size, and `Expect: 100-continue` answered
+  with an interim `100 Continue` (D237).
+- **`vix.middleware.gzip` uses its own pure-V DEFLATE encoder.** It is ~1.6x faster and ~11%
+  smaller at the default level, which changes from 6 to 4, and it sends the original body
+  when gzip would not shrink it (D238, D239, D240, D241, D246).
+- **`viper` retains grown read buffers.** A released read buffer up to
+  `max(read_buffer, 128 KiB)` stays in the lane pool within its 512 KiB budget, and a
+  non-chunked body grows directly to its declared `Content-Length` (D244).
+- **WebSocket handshake and frame paths allocate less.** `WsHandler.capture_request`
+  defaults to `false`, so `Ws.request` is empty unless a handler opts in; the handshake
+  validates the key, computes the accept digest and builds the 101 head on the stack, `Ws`
+  objects are reused from a bounded per-route free list, `Ws.pending` starts empty, and frame
+  validation and unmasking are faster without a per-frame unmask allocation.
+  `RawRequest.remote_addr` is a zero-copy view valid for the connection lifetime, and
+  `Request.client_ip()` may return a view of it, so a caller must copy it before retaining it
+  past the request (D248).
+- **Hub timers use a monotonic nanosecond clock and sub-millisecond waits.** `Hub.now()`/
+  `HubOpts.now` and timer deadlines are monotonic ns, Linux waits with `epoll_pwait2`
+  (per-loop fallback to `epoll_wait`), and BSD/macOS pass a `timespec`; wall-clock time
+  remains only in the `Date` header. Each timer leaves the heap before its callback runs, a
+  timer added by a callback waits for the next turn, and the loop flushes timer writes at the
+  end of the turn. `hub.duration_ns` exposes the non-negative duration conversion (D247).
+- **Hub client and loop output paths do less per operation.** A client caches its descriptor
+  and watch interest, and loop-owned writes take a tighter fast path.
 
 ### Fixed
 
-- **`viper` builds on macOS again.** The kTLS source lives in the platform-selected `tls_linux.v` and its body is guarded by `$if !vix_openssl`, so V 0.5.3 does not compile Linux-only declarations on macOS or in the OpenSSL build.
+- **`viper` builds on macOS again.** The kTLS source lives in the platform-selected
+  `tls_linux.v` and its body is guarded by `$if !vix_openssl`, so V 0.5.3 does not compile
+  Linux-only declarations on macOS or in the OpenSSL build.
 
 ## [0.5.0] - 2026-12-28
 
