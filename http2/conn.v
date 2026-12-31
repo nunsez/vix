@@ -951,9 +951,7 @@ fn (mut s H2Conn) schedule_stream(stream &H2Stream) {
 		return
 	}
 	mut ex := s.executor
-	ex.spawn(fn [s, stream] () {
-		run_stream_task(s, stream)
-	})
+	ex.spawn(stream)
 }
 
 // fail_connection_plain queues a GOAWAY without a transport connection. It is
@@ -1278,6 +1276,12 @@ fn run_stream_task(state &H2Conn, stream &H2Stream) {
 	}
 	s.finish_task(mut st)
 	completed = true
+}
+
+// run lets the stream itself be the task submitted to the executor.
+fn (mut st H2Stream) run() {
+	mut s := st.state
+	run_stream_task(s, st)
 }
 
 // abort_task finishes a stream whose task left before finish_task, for example

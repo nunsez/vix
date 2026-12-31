@@ -767,9 +767,10 @@ mut:
 	count int
 }
 
-fn (mut e CountingExecutor) spawn(task fn ()) {
+fn (mut e CountingExecutor) spawn(task vix.Task) {
 	e.count++
-	task()
+	mut t := task
+	t.run()
 }
 
 fn test_abort_task_resets_incomplete_stream() {

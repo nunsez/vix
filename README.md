@@ -300,7 +300,7 @@ Three runtimes can keep a connection open, and the choice is a cost decision:
 | runtime | what one connection costs | use it for |
 | --- | --- | --- |
 | inline `Stream` (`c.resp.stream`, `c.resp.sse_events`) | one worker for the whole body (D85) | a finite body, or a handful of subscribers |
-| `vix.rt` (`rt.serve` on a detached connection) | one OS thread and about 36 KB of resident set (E161) | up to a few hundred connections, or a protocol that blocks per connection |
+| `vix.rt` (`rt.serve` on a detached connection) | one OS thread and about 36 KB of resident set with the default `vix.ThreadExecutor` (E161) | up to a few hundred connections, or a protocol that blocks per connection |
 | `vix.hub` (`app.hub()`, `hub.attach`) | about 4.5 KB per idle connection (E162) | thousands of idle connections: WebSocket, SSE, a protocol of your own |
 
 The hub's numbers: 10 000 connections on one loop deliver 20 000 events/s at 66 % of one core

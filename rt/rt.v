@@ -1,6 +1,7 @@
 module rt
 
 import vix
+import vix.internal.heap as vheap
 
 // rt_prefix marks the lines the runtime writes to the log.
 const rt_prefix = 'vix.rt: '
@@ -43,15 +44,36 @@ const rt_prefix = 'vix.rt: '
 // long-lived connections wants a reactor, not one task per connection.
 pub fn serve(app &vix.App, conn vix.Conn, handler fn (mut conn vix.Conn) !) ! {
 	id := app.track_detached(conn)!
+	mut task := &DetachedTask{
+		app:     app
+		id:      id
+		conn:    conn
+		handler: handler
+	}
 	mut executor := vix.TaskExecutor(vix.ThreadExecutor{})
-	executor.spawn(fn [app, id, conn, handler] () {
-		run(app, id, conn, handler)
-	})
+	executor.spawn(task)
 }
 
-// run is the body of the detached thread: the recover frame is the outermost, so
+// DetachedTask carries one detached handler across the task boundary without a
+// closure; it is heap-owned and released by run when the no-GC build is active.
+struct DetachedTask {
+mut:
+	app     &vix.App
+	id      u64
+	conn    vix.Conn
+	handler fn (mut conn vix.Conn) ! = unsafe { nil }
+}
+
+fn (mut t DetachedTask) run() {
+	defer {
+		vheap.release_ptr(voidptr(t))
+	}
+	run(t.app, t.id, t.conn, t.handler)
+}
+
+// run is the body of the detached task: the recover frame is the outermost, so
 // a panic in the handler is logged and the release below still runs, and the
-// release is the last thing the thread does, so the application knows the handler
+// release is the last thing the task does, so the application knows the handler
 // has returned and closes the connection if a shutdown did not.
 fn run(app &vix.App, id u64, conn vix.Conn, handler fn (mut conn vix.Conn) !) {
 	mut c := conn
