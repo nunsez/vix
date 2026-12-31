@@ -8,13 +8,13 @@ import strconv
 import strings
 import time
 import vix
-import vix.viper
+import vix.http1
 import wire
 
 // Real-socket benchmark of HTML rendering through the public API: a 25 KB and a
 // 100 KB page, each rendered with `Response.html` (builder -> string) and
 // `Response.html_bytes` (directly into the reusable response buffer), over a
-// keep-alive pipelined connection to a `viper` server in a child process.
+// keep-alive pipelined connection to a `http1` server in a child process.
 //
 //	v -prod run benchmarks/html_render.v
 //
@@ -417,7 +417,7 @@ fn print_table(rows []Row, pass int, allocator string, cfg BenchConfig) {
 	if cfg.body_buffer_max > 0 {
 		policy += ' body_buffer_max ${cfg.body_buffer_max}'
 	}
-	println('html render, viper over loopback (pipelined ${batch_depth}), allocator ${allocator}${policy}, pass ${pass}')
+	println('html render, http1 over loopback (pipelined ${batch_depth}), allocator ${allocator}${policy}, pass ${pass}')
 	for row in rows {
 		rps := if row.ns > 0 { 1_000_000_000 / row.ns } else { 0 }
 		alloc := if row.heap_tracked {
@@ -506,5 +506,5 @@ fn run_server(addr string, cfg BenchConfig) ! {
 	spec25 := page_spec(target_25k)
 	spec100 := page_spec(target_100k)
 	mut app := build(spec25, spec100, cfg)!
-	app.run(viper.new(addr: addr))!
+	app.run(http1.new(addr: addr))!
 }

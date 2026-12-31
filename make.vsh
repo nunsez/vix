@@ -33,9 +33,9 @@ fn main() {
 	)
 	ctx.add_flow(
 		id:   'openssl'
-		help: 'run the viper TLS tests with the optional OpenSSL backend'
-		flow: cmd('v', '-d', 'vix_openssl', 'test', 'viper/tls_test.v',
-			'viper/tls_linux_test.v')
+		help: 'run the http1 TLS tests with the optional OpenSSL backend'
+		flow: cmd('v', '-d', 'vix_openssl', 'test', 'http1/tls_test.v',
+			'http1/tls_linux_test.v')
 	)
 	ctx.add_flow(
 		id:   'check-md'
@@ -99,7 +99,7 @@ const bench_tests = [
 	'adapter/fast/map_bench_test.v',
 	'hub/conn_bench_test.v',
 	'adapter/kit/write_bench_test.v',
-	'viper/parse_bench_test.v',
+	'http1/parse_bench_test.v',
 	'middleware/cors/cors_bench_test.v',
 	'middleware/logger/logger_bench_test.v',
 	'middleware/gzip/gzip_bench_test.v',

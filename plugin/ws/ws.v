@@ -866,7 +866,7 @@ fn tick_for(idle time.Duration) time.Duration {
 }
 
 // new returns the route handler that upgrades a request and keeps the connection
-// on the event loop of the transport that served the upgrade. With `viper` and
+// on the event loop of the transport that served the upgrade. With `http1` and
 // `App.hub` that loop is one of the application's hub workers, so HTTP requests
 // and WebSockets share the same workers and `broadcast` reaches every one of
 // them. A transport with no event loop of its own, such as `adapter/fast`, has no
@@ -882,7 +882,7 @@ pub fn new(handler WsHandler) vix.Handler {
 
 // new_on returns the route handler that upgrades a request and attaches the
 // connection to `loop`, a pool the application owns. Use it when the transport
-// has no serving loop of its own, such as `adapter/fast`; with `viper` prefer
+// has no serving loop of its own, such as `adapter/fast`; with `http1` prefer
 // `new`, which keeps the connection on the worker that served the upgrade.
 pub fn new_on(loop &hub.Pool, handler WsHandler) vix.Handler {
 	return new_route(handler, loop, false)

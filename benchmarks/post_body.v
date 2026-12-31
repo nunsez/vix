@@ -2,7 +2,7 @@ module main
 
 import time
 import vix
-import vix.viper
+import vix.http1
 import wire
 
 // Body-upload benchmark: a keep-alive connection posts a fixed body to a route
@@ -48,7 +48,7 @@ fn run() ! {
 	mut done := chan string{}
 	spawn fn [mut app, addr, done] () {
 		mut message := ''
-		app.run(viper.new(addr: addr)) or { message = err.msg() }
+		app.run(http1.new(addr: addr)) or { message = err.msg() }
 		done <- message
 	}()
 	wire.wait_listening(addr, 5 * time.second)!

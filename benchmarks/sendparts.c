@@ -1,6 +1,6 @@
 // Measures the plaintext scatter-gather crossover: sendmsg with a head iovec and a
 // body iovec against copying head+body into one buffer and calling send. The
-// server uses the result to choose `scatter_min_body` in viper/worker.v.
+// server uses the result to choose `scatter_min_body` in http1/response.v.
 //
 //	cc -O2 -o /tmp/sendparts_bench benchmarks/sendparts.c && /tmp/sendparts_bench
 //

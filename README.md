@@ -18,7 +18,7 @@ vix is designed around a few ideas:
 
 ## Install
 
-V 0.5.3 (`b95e3f08f` or newer), and nothing else: the core and `vix.viper` import only the V
+V 0.5.3 (`b95e3f08f` or newer), and nothing else: the core and `vix.http1` import only the V
 standard library, and the optional `fasthttp` adapter imports `fasthttp` and no other module.
 
 ```sh
@@ -49,7 +49,7 @@ spelled `vix.`; the rest of the program is the same.
 
 ```v
 import vix
-import vix.viper
+import vix.http1
 
 struct State {}
 
@@ -68,11 +68,11 @@ fn build() !&vix.App {
 
 fn main() {
 	app := build()!
-	app.run(viper.new(addr: '127.0.0.1:8080'))!
+	app.run(http1.new(addr: '127.0.0.1:8080'))!
 }
 ```
 
-`vix.viper` is the framework's own HTTP/1.1 server; `vix.adapter.fast` remains available as the
+`vix.http1` is the framework's own HTTP/1.1 server; `vix.adapter.fast` remains available as the
 `fasthttp`-backed adapter and takes the same `app.run(...)` call with its own address:
 `app.run(fast.new(addr: ':8080'))!`.
 
@@ -121,7 +121,7 @@ r.get('/users', fn [users] (mut c vix.Ctx) ! {
 })!
 ```
 
-**3. TLS is in `viper`, not in `fasthttp`.** `viper` terminates TLS 1.2/1.3 with AEAD suites
+**3. TLS is in `http1`, not in `fasthttp`.** `http1` terminates TLS 1.2/1.3 with AEAD suites
 when given a certificate and key; the `fasthttp` adapter speaks plain HTTP/1.1 only. See
 *Deployment* for the options and the proxy path.
 
@@ -307,7 +307,7 @@ with a publish p99 of 235 µs (E163), and 1 000 SSE subscribers cost 20.5 µs at
 one event (E168). At those counts a thread per connection is a resident stack per connection and
 a thread the collector stops for every collection. `app.hub()` creates a pool with one loop per
 available CPU by default and resizes it to the configured worker count when the app runs; pass
-`app.hub(hub.HubOpts{workers: 1})` to keep a single loop. With `viper` the pool's loops are the
+`app.hub(hub.HubOpts{workers: 1})` to keep a single loop. With `http1` the pool's loops are the
 HTTP workers too, so WebSockets share the same event loops as requests instead of adding a
 second set of threads. `ws.new(on_message: ...)` keeps a connection on the worker that served
 its upgrade; `ws.new_on(loop, on_message: ...)` is the explicit form for `adapter/fast`, which
@@ -499,7 +499,7 @@ fn main() {
 	app := vix.new(&State{})
 	opts := config()!
 	app.configure(opts)
-	app.run(viper.new(addr: opts.addr))!
+	app.run(http1.new(addr: opts.addr))!
 }
 ```
 
@@ -511,7 +511,7 @@ through the `build` it already uses, so a broken deployment fails the same way i
 
 ## Deployment
 
-`viper` terminates TLS itself when configured with a certificate and key. TLS 1.2 and 1.3 with
+`http1` terminates TLS itself when configured with a certificate and key. TLS 1.2 and 1.3 with
 AEAD suites only; ALPN negotiates `http/1.1` when offered and accepts no ALPN as well. The
 certificate and key are loaded once at startup (no runtime reload, session tickets disabled).
 `takeover`, `detach`, `rt.serve`, WebSocket and SSE work over TLS. The default build uses
@@ -525,8 +525,8 @@ app := vix.new(&State{})
 app.routes(fn (mut r vix.Router) ! {
 	r.get('/hello', hello)!
 })!
-plain := viper.new(addr: '0.0.0.0:8080')
-tls := viper.new(
+plain := http1.new(addr: '0.0.0.0:8080')
+tls := http1.new(
 	addr: '0.0.0.0:8081'
 	tls_cert: '/certs/server.crt'
 	tls_key: '/certs/server.key'
@@ -689,7 +689,7 @@ the router.
 ## Status
 
 `0.5.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
-body, limits, shutdown and the in-process test client), the framework's own `viper` HTTP/1.1
+body, limits, shutdown and the in-process test client), the framework's own `http1` HTTP/1.1
 server with native TLS and the `fasthttp` adapter (serializer, file and stream responses), eight
 middleware packages (logger, request ids, CORS, timeout, session, CSRF,
 auth, gzip), the `vix.jsondoc` document module, the `assets` plugin for static files, the worker

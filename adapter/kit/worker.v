@@ -9,7 +9,7 @@ import vix.internal.heap as vheap
 // that builds a fresh context per request still allocates none of these slices.
 //
 // How long an instance lives is the adapter's choice. An adapter whose execution
-// lane serves one request at a time — `fast` per thread and `viper` per loop —
+// lane serves one request at a time — `fast` per thread and `http1` per loop —
 // keeps one per lane: the context is dead once the request is answered, the
 // adapter clears the borrowed slices before the next request, and the lane takes
 // the arrays back. An adapter whose context can outlive its request keeps one per

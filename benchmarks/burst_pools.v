@@ -5,7 +5,7 @@ import os
 import strconv
 import time
 import vix
-import vix.viper
+import vix.http1
 import wire
 
 // Burst-pool benchmark: one worker answers a burst of connections with 32 KiB
@@ -89,7 +89,7 @@ fn run_server(addr string, workers int) ! {
 		r.get('/bytes', bytes_route)!
 		r.get('/__rss', rss_route)!
 	})!
-	app.run(viper.new(addr: addr))!
+	app.run(http1.new(addr: addr))!
 }
 
 fn execute(connections int, burst bool) ! {

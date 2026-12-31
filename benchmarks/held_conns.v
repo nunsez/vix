@@ -5,11 +5,11 @@ import os
 import strconv
 import time
 import vix
-import vix.viper
+import vix.http1
 import wire
 
 // Held-connection memory benchmark: opens a number of keep-alive connections to
-// a `viper` server in a child process, sends one request on each, leaves them
+// a `http1` server in a child process, sends one request on each, leaves them
 // idle, and reports the server RSS delta per held connection. The RSS after the
 // client closes them is informational only: a GC or allocator may retain freed
 // pages, so it does not prove a leak; run the same command with `-gc none` to see
@@ -59,7 +59,7 @@ fn run_server(addr string) ! {
 		r.get('/', hello)!
 		r.get('/__rss', rss)!
 	})!
-	app.run(viper.new(addr: addr))!
+	app.run(http1.new(addr: addr))!
 }
 
 fn execute(connections int) ! {

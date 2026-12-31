@@ -3,7 +3,7 @@ module main
 import time
 import vix
 import vix.adapter.fast
-import vix.viper
+import vix.http1
 import wire
 
 // End-to-end benchmark: a real socket between the client and the server, so one row
@@ -143,7 +143,7 @@ fn main() {
 
 fn execute() ! {
 	run_transport('fasthttp')!
-	run_transport('viper')!
+	run_transport('http1')!
 }
 
 // run_transport measures one server end to end.
@@ -178,8 +178,8 @@ fn run_transport(name string) ! {
 
 fn run_server(mut app vix.App, name string, addr string, done chan string) {
 	mut message := ''
-	if name == 'viper' {
-		app.run(viper.new(addr: addr)) or { message = err.msg() }
+	if name == 'http1' {
+		app.run(http1.new(addr: addr)) or { message = err.msg() }
 	} else {
 		app.run(fast.new(addr: addr)) or { message = err.msg() }
 	}

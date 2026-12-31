@@ -24,15 +24,15 @@ the example build; a regression over 20% in a benchmark blocks the change.
 
 - [x] **25.1 Decisions and public API for the split** — D249–D253.
   Fixed in `SPECIFICATION.md` and `ROADMAP.md`; docs check green.
-- [ ] **25.2 Split `viper` into `socket_server` and `http1`** — D249, D251.
+- [x] **25.2 Split `viper` into `socket_server` and `http1`** — D249, D251.
   Move listeners, workers, TLS, buffers and lifecycle into `socket_server`; move the
   parser, framing, response writer and takeover into `http1`; remove `viper` and update
   examples, benchmarks and tests. Done when the gate, example build and HTTP/1
   benchmarks are green within 20%.
 - [ ] **25.3 Unix listeners and protocol selection** — D250, D251.
   Add `Address = Tcp | Unix`, Unix bind/accept/cleanup and tests; make TLS ALPN a
-  configured list and add the `Protocol` seam in `socket_server`. Done when Unix socket
-  and ALPN tests pass and HTTP/1 runs through the seam.
+  configured list. Done when Unix socket and ALPN tests pass and HTTP/1 runs through the
+  protocol seam.
 - [ ] **25.4 HTTP/2 codec** — D252.
   Implement frames, HPACK (static/dynamic tables, Huffman), settings and unit tests
   against RFC vectors; no server integration yet. Done when the codec tests and
