@@ -46,7 +46,7 @@ the example build; a regression over 20% in a benchmark blocks the change.
   request-task executor seam, stream-scoped takeover/detach, HTTP/1.1 Upgrade h2c with
   stream 1 and mixed ALPN listeners. Done when flow-control, Upgrade, takeover and
   M:N ownership tests pass.
-- [ ] **25.7 Hardening and acceptance** — D249–D253.
+- [x] **25.7 Hardening and acceptance** — D249–D253.
   h2spec/curl smoke, malformed-input and shutdown-race tests, memory/soak runs,
   benchmarks recorded as `E*`. Done when `v make.vsh check`, the example build and the
   required benchmarks are green.

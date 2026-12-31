@@ -16,6 +16,7 @@ mut:
 	body_buffer_max int
 	executor        TaskExecutor
 	scratch_pool    &ScratchPool = unsafe { nil }
+	tracker         &TaskTracker = unsafe { nil }
 	free_mixed      []&MixedConn
 }
 
@@ -26,12 +27,16 @@ const max_free_mixed = 256
 // HTTP/2 client preface, and HTTP/1.1 is delegated to the http1 module.
 struct Factory {
 mut:
-	opts Options
+	opts         Options
+	tracker      &TaskTracker = unsafe { nil }
+	scratch_pool &ScratchPool = unsafe { nil }
 }
 
-fn new_factory(opts Options) Factory {
+fn new_factory(opts Options, tracker &TaskTracker, scratch_pool &ScratchPool) Factory {
 	return Factory{
-		opts: opts
+		opts:         opts
+		tracker:      tracker
+		scratch_pool: scratch_pool
 	}
 }
 
@@ -41,7 +46,11 @@ fn (f Factory) new_worker(opts socket_server.Options, body_buffer_max int) voidp
 		h2_opts:         f.opts
 		body_buffer_max: body_buffer_max
 		executor:        f.opts.executor
-		scratch_pool:    new_scratch_pool(body_buffer_max)
+		scratch_pool:    f.scratch_pool
+		tracker:         f.tracker
+	}
+	if !isnil(w.scratch_pool) {
+		w.scratch_pool.body_buffer_max = body_buffer_max
 	}
 	w.h1_worker = w.h1_factory.new_worker(opts, body_buffer_max)
 	return voidptr(w)
@@ -55,11 +64,6 @@ fn (f Factory) free_worker(worker voidptr) {
 	if !isnil(w.h1_worker) {
 		w.h1_factory.free_worker(w.h1_worker)
 		w.h1_worker = unsafe { nil }
-	}
-	if !isnil(w.scratch_pool) {
-		w.scratch_pool.free_all()
-		vheap.release_ptr(w.scratch_pool)
-		w.scratch_pool = unsafe { nil }
 	}
 	for s in w.free_mixed {
 		vheap.release_ptr(s)

@@ -125,8 +125,11 @@ fn (o Options) transport() socket_server.Options {
 @[heap]
 pub struct Server {
 mut:
-	inner &socket_server.Server
-	opts  Options
+	inner        &socket_server.Server
+	opts         Options
+	tracker      &TaskTracker
+	scratch_pool &ScratchPool
+	quiesced     bool
 }
 
 // new returns the HTTP/2 server for `App.run`, configured with `opts`.
@@ -142,9 +145,13 @@ pub fn new_server(opts Options) &Server {
 		// Validation is repeated by prepare so the error reaches App.run; keep the
 		// constructor infallible like the other adapters.
 	}
+	mut tracker := new_task_tracker()
+	mut pool := new_scratch_pool(0)
 	return &Server{
-		inner: socket_server.new_server(resolved.transport(), new_factory(resolved))
-		opts:  resolved
+		inner:        socket_server.new_server(resolved.transport(), new_factory(resolved, tracker, pool))
+		opts:         resolved
+		tracker:      tracker
+		scratch_pool: pool
 	}
 }
 
@@ -160,9 +167,20 @@ pub fn (mut s Server) run(app &vix.App, opts vix.Options) ! {
 	s.inner.run(app, opts)!
 }
 
-// shutdown stops accepting and waits for the connection loops up to `timeout`.
+// shutdown stops accepting, closes the connections, waits for every request task
+// to finish and then frees the shared scratch pool. A timeout leaves the pool
+// alive because a live task may still use it.
 pub fn (mut s Server) shutdown(timeout time.Duration) ! {
+	deadline := time.sys_mono_now() + u64(if timeout > 0 { timeout } else { 0 })
+	s.tracker.begin_shutdown()
 	s.inner.shutdown(timeout)!
+	if !s.tracker.wait_until(deadline) {
+		return error('vix/http2: shutdown timed out waiting for request tasks')
+	}
+	if !s.quiesced {
+		s.quiesced = true
+		s.scratch_pool.free_all()
+	}
 }
 
 // bound_addr returns the address the first listener bound to.

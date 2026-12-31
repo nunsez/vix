@@ -42,6 +42,10 @@ fn h2_app() !&vix.App {
 		r.post('/echo', fn (mut c vix.Ctx) ! {
 			c.resp.text(c.req.body_str()!)
 		})!
+		r.post('/ignore', fn (mut c vix.Ctx) ! {
+			body := c.req.body_str() or { '' }
+			c.resp.text(body)
+		})!
 		r.get('/slow', fn (mut c vix.Ctx) ! {
 			time.sleep(120 * time.millisecond)
 			c.resp.text('slow')
@@ -849,5 +853,224 @@ fn test_tls_alpn_http1_fallback() {
 	assert text.starts_with('HTTP/1.1 200 OK'), text
 	assert text.ends_with('hello h2'), text
 	conn.close() or {}
+	t.stop()!
+}
+
+fn read_until_frame(mut c H2Client, ftype u8, sid u32) !TestFrame {
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == ftype && (sid == 0 || f.header.stream_id == sid) {
+			return f
+		}
+	}
+	return error('frame ${ftype} on stream ${sid} not received')
+}
+
+fn test_h2_malformed_preface_closes() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{
+		tls_cert: 'socket_server/testdata/tls_cert.pem'
+		tls_key:  'socket_server/testdata/tls_key.pem'
+	})!
+	host := t.addr.all_before_last(':')
+	port := int(strconv_parse(t.addr.all_after_last(':')))
+	mut conn := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{
+		validate:       false
+		read_timeout:   2 * time.second
+		write_timeout:  2 * time.second
+		alpn_protocols: ['h2']
+	})!
+	conn.dial(host, port)!
+	assert conn.negotiated_alpn() == 'h2'
+	conn.write('NOT AN HTTP/2 CLIENT PREFACE'.bytes())!
+	mut buf := []u8{len: 4096}
+	mut out := []u8{}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		out << buf[..n]
+	}
+	mut pos := 0
+	mut saw_goaway := false
+	for pos + 9 <= out.len {
+		fh := decode_frame_header(out[pos..], max_frame_size_limit) or { break }
+		if fh.ftype == frame_goaway {
+			saw_goaway = true
+			break
+		}
+		pos += 9 + fh.length
+	}
+	assert saw_goaway
+	conn.close() or {}
+	t.stop()!
+}
+
+fn test_h2_data_on_stream_zero_is_protocol_error() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut frame := []u8{}
+	append_frame(mut frame, frame_data, 0, 0, 'x'.bytes())!
+	c.write(frame)!
+	mut f := c.read_frame()!
+	if f.header.ftype != frame_goaway {
+		f = read_until_frame(mut c, frame_goaway, 0)!
+	}
+	ga := parse_goaway(f.payload)!
+	assert ga.error_code == code_protocol_error
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_unexpected_continuation_is_protocol_error() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut frame := []u8{}
+	append_frame(mut frame, frame_continuation, flag_end_headers, 1, []u8{})!
+	c.write(frame)!
+	f := read_until_frame(mut c, frame_goaway, 0)!
+	ga := parse_goaway(f.payload)!
+	assert ga.error_code == code_protocol_error
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_invalid_header_resets_stream_and_keeps_connection() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	bad := [
+		HeaderField{
+			name:  ':method'
+			value: 'GET'
+		},
+		HeaderField{
+			name:  ':path'
+			value: '/hello'
+		},
+		HeaderField{
+			name:  ':scheme'
+			value: 'http'
+		},
+		HeaderField{
+			name:  'Bad-Name'
+			value: 'x'
+		},
+	]
+	c.write_headers(1, bad, true)!
+	f := read_until_frame(mut c, frame_rst_stream, 1)!
+	rst := parse_rst_stream(f.payload)!
+	assert rst == code_protocol_error
+	c.write_headers(3, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(3)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_max_concurrent_streams_refuses_stream() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{
+		max_concurrent_streams: 1
+	})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/slow'), true)!
+	c.write_headers(3, request_headers('GET', '/fast'), true)!
+	mut got_rst := false
+	mut got_slow := false
+	for !got_rst || !got_slow {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 3 {
+			assert parse_rst_stream(f.payload)! == code_refused_stream
+			got_rst = true
+		}
+		if f.header.ftype == frame_data && f.header.stream_id == 1
+			&& f.header.flags & flag_end_stream != 0 {
+			assert parse_data_payload(f.payload, f.header.flags)!.bytestr() == 'slow'
+			got_slow = true
+		}
+	}
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_invalid_settings_is_protocol_error() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_settings([
+		Setting{
+			id:    setting_max_frame_size
+			value: 1
+		},
+	])!
+	f := read_until_frame(mut c, frame_goaway, 0)!
+	ga := parse_goaway(f.payload)!
+	assert ga.error_code == code_protocol_error
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_ping_ack() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut frame := []u8{}
+	append_frame(mut frame, frame_ping, 0, 0, '12345678'.bytes())!
+	c.write(frame)!
+	f := read_until_frame(mut c, frame_ping, 0)!
+	assert f.header.flags & flag_ack != 0
+	assert f.payload.bytestr() == '12345678'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_shutdown_waits_for_slow_handler() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/slow'), true)!
+	time.sleep(20 * time.millisecond)
+	start := time.sys_mono_now()
+	t.server.shutdown(2 * time.second)!
+	elapsed := time.sys_mono_now() - start
+	assert elapsed >= 60 * time.millisecond
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_shutdown_aborts_streaming_request() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('POST', '/ignore'), false)!
+	time.sleep(20 * time.millisecond)
+	start := time.sys_mono_now()
+	t.server.shutdown(2 * time.second)!
+	elapsed := time.sys_mono_now() - start
+	assert elapsed < 2 * time.second
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_idle_timeout_closes_connection() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{
+		idle_timeout: 50 * time.millisecond
+	})!
+	mut c := h2_open(t.addr)!
+	mut closed := false
+	for _ in 0 .. 10 {
+		_ := c.read_frame() or {
+			closed = true
+			break
+		}
+	}
+	assert closed
+	c.close()
 	t.stop()!
 }

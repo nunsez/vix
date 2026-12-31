@@ -1618,6 +1618,9 @@ pub fn (w ConnectionWake) wake() {
 	id := w.id
 	loop.post(fn [id] (mut h hub.Hub) {
 		mut worker := worker_of(h, id) or { return }
+		if stdatomic.load_u64(&worker.stopped) != 0 {
+			return
+		}
 		mut c := worker.conns[id] or { return }
 		c.proto.on_write(mut c, mut h) or { worker.finish(mut h, mut c) }
 	})

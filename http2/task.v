@@ -1,6 +1,7 @@
 module http2
 
 import sync
+import time
 import vix.adapter.kit
 import vix.internal.heap as vheap
 
@@ -26,6 +27,7 @@ fn (t ThreadExecutor) spawn(task fn ()) {
 // ScratchPool is the thread-safe lease pool of request scratch workers. A task
 // owns one worker for the duration of one request and returns it afterwards; a
 // task may acquire and release on different threads.
+@[heap]
 struct ScratchPool {
 mut:
 	mu              sync.Mutex
@@ -71,5 +73,60 @@ fn (mut p ScratchPool) free_all() {
 	for w in workers {
 		w.free()
 		vheap.release_ptr(w)
+	}
+}
+
+// TaskTracker counts request tasks that are still running. Shutdown stops new
+// tasks, closes the connections and waits until every task has left before the
+// shared scratch pool is freed.
+@[heap]
+struct TaskTracker {
+mut:
+	mu       sync.Mutex
+	active   int
+	stopping bool
+}
+
+fn new_task_tracker() &TaskTracker {
+	return &TaskTracker{}
+}
+
+fn (mut t TaskTracker) enter() bool {
+	t.mu.lock()
+	if t.stopping {
+		t.mu.unlock()
+		return false
+	}
+	t.active++
+	t.mu.unlock()
+	return true
+}
+
+fn (mut t TaskTracker) leave() {
+	t.mu.lock()
+	if t.active > 0 {
+		t.active--
+	}
+	t.mu.unlock()
+}
+
+fn (mut t TaskTracker) begin_shutdown() {
+	t.mu.lock()
+	t.stopping = true
+	t.mu.unlock()
+}
+
+fn (mut t TaskTracker) wait_until(deadline u64) bool {
+	for {
+		t.mu.lock()
+		active := t.active
+		t.mu.unlock()
+		if active == 0 {
+			return true
+		}
+		if deadline != 0 && time.sys_mono_now() >= deadline {
+			return false
+		}
+		time.sleep(time.millisecond)
 	}
 }

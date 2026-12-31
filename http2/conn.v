@@ -125,6 +125,9 @@ struct RequestHead {
 struct H2Conn {
 mut:
 	worker                  &H2Worker = unsafe { nil }
+	executor                TaskExecutor
+	scratch_pool            &ScratchPool = unsafe { nil }
+	tracker                 &TaskTracker = unsafe { nil }
 	opts                    Options
 	app                     &vix.App = unsafe { nil }
 	limits                  vix.Limits
@@ -175,6 +178,9 @@ fn new_h2_state(worker &H2Worker, mut c socket_server.Connection) !&H2Conn {
 	opts := worker.h2_opts
 	mut s := &H2Conn{
 		worker:                 worker
+		executor:               worker.executor
+		scratch_pool:           worker.scratch_pool
+		tracker:                worker.tracker
 		opts:                   opts
 		app:                    c.app()
 		limits:                 c.limits()
@@ -224,11 +230,13 @@ fn (mut s H2Conn) on_close(mut c socket_server.Connection) {
 	s.closed = true
 	s.closing = true
 	for id in s.streams.keys() {
-		if mut st := s.streams[id] {
-			st.body_aborted = true
-			st.reset = true
-			st.body_end = true
+		mut st := s.streams[id] or { continue }
+		if isnil(st) {
+			continue
 		}
+		st.body_aborted = true
+		st.reset = true
+		st.body_end = true
 	}
 	s.cond.broadcast()
 	s.mu.unlock()
@@ -410,12 +418,14 @@ fn (mut s H2Conn) fail_connection(mut c socket_server.Connection, mut h hub.Hub,
 		append_goaway_payload(mut payload, s.last_processed_stream_id, code, msg.bytes())
 		append_frame(mut s.out_pending, frame_goaway, 0, 0, payload) or {}
 		for id in s.streams.keys() {
-			if mut st := s.streams[id] {
-				st.body_aborted = true
-				st.reset = true
-				st.body_end = true
-				st.send_done = true
+			mut st := s.streams[id] or { continue }
+			if isnil(st) {
+				continue
 			}
+			st.body_aborted = true
+			st.reset = true
+			st.body_end = true
+			st.send_done = true
 		}
 		s.cond.broadcast()
 	}
@@ -767,6 +777,7 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 		s.send_rst_stream(stream_id, code_protocol_error)
 		return true
 	}
+	s.mu.lock()
 	mut stream := s.start_stream_locked(stream_id, head, end_stream, []u8{}) or {
 		s.mu.unlock()
 		return true
@@ -834,7 +845,19 @@ fn (mut s H2Conn) start_stream_locked(stream_id u32, head RequestHead, complete 
 }
 
 fn (mut s H2Conn) schedule_stream(stream &H2Stream) {
-	mut ex := s.worker.executor
+	if isnil(s.tracker) || isnil(s.scratch_pool) {
+		return
+	}
+	if !s.tracker.enter() {
+		mut st := unsafe { &H2Stream(stream) }
+		s.mu.lock()
+		if st.id in s.streams {
+			s.close_stream_locked(mut st)
+		}
+		s.mu.unlock()
+		return
+	}
+	mut ex := s.executor
 	ex.spawn(fn [s, stream] () {
 		run_stream_task(s, stream)
 	})
@@ -852,12 +875,14 @@ fn (mut s H2Conn) fail_connection_plain(code u32, msg string) bool {
 		append_goaway_payload(mut payload, s.last_processed_stream_id, code, msg.bytes())
 		append_frame(mut s.out_pending, frame_goaway, 0, 0, payload) or {}
 		for id in s.streams.keys() {
-			if mut st := s.streams[id] {
-				st.body_aborted = true
-				st.reset = true
-				st.body_end = true
-				st.send_done = true
+			mut st := s.streams[id] or { continue }
+			if isnil(st) {
+				continue
 			}
+			st.body_aborted = true
+			st.reset = true
+			st.body_end = true
+			st.send_done = true
 		}
 		s.cond.broadcast()
 	}
@@ -1119,11 +1144,12 @@ fn run_stream_task(state &H2Conn, stream &H2Stream) {
 	mut s := unsafe { &H2Conn(state) }
 	mut st := unsafe { &H2Stream(stream) }
 	mut ctx := vix.Ctx{}
-	mut scratch := s.worker.scratch_pool.acquire()
+	mut scratch := s.scratch_pool.acquire()
 	scratch.seed(mut ctx)
 	defer {
 		ctx.clear_after_response()
-		s.worker.scratch_pool.release(scratch)
+		s.scratch_pool.release(scratch)
+		s.tracker.leave()
 	}
 	s.app.serve_into(mut ctx, &st.raw)
 	scratch.store(&ctx)
