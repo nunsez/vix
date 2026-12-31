@@ -6,11 +6,11 @@ module socket_server
 import hub
 import vix.internal.heap as vheap
 
-// TlsConfig is the TLS server configuration of one worker. A detached or
+// TlsContext is the TLS server configuration of one worker. A detached or
 // hub-attached session can outlive the worker loop, so the wrapper and the SSL
 // context are reference-counted.
 @[heap]
-struct TlsConfig {
+struct TlsContext {
 mut:
 	ossl voidptr = unsafe { nil }
 	refs u64
@@ -20,7 +20,7 @@ mut:
 @[heap]
 struct TlsConn {
 mut:
-	config         &TlsConfig = unsafe { nil }
+	config         &TlsContext = unsafe { nil }
 	fd             int
 	ossl           voidptr = unsafe { nil }
 	handshaking    bool
@@ -42,27 +42,27 @@ fn C.vix_ossl_has_pending(ssl voidptr) int
 fn C.vix_ossl_shutdown(ssl voidptr)
 fn C.vix_ossl_alpn_selected(ssl voidptr, buf &char, cap int) int
 
-fn new_tls_config(cert_path string, key_path string, alpn []string) !&TlsConfig {
+fn new_tls_context(cert_path string, key_path string, alpn []string) !&TlsContext {
 	mut err := 0
 	alpn_list := if alpn.len > 0 { alpn.join('\n') } else { 'http/1.1' }
 	raw := C.vix_ossl_config_new(&char(cert_path.str), &char(key_path.str), &char(alpn_list.str), &err)
 	if isnil(raw) {
 		return error('${err_prefix}${tls_config_error(err, cert_path, key_path)}')
 	}
-	return &TlsConfig{
+	return &TlsContext{
 		ossl: raw
 		refs: 1
 	}
 }
 
-fn (mut c TlsConfig) free() {
+fn (mut c TlsContext) free() {
 	if !isnil(c.ossl) {
 		C.vix_ossl_config_free(c.ossl)
 		c.ossl = unsafe { nil }
 	}
 }
 
-fn new_tls_conn(config &TlsConfig, fd int, read_buffer int) !&TlsConn {
+fn new_tls_conn(config &TlsContext, fd int, read_buffer int) !&TlsConn {
 	_ = read_buffer
 	mut t := &TlsConn{
 		config:      config

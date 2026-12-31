@@ -51,9 +51,11 @@ mut:
 
 fn tls_bench_start(app &vix.App, tls bool) !TlsBenchServer {
 	opts := socket_server.Options{
-		listen:   socket_server.listen_for_test(tls_bench_addr()!)
-		tls_cert: if tls { tls_bench_cert } else { '' }
-		tls_key:  if tls { tls_bench_key } else { '' }
+		listen: socket_server.listen_for_test(tls_bench_addr()!)
+		tls:    socket_server.TlsConfig{
+			cert: if tls { tls_bench_cert } else { '' }
+			key:  if tls { tls_bench_key } else { '' }
+		}
 	}
 	mut s := new_server(opts.resolved())
 	mut flag := &TlsBenchFlag{}

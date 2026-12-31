@@ -7,32 +7,14 @@ import vix.socket_server
 const default_max_concurrent_streams = 100
 const default_max_header_list_size = 64 * 1024
 
-// Options is the HTTP/2 server configuration. The transport fields configure the
-// listener, buffers, timeouts and TLS like `socket_server.Options`; the HTTP/2
-// fields set the limits the server advertises in its initial SETTINGS frame.
+// Options is the HTTP/2 server configuration. socket_server.Options is embedded,
+// so listener, buffer, timeout and TLS fields are written at the top level; the
+// HTTP/2 fields set the limits the server advertises in its initial SETTINGS
+// frame.
 @[params]
 pub struct Options {
+	socket_server.Options
 pub mut:
-	// listen is the list of listener addresses; at least one is required.
-	listen []socket_server.Address
-	// read_buffer is the read buffer each connection is accepted with.
-	read_buffer int
-	// write_buffer is the output buffer size used for backpressure accounting.
-	write_buffer int
-	// max_conns is the maximum number of simultaneous connections; zero means
-	// unlimited.
-	max_conns      int
-	idle_timeout   time.Duration
-	header_timeout time.Duration
-	// tls_cert is the PEM certificate chain path. Empty disables TLS.
-	tls_cert string
-	// tls_key is the PEM private key path. Required when tls_cert is set.
-	tls_key string
-	// alpn is the ALPN preference list. Empty defaults to ['h2', 'http/1.1'] so a
-	// TLS listener offers HTTP/2 and falls back to HTTP/1.1.
-	alpn []string
-	// unlink_existing removes a stale Unix socket at the path before binding.
-	unlink_existing bool
 	// max_concurrent_streams is the SETTINGS_MAX_CONCURRENT_STREAMS value the
 	// server advertises. Zero defaults to 100.
 	max_concurrent_streams int
@@ -72,8 +54,8 @@ fn (o Options) resolved() Options {
 	if r.max_header_list_size <= 0 {
 		r.max_header_list_size = default_max_header_list_size
 	}
-	if r.alpn.len == 0 {
-		r.alpn = ['h2', 'http/1.1']
+	if r.tls.cert != '' && r.tls.alpn.len == 0 {
+		r.tls.alpn = ['h2', 'http/1.1']
 	}
 	if r.executor == vix.TaskExecutor(unsafe { nil }) {
 		r.executor = vix.ThreadExecutor{}
@@ -97,26 +79,6 @@ fn validate_options(opts Options) ! {
 	if opts.max_header_list_size <= 0 {
 		return error('vix/http2: Options.max_header_list_size must be positive')
 	}
-	for proto in opts.alpn {
-		if proto.len == 0 || proto.len > 255 {
-			return error('vix/http2: Options.alpn contains an invalid protocol name')
-		}
-	}
-}
-
-fn (o Options) transport() socket_server.Options {
-	return socket_server.Options{
-		read_buffer:     o.read_buffer
-		write_buffer:    o.write_buffer
-		max_conns:       o.max_conns
-		idle_timeout:    o.idle_timeout
-		header_timeout:  o.header_timeout
-		listen:          o.listen
-		tls_cert:        o.tls_cert
-		tls_key:         o.tls_key
-		alpn:            o.alpn
-		unlink_existing: o.unlink_existing
-	}
 }
 
 // Server is the HTTP/2 transport adapter driven by `App.run`. It owns the
@@ -132,14 +94,26 @@ mut:
 	quiesced     bool
 }
 
-// new returns the HTTP/2 server for `App.run`, configured with `opts`.
-pub fn new(opts Options) vix.Server {
+// new returns the HTTP/2 server for `App.run`, configured with `opts`. The
+// embedded socket_server.Options fields are written at the top level:
+//
+//	app.run(http2.new(
+//		listen: [socket_server.tcp('', 8443)]
+//		tls: socket_server.TlsConfig{
+//			cert: '/certs/server.crt'
+//			key:  '/certs/server.key'
+//		}
+//	))!
+//
+// A TLS listener defaults its ALPN list to ['h2', 'http/1.1']; plaintext
+// listeners serve h2c prior knowledge, h2c Upgrade and HTTP/1.1 fallback.
+pub fn new(opts Options) &Server {
 	return new_server(opts)
 }
 
 // new_server returns the concrete HTTP/2 server, which delegates listener and
 // lifecycle operations to the socket transport.
-pub fn new_server(opts Options) &Server {
+fn new_server(opts Options) &Server {
 	resolved := opts.resolved()
 	validate_options(resolved) or {
 		// Validation is repeated by prepare so the error reaches App.run; keep the
@@ -148,7 +122,7 @@ pub fn new_server(opts Options) &Server {
 	mut tracker := new_task_tracker()
 	mut pool := new_scratch_pool(0)
 	return &Server{
-		inner:        socket_server.new_server(resolved.transport(), new_factory(resolved, tracker, pool))
+		inner:        socket_server.new(resolved.Options, new_factory(resolved, tracker, pool))
 		opts:         resolved
 		tracker:      tracker
 		scratch_pool: pool

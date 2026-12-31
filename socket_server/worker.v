@@ -95,7 +95,7 @@ mut:
 	// tls is this worker's TLS configuration, nil when TLS is disabled. It is
 	// created before the loop starts and freed after the loop stops, so the
 	// handshake path owns the RNG and the certificate without a lock.
-	tls &TlsConfig = unsafe { nil }
+	tls &TlsContext = unsafe { nil }
 	// loop is the hub this worker runs. Its callbacks run on this worker's thread,
 	// so the maps below are touched by one thread at a time.
 	loop &hub.Hub = unsafe { nil }
@@ -737,8 +737,8 @@ fn new_worker_on(srv &Server, loop &hub.Hub) !&Worker {
 		w.loop = loop
 		w.owned_loop = false
 	}
-	if srv.opts.tls_cert != '' {
-		w.tls = new_tls_config(srv.opts.tls_cert, srv.opts.tls_key, srv.opts.alpn) or {
+	if srv.opts.tls.cert != '' {
+		w.tls = new_tls_context(srv.opts.tls.cert, srv.opts.tls.key, srv.opts.tls.alpn) or {
 			if w.owned_loop {
 				w.loop.close()
 			}

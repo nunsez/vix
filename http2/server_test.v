@@ -514,8 +514,10 @@ fn test_plaintext_http1_fallback() {
 fn test_tls_alpn_h2() {
 	app := h2_app()!
 	mut t := h2_start(app, Options{
-		tls_cert: 'socket_server/testdata/tls_cert.pem'
-		tls_key:  'socket_server/testdata/tls_key.pem'
+		tls: socket_server.TlsConfig{
+			cert: 'socket_server/testdata/tls_cert.pem'
+			key:  'socket_server/testdata/tls_key.pem'
+		}
 	})!
 	mut c := h2_open_tls(t.addr, ['h2'])!
 	assert c.tls_conn.negotiated_alpn() == 'h2'
@@ -862,8 +864,10 @@ fn test_h2c_upgrade_buffered_preface() ! {
 fn test_tls_alpn_http1_fallback() {
 	app := h2_app()!
 	mut t := h2_start(app, Options{
-		tls_cert: 'socket_server/testdata/tls_cert.pem'
-		tls_key:  'socket_server/testdata/tls_key.pem'
+		tls: socket_server.TlsConfig{
+			cert: 'socket_server/testdata/tls_cert.pem'
+			key:  'socket_server/testdata/tls_key.pem'
+		}
 	})!
 	host := t.addr.all_before_last(':')
 	port := int(strconv_parse(t.addr.all_after_last(':')))
@@ -905,8 +909,10 @@ fn read_until_frame(mut c H2Client, ftype u8, sid u32) !TestFrame {
 fn test_h2_malformed_preface_closes() {
 	app := h2_app()!
 	mut t := h2_start(app, Options{
-		tls_cert: 'socket_server/testdata/tls_cert.pem'
-		tls_key:  'socket_server/testdata/tls_key.pem'
+		tls: socket_server.TlsConfig{
+			cert: 'socket_server/testdata/tls_cert.pem'
+			key:  'socket_server/testdata/tls_key.pem'
+		}
 	})!
 	host := t.addr.all_before_last(':')
 	port := int(strconv_parse(t.addr.all_after_last(':')))

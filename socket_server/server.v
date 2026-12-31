@@ -28,7 +28,7 @@ const accept_backoff_max = 100 * time.millisecond
 
 // Options is the transport's configuration. It carries only what the transport
 // decides: the listener addresses, the buffers it owns, how many connections it
-// serves at once, how long it waits and the TLS certificate pair. The deployment
+// serves at once, how long it waits and the TLS configuration. The deployment
 // settings — the workers, the limits and the shutdown timeout — belong to the
 // application and reach the transport through `App.run`, so there is one source
 // for each value.
@@ -55,15 +55,20 @@ pub mut:
 	header_timeout time.Duration
 	// listen is the list of listener addresses; at least one is required.
 	listen []Address
-	// tls_cert is the PEM certificate chain path. Empty disables TLS.
-	tls_cert string
-	// tls_key is the PEM private key path. Required when tls_cert is set.
-	tls_key string
-	// alpn is the ALPN protocol preference list offered by a TLS listener. Empty
-	// defaults to http/1.1.
-	alpn []string
+	// tls enables TLS when cert is non-empty.
+	tls TlsConfig
 	// unlink_existing removes a stale Unix socket at the path before binding.
 	unlink_existing bool
+}
+
+// TlsConfig configures TLS for one transport server. An empty cert disables TLS;
+// cert and key are PEM file paths and must be set together. alpn is the server's
+// ALPN preference list; empty uses the protocol default.
+pub struct TlsConfig {
+pub mut:
+	cert string
+	key  string
+	alpn []string
 }
 
 // resolved returns `o` with every unset field replaced by its default.
@@ -84,8 +89,8 @@ fn (o Options) resolved() Options {
 	if r.header_timeout <= 0 {
 		r.header_timeout = default_header_timeout
 	}
-	if r.alpn.len == 0 {
-		r.alpn = ['http/1.1']
+	if r.tls.cert != '' && r.tls.alpn.len == 0 {
+		r.tls.alpn = ['http/1.1']
 	}
 	return r
 }
@@ -94,7 +99,7 @@ fn (o Options) resolved() Options {
 // is bound.
 fn validate_opts(opts Options) ! {
 	if opts.listen.len == 0 {
-		return error('${err_prefix}Options.listen is required; pass at least one address to http1.new')
+		return error('${err_prefix}Options.listen is required; pass at least one listener address')
 	}
 	for addr in opts.listen {
 		match addr {
@@ -110,29 +115,31 @@ fn validate_opts(opts Options) ! {
 			}
 		}
 	}
-	if (opts.tls_cert == '') != (opts.tls_key == '') {
-		if opts.tls_cert == '' {
-			return error('${err_prefix}Options.tls_key requires Options.tls_cert')
+	if (opts.tls.cert == '') != (opts.tls.key == '') {
+		if opts.tls.cert == '' {
+			return error('${err_prefix}TlsConfig.key requires TlsConfig.cert')
 		}
-		return error('${err_prefix}Options.tls_cert requires Options.tls_key')
+		return error('${err_prefix}TlsConfig.cert requires TlsConfig.key')
 	}
-	for proto in opts.alpn {
+	if opts.tls.cert == '' && opts.tls.alpn.len > 0 {
+		return error('${err_prefix}TlsConfig.alpn requires TlsConfig.cert and TlsConfig.key')
+	}
+	for proto in opts.tls.alpn {
 		if proto.len == 0 || proto.len > 255 {
-			return error('${err_prefix}Options.alpn contains an invalid protocol name')
+			return error('${err_prefix}TlsConfig.alpn contains an invalid protocol name')
 		}
 	}
 }
 
 // new returns the socket transport for `App.run`, configured with `opts` and
 // the protocol factory that drives each connection.
-pub fn new(opts Options, factory ProtocolFactory) vix.Server {
+pub fn new(opts Options, factory ProtocolFactory) &Server {
 	return new_server(opts, factory)
 }
 
-// new_server returns the concrete socket transport server. Protocol adapters
-// such as `vix.http1` use it to delegate `run`, `shutdown`, `bound_addr` and
-// `live`.
-pub fn new_server(opts Options, factory ProtocolFactory) &Server {
+// new_server is the shared constructor behind new; protocol adapters use new to
+// delegate `run`, `shutdown`, `bound_addr` and `live`.
+fn new_server(opts Options, factory ProtocolFactory) &Server {
 	return &Server{
 		opts:    opts.resolved()
 		factory: factory

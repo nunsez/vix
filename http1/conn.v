@@ -91,7 +91,7 @@ fn (f Factory) new_connection(worker voidptr, mut t socket_server.Connection, al
 }
 
 fn (f Factory) refuse(fd int, opts socket_server.Options) {
-	if opts.tls_cert == '' {
+	if opts.tls.cert == '' {
 		mut out := []u8{cap: opts.write_buffer}
 		mut date := kit.DateCache{}
 		write_error(mut out, vix.fail(

@@ -436,7 +436,8 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 //
 //	app.run(fast.new(addr: ':8080'))!
 //	app.run(http1.new(listen: [socket_server.tcp('', 8080)]),
-//		http1.new(listen: [socket_server.tcp('', 8443)], tls_cert: cert, tls_key: key))!
+//		http1.new(listen: [socket_server.tcp('', 8443)],
+//			tls: socket_server.TlsConfig{cert: cert, key: key}))!
 //
 // All adapters share one signal watcher, one resolved Options and one shutdown
 // deadline. `run` handles `SIGTERM` and `SIGINT`: the signal raises a flag, a

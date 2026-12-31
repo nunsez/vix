@@ -22,11 +22,11 @@ struct C.vix_bio {}
 @[typedef]
 struct C.vix_tls_secrets {}
 
-// TlsConfig is the TLS server configuration of one worker. A detached or
+// TlsContext is the TLS server configuration of one worker. A detached or
 // hub-attached session can outlive the worker loop, so the wrapper and the C
 // config are reference-counted.
 @[heap]
-struct TlsConfig {
+struct TlsContext {
 mut:
 	raw  &C.vix_tls_config = unsafe { nil }
 	refs u64
@@ -37,7 +37,7 @@ mut:
 @[heap]
 struct TlsConn {
 mut:
-	config         &TlsConfig = unsafe { nil }
+	config         &TlsContext = unsafe { nil }
 	fd             int
 	ssl            C.mbedtls_ssl_context
 	ssl_ready      bool
@@ -81,7 +81,7 @@ fn C.vix_tls_wipe_secrets(s &C.vix_tls_secrets)
 fn C.vix_tls_check_pending(ssl &C.mbedtls_ssl_context) int
 fn C.vix_tls_version_is13(ssl &C.mbedtls_ssl_context) int
 
-fn new_tls_config(cert_path string, key_path string, alpn []string) !&TlsConfig {
+fn new_tls_context(cert_path string, key_path string, alpn []string) !&TlsContext {
 	// Keep net.mbedtls linked: it supplies the bundled mbedTLS objects and the
 	// C types declared there.
 	_ = mbedtls.SSLConnectConfig{}
@@ -91,21 +91,21 @@ fn new_tls_config(cert_path string, key_path string, alpn []string) !&TlsConfig 
 	if isnil(raw) {
 		return error('${err_prefix}${tls_config_error(err, cert_path, key_path)}')
 	}
-	cfg := &TlsConfig{
+	cfg := &TlsContext{
 		raw:  raw
 		refs: 1
 	}
 	return cfg
 }
 
-fn (mut c TlsConfig) free() {
+fn (mut c TlsContext) free() {
 	if !isnil(c.raw) {
 		C.vix_tls_config_free(c.raw)
 		c.raw = unsafe { nil }
 	}
 }
 
-fn new_tls_conn(config &TlsConfig, fd int, read_buffer int) !&TlsConn {
+fn new_tls_conn(config &TlsContext, fd int, read_buffer int) !&TlsConn {
 	read_ahead := if read_buffer < tls_read_ahead {
 		tls_read_ahead
 	} else if read_buffer > tls_read_ahead_max {

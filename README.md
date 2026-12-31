@@ -515,13 +515,14 @@ through the `build` it already uses, so a broken deployment fails the same way i
 
 ## Deployment
 
-`http1` terminates TLS itself when configured with a certificate and key. TLS 1.2 and 1.3 with
-AEAD suites only; the ALPN preference list defaults to `http/1.1` and is configured with
-`alpn`, and a client that offers no ALPN is accepted. `listen` takes one or more
-`socket_server.Address` values: `socket_server.tcp(host, port)` and
-`socket_server.unix(path)`. A Unix listener reports its path from `bound_addr()`, removes the
-path on shutdown, and replaces a stale socket only with `unlink_existing: true`. The
-certificate and key are loaded once at startup (no runtime reload, session tickets disabled).
+`http1` and `http2` terminate TLS themselves when `tls` (`socket_server.TlsConfig`) carries a
+certificate and key. TLS 1.2 and 1.3 with AEAD suites only; the ALPN preference list defaults to
+`http/1.1` for `http1` and `['h2', 'http/1.1']` for a TLS-enabled `http2`, and a client that
+offers no ALPN is accepted. `listen` takes one or more `socket_server.Address` values:
+`socket_server.tcp(host, port)` and `socket_server.unix(path)`. A Unix listener reports its path
+from `bound_addr()`, removes the path on shutdown, and replaces a stale socket only with
+`unlink_existing: true`. The certificate and key are loaded once at startup (no runtime reload,
+session tickets disabled).
 `takeover`, `detach`, `rt.serve`, WebSocket and SSE work over TLS. The default build uses
 bundled mbedTLS, with kTLS for TLS 1.3 on Linux when the kernel supports it and the mbedTLS
 fallback otherwise. Building with `-d vix_openssl` selects the system OpenSSL backend instead
@@ -536,8 +537,10 @@ app.routes(fn (mut r vix.Router) ! {
 plain := http1.new(listen: [socket_server.tcp('', 8080)])
 tls := http1.new(
 	listen: [socket_server.tcp('', 8081)]
-	tls_cert: '/certs/server.crt'
-	tls_key: '/certs/server.key'
+	tls: socket_server.TlsConfig{
+		cert: '/certs/server.crt'
+		key:  '/certs/server.key'
+	}
 )
 app.run(plain, tls)!
 ```

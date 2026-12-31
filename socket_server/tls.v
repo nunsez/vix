@@ -49,17 +49,17 @@ fn tls_config_error(err int, cert_path string, key_path string) string {
 	}
 }
 
-fn (c &TlsConfig) retain() {
+fn (c &TlsContext) retain() {
 	stdatomic.add_u64(&c.refs, 1)
 }
 
 // release drops one owner's reference and destroys the C config after the last
 // TLS session that points into it is gone.
-fn (c &TlsConfig) release() {
+fn (c &TlsContext) release() {
 	if stdatomic.sub_u64(&c.refs, 1) != 0 {
 		return
 	}
-	mut cfg := unsafe { &TlsConfig(c) }
+	mut cfg := unsafe { &TlsContext(c) }
 	cfg.free()
 	vheap.release_ptr(cfg)
 }

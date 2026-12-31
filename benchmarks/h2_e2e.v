@@ -6,6 +6,7 @@ import strconv
 import time
 import vix
 import vix.http2
+import vix.socket_server
 import wire
 
 // HTTP/2 end-to-end benchmark over a real loopback socket: one single-stream
@@ -369,9 +370,11 @@ fn run_server(mut app vix.App, kind string, addr string, done chan string) {
 	mut message := ''
 	if kind == 'tls' {
 		app.run(http2.new(http2.Options{
-			listen:   wire.listen(addr)
-			tls_cert: 'socket_server/testdata/tls_cert.pem'
-			tls_key:  'socket_server/testdata/tls_key.pem'
+			listen: wire.listen(addr)
+			tls:    socket_server.TlsConfig{
+				cert: 'socket_server/testdata/tls_cert.pem'
+				key:  'socket_server/testdata/tls_key.pem'
+			}
 		})) or { message = err.msg() }
 	} else {
 		app.run(http2.new(http2.Options{

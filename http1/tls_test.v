@@ -277,24 +277,39 @@ fn test_tls_config_validation_errors() ! {
 		limits:           tls_limits()
 	}
 	mut no_key := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: tls_cert_path
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+		}
 	}.resolved())
 	no_key.prepare(app, opts) or {
-		assert err.msg().contains('tls_key'), err.msg()
+		assert err.msg().contains('TlsConfig.key'), err.msg()
+	}
+	mut no_cert := new_server(socket_server.Options{
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			alpn: ['h2']
+		}
+	}.resolved())
+	no_cert.prepare(app, opts) or {
+		assert err.msg().contains('TlsConfig.alpn requires'), err.msg()
 	}
 	mut mismatch := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: tls_cert_path
-		tls_key:  tls_ec_key_path
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_ec_key_path
+		}
 	}.resolved())
 	mismatch.prepare(app, opts) or {
 		assert err.msg().contains('not the key'), err.msg()
 	}
 	mut missing := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: 'socket_server/testdata/missing.pem'
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: 'socket_server/testdata/missing.pem'
+			key:  tls_key_path
+		}
 	}.resolved())
 	missing.prepare(app, opts) or {
 		assert err.msg().contains('missing.pem'), err.msg()
@@ -312,9 +327,11 @@ fn test_tls_config_validation_errors() ! {
 fn test_tls_get_keepalive_alpn_and_bodies() ! {
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	})!
 	defer {
 		srv.stop() or {}
@@ -387,9 +404,11 @@ fn test_tls_stream_takeover_file_and_detach_rt() ! {
 	tls_app_with_detach(app)!
 	os.write_file(tls_test_file_path, 'file over tls')!
 	mut srv := start_tls_server(app, socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	})!
 	defer {
 		srv.stop() or {}
@@ -433,9 +452,11 @@ fn test_tls_stream_takeover_file_and_detach_rt() ! {
 fn test_tls_ec_certificate_serves_a_request() ! {
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: tls_ec_cert_path
-		tls_key:  tls_ec_key_path
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: tls_ec_cert_path
+			key:  tls_ec_key_path
+		}
 	})!
 	defer {
 		srv.stop() or {}
@@ -450,8 +471,10 @@ fn test_tls_handshake_timeout() ! {
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
 		listen:         socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert:       tls_cert_path
-		tls_key:        tls_key_path
+		tls:            socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 		header_timeout: 100 * time.millisecond
 	})!
 	defer {
@@ -475,9 +498,11 @@ fn test_tls_multi_listener_run() ! {
 		listen: socket_server.listen_for_test(tls_free_addr()!)
 	}.resolved())
 	mut secure := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test(tls_free_addr()!)
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test(tls_free_addr()!)
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	}.resolved())
 	done := chan string{cap: 1}
 	spawn fn [mut app, plain, secure, done] () {
@@ -519,9 +544,11 @@ fn test_multi_listener_on_shared_hub_loop() ! {
 		listen: socket_server.listen_for_test(tls_free_addr()!)
 	}.resolved())
 	mut secure := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test(tls_free_addr()!)
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test(tls_free_addr()!)
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	}.resolved())
 	done := chan string{cap: 1}
 	spawn fn [mut app, plain, secure, done] () {
@@ -580,9 +607,11 @@ fn test_tls_ws_and_sse_over_hub() ! {
 		})!
 	})!
 	mut secure := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test(tls_free_addr()!)
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test(tls_free_addr()!)
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	}.resolved())
 	done := chan string{cap: 1}
 	spawn fn [mut app, secure, done] () {
@@ -628,8 +657,10 @@ fn test_tls_idle_timeout_after_handshake() ! {
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
 		listen:         socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert:       tls_cert_path
-		tls_key:        tls_key_path
+		tls:            socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 		header_timeout: 2 * time.second
 		idle_timeout:   100 * time.millisecond
 	})!
@@ -653,8 +684,10 @@ fn test_tls_shutdown_closes_active_and_handshaking_connections() ! {
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
 		listen:         socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert:       tls_cert_path
-		tls_key:        tls_key_path
+		tls:            socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 		header_timeout: 5 * time.second
 	})!
 	mut active := tls_dial(srv.addr, ['http/1.1'])!
@@ -710,9 +743,11 @@ fn test_closing_a_detached_tls_connection_unblocks_a_read() ! {
 		})!
 	})!
 	mut secure := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test(tls_free_addr()!)
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test(tls_free_addr()!)
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	}.resolved())
 	done := chan string{cap: 1}
 	spawn fn [mut app, secure, done] () {
@@ -770,9 +805,11 @@ fn test_a_detached_tls_session_outlives_the_worker_config() ! {
 		})!
 	})!
 	mut s := new_server(socket_server.Options{
-		listen:   socket_server.listen_for_test(tls_free_addr()!)
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test(tls_free_addr()!)
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	}.resolved())
 	app_opts := vix.Options{
 		shutdown_timeout: 2 * time.second
@@ -815,8 +852,10 @@ fn test_tls_listener_refuses_over_the_limit_without_plaintext() ! {
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
 		listen:    socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert:  tls_cert_path
-		tls_key:   tls_key_path
+		tls:       socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 		max_conns: 1
 	})!
 	defer {
@@ -857,9 +896,11 @@ fn test_tls_protocol_cipher_and_alpn_policy_with_openssl() ! {
 	openssl := os.find_abs_path_of_executable('openssl') or { return }
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+		}
 	})!
 	defer {
 		srv.stop() or {}
@@ -890,10 +931,12 @@ fn test_tls_protocol_cipher_and_alpn_policy_with_openssl() ! {
 fn test_tls_configured_alpn_preference() ! {
 	app := tls_app()!
 	mut srv := start_tls_server(app, socket_server.Options{
-		listen:   socket_server.listen_for_test('127.0.0.1:0')
-		tls_cert: tls_cert_path
-		tls_key:  tls_key_path
-		alpn:     ['http/1.1', 'h2']
+		listen: socket_server.listen_for_test('127.0.0.1:0')
+		tls:    socket_server.TlsConfig{
+			cert: tls_cert_path
+			key:  tls_key_path
+			alpn: ['http/1.1', 'h2']
+		}
 	})!
 	defer {
 		srv.stop() or {}

@@ -115,11 +115,14 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 
 - `socket_server.Address`: `Tcp{host, port}` and `Unix{path}`; helpers
   `socket_server.tcp(host, port)` and `socket_server.unix(path)`.
+- `socket_server.TlsConfig`: `cert`, `key`, `alpn []string`; `socket_server.Options.tls`.
 - `socket_server.Options`: `listen []Address`, buffers, `max_conns`, timeouts,
-  `tls_cert`/`tls_key`, `alpn []string`, `unlink_existing`.
+  `tls TlsConfig`, `unlink_existing`.
 - `socket_server.Protocol`: the per-connection protocol seam.
-- `http1.new(opts socket_server.Options) vix.Server`.
-- `http2.Options` and `http2.new(opts http2.Options) vix.Server`.
+- `http1.new(opts socket_server.Options) &http1.Server`.
+- `http2.Options` embeds `socket_server.Options` and adds HTTP/2 settings;
+  `http2.new(opts http2.Options) &http2.Server`.
+- Concrete `Server` types expose `bound_addr()` and `live()`; `new_server` is internal.
 - Stream-scoped `vix.Conn` for HTTP/2 takeover/detach.
 
 ## Deferred design notes
