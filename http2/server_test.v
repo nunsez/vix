@@ -4,6 +4,7 @@ import io
 import net
 import os
 import net.mbedtls
+import sync
 import sync.stdatomic
 import time
 import vix
@@ -768,7 +769,37 @@ mut:
 
 fn (mut e CountingExecutor) spawn(task fn ()) {
 	e.count++
-	run_executor_task(task)
+	task()
+}
+
+fn test_abort_task_resets_incomplete_stream() {
+	mut s := &H2Conn{
+		executor: vix.ThreadExecutor{}
+		streams:  map[u32]&H2Stream{}
+	}
+	s.cond = sync.new_cond(&s.mu)
+	mut st := &H2Stream{
+		id:      3
+		state:   s
+		counted: true
+	}
+	st.conn = &H2StreamConn{
+		stream: st
+	}
+	s.streams[3] = st
+	s.active_streams = 1
+	s.abort_task(mut st)
+	assert st.task_done
+	assert st.reset
+	assert st.closed
+	assert !st.counted
+	assert s.active_streams == 0
+	assert 3 !in s.streams
+	assert s.out_pending.len == frame_header_size + 4
+	hdr := decode_frame_header(s.out_pending, 16384)!
+	assert hdr.ftype == frame_rst_stream
+	assert hdr.stream_id == 3
+	assert parse_rst_stream(s.out_pending[frame_header_size..])! == code_cancel
 }
 
 fn test_executor_seam_runs_tasks() {

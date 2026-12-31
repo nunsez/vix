@@ -5,11 +5,11 @@ import vix
 // rt_prefix marks the lines the runtime writes to the log.
 const rt_prefix = 'vix.rt: '
 
-// serve runs a handler that owns its connection on a separate OS thread until it
-// returns, and returns as soon as the thread is registered, so the request that
-// detached the connection ends while the connection stays open. It is the runtime
-// a handler that took its connection with `Ctx.detach` hands it to; the route
-// closure captures the application, because a `Ctx` does not outlive the request:
+// serve runs a handler that owns its connection on a task until it returns, and
+// returns as soon as the task is registered, so the request that detached the
+// connection ends while the connection stays open. It is the runtime a handler
+// that took its connection with `Ctx.detach` hands it to; the route closure
+// captures the application, because a `Ctx` does not outlive the request:
 //
 //	app.routes(fn [app, users] (mut r vix.Router) ! {
 //		r.get('/events', fn [app, users] (mut c vix.Ctx) ! {
@@ -38,12 +38,15 @@ const rt_prefix = 'vix.rt: '
 //	conn.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'.bytes()) or {}
 //	conn.close() or {}
 //
-// The handler runs on its own thread, so it must not block the runtime and it
+// The handler runs on a task, so it must not block the connection loop and it
 // must not read the request after `serve` returns. A process with thousands of
-// long-lived connections wants a reactor, not one thread per connection.
+// long-lived connections wants a reactor, not one task per connection.
 pub fn serve(app &vix.App, conn vix.Conn, handler fn (mut conn vix.Conn) !) ! {
 	id := app.track_detached(conn)!
-	spawn run(app, id, conn, handler)
+	mut executor := vix.TaskExecutor(vix.ThreadExecutor{})
+	executor.spawn(fn [app, id, conn, handler] () {
+		run(app, id, conn, handler)
+	})
 }
 
 // run is the body of the detached thread: the recover frame is the outermost, so

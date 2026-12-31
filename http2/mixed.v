@@ -1,6 +1,7 @@
 module http2
 
 import hub
+import vix
 import vix.internal.heap as vheap
 import vix.socket_server
 import vix.http1
@@ -14,7 +15,7 @@ mut:
 	h1_worker       voidptr
 	h2_opts         Options
 	body_buffer_max int
-	executor        TaskExecutor
+	executor        vix.TaskExecutor
 	scratch_pool    &ScratchPool = unsafe { nil }
 	tracker         &TaskTracker = unsafe { nil }
 	free_mixed      []&MixedConn

@@ -950,7 +950,9 @@ fn new_route(handler WsHandler, loop &hub.Pool, use_serving_loop bool) vix.Handl
 					return error('ws: the serving transport has no event loop; use ws.new_on')
 				}
 				mut target := unsafe { &hub.Hub(loop_ptr) }
-				queue.enqueue_here(target, hub_conn, handler, request)
+				// A request task may migrate under an M:N scheduler; enqueue uses
+				// Hub.post, which is safe from any thread, instead of post_from_loop.
+				queue.enqueue(target, hub_conn, handler, request)
 			} else {
 				mut pool := unsafe { &hub.Pool(loop) }
 				mut target := pool.next_loop()
@@ -1058,23 +1060,6 @@ fn (mut q WsAttachQueue) enqueue(loop &hub.Hub, conn hub.Conn, handler WsHandler
 	sq.lock.unlock()
 	mut target := unsafe { &hub.Hub(loop) }
 	target.post(sq.wake)
-}
-
-// enqueue_here is enqueue for a connection whose upgrade ran on `loop` itself.
-// The attach is queued with `post_from_loop`, so the loop reaches it on its next
-// turn without writing to the wake pipe.
-fn (mut q WsAttachQueue) enqueue_here(loop &hub.Hub, conn hub.Conn, handler WsHandler, request WsRequest) {
-	mut sq := q.shard_queue(loop)
-	sq.lock.lock()
-	vheap.grow(mut sq.items, sq.items.len + 1)
-	sq.items << WsAttach{
-		conn:    conn
-		handler: handler
-		request: request
-	}
-	sq.lock.unlock()
-	mut target := unsafe { &hub.Hub(loop) }
-	target.post_from_loop(sq.wake)
 }
 
 fn (mut sq WsShardQueue) drain(mut h hub.Hub) {

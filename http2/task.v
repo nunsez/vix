@@ -5,25 +5,6 @@ import time
 import vix.adapter.kit
 import vix.internal.heap as vheap
 
-// TaskExecutor runs request tasks off the connection loop. The default spawns
-// one OS thread per task; a future M:N scheduler replaces the executor without
-// changing the connection loop or Ctx.
-pub interface TaskExecutor {
-mut:
-	spawn(task fn ())
-}
-
-// ThreadExecutor runs every task on its own OS thread.
-struct ThreadExecutor {}
-
-fn run_executor_task(task fn ()) {
-	task()
-}
-
-fn (t ThreadExecutor) spawn(task fn ()) {
-	spawn run_executor_task(task)
-}
-
 // ScratchPool is the thread-safe lease pool of request scratch workers. A task
 // owns one worker for the duration of one request and returns it afterwards; a
 // task may acquire and release on different threads.

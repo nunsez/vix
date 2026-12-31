@@ -153,7 +153,7 @@ struct RequestHead {
 struct H2Conn {
 mut:
 	worker                  &H2Worker = unsafe { nil }
-	executor                TaskExecutor
+	executor                vix.TaskExecutor
 	scratch_pool            &ScratchPool = unsafe { nil }
 	tracker                 &TaskTracker = unsafe { nil }
 	opts                    Options
@@ -1244,36 +1244,69 @@ fn parse_request_headers(fields []HeaderField, stream_id u32) !RequestHead {
 	}
 }
 
-// run_stream_task serves one HTTP/2 stream on its own task. The context and
-// scratch belong to the task; the connection loop never blocks on the handler.
+// run_stream_task serves one HTTP/2 stream on a task. The context and scratch
+// belong to the task; the connection loop never blocks on the handler. The
+// cleanup path is unconditional so a panic or cancellation still releases the
+// lease, leaves the task tracker and closes the stream.
 fn run_stream_task(state &H2Conn, stream &H2Stream) {
 	mut s := unsafe { &H2Conn(state) }
 	mut st := unsafe { &H2Stream(stream) }
 	mut ctx := vix.Ctx{}
 	mut scratch := s.scratch_pool.acquire()
 	scratch.seed(mut ctx)
+	mut completed := false
 	defer {
 		ctx.clear_after_response()
+		if !completed {
+			s.abort_task(mut st)
+		}
 		s.scratch_pool.release(scratch)
 		s.tracker.leave()
 	}
 	s.app.serve_into(mut ctx, &st.raw)
 	scratch.store(&ctx)
 	mode := ctx.resp.takeover_mode()
-	if mode != .none {
-		if mode == .detach {
-			s.mu.lock()
-			st.detached = true
-			s.mu.unlock()
-		} else {
-			mut conn := st.conn
-			conn.close() or {}
-		}
-		s.finish_task(mut st)
-		return
+	if mode == .detach {
+		s.mu.lock()
+		st.detached = true
+		s.mu.unlock()
+	} else if mode == .takeover {
+		mut conn := st.conn
+		conn.close() or {}
+	} else {
+		st.respond(&ctx)
 	}
-	st.respond(&ctx)
 	s.finish_task(mut st)
+	completed = true
+}
+
+// abort_task finishes a stream whose task left before finish_task, for example
+// on panic or scheduler cancellation. It resets a stream whose response was not
+// complete and leaves an already reset or completed stream alone.
+fn (mut s H2Conn) abort_task(mut st H2Stream) {
+	mut wake := false
+	s.mu.lock()
+	if !st.task_done {
+		st.task_done = true
+		st.body_aborted = true
+		st.body_end = true
+		if !s.closed && !s.closing && !st.reset && !st.send_done {
+			mut payload := []u8{}
+			append_rst_stream_payload(mut payload, code_cancel)
+			append_frame(mut s.out_pending, frame_rst_stream, 0, st.id, payload) or {}
+			wake = true
+		}
+		st.reset = true
+		st.send_done = true
+		s.cond.broadcast()
+		if st.id in s.streams {
+			s.close_stream_locked(mut st)
+		}
+	}
+	s.mu.unlock()
+	if wake {
+		s.wake.wake()
+	}
 }
 
 fn (mut s H2Conn) finish_task(mut st H2Stream) {
