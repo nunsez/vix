@@ -33,7 +33,7 @@ the example build; a regression over 20% in a benchmark blocks the change.
   Add `Address = Tcp | Unix`, Unix bind/accept/cleanup and tests; make TLS ALPN a
   configured list. Done when Unix socket and ALPN tests pass and HTTP/1 runs through the
   protocol seam.
-- [ ] **25.4 HTTP/2 codec** — D252.
+- [x] **25.4 HTTP/2 codec** — D252.
   Implement frames, HPACK (static/dynamic tables, Huffman), settings and unit tests
   against RFC vectors; no server integration yet. Done when the codec tests and
   microbenchmarks pass.
