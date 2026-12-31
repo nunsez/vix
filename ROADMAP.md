@@ -1,6 +1,6 @@
 # vix — Roadmap
 
-`v0.5.0` is prepared; `v0.1.0`–`v0.4.0` are released. Phases 0–18 and 20–23 are complete
+`v0.5.0` is prepared; `v0.1.0`–`v0.4.0` are released. Phases 0–18 and 20–24 are complete
 except the open items below; the detailed history lives in `CHANGELOG.md` and
 `SPECIFICATION.md`. Phase 19 stays a library over `vix.pool`.
 
@@ -19,6 +19,37 @@ the example build; a regression over 20% in a benchmark blocks the change.
 - [x] **24.1 Retain grown read buffers and grow to a declared body** — D244, E249.
 - [x] **24.2 Fast WebSocket frame validation, unmasking and loop output copy** — E250.
   Done when the gate and example build are green and the frame benchmark is recorded.
+
+### Phase 25 — Transport split and HTTP/2
+
+- [x] **25.1 Decisions and public API for the split** — D249–D253.
+  Fixed in `SPECIFICATION.md` and `ROADMAP.md`; docs check green.
+- [ ] **25.2 Split `viper` into `socket_server` and `http1`** — D249, D251.
+  Move listeners, workers, TLS, buffers and lifecycle into `socket_server`; move the
+  parser, framing, response writer and takeover into `http1`; remove `viper` and update
+  examples, benchmarks and tests. Done when the gate, example build and HTTP/1
+  benchmarks are green within 20%.
+- [ ] **25.3 Unix listeners and protocol selection** — D250, D251.
+  Add `Address = Tcp | Unix`, Unix bind/accept/cleanup and tests; make TLS ALPN a
+  configured list and add the `Protocol` seam in `socket_server`. Done when Unix socket
+  and ALPN tests pass and HTTP/1 runs through the seam.
+- [ ] **25.4 HTTP/2 codec** — D252.
+  Implement frames, HPACK (static/dynamic tables, Huffman), settings and unit tests
+  against RFC vectors; no server integration yet. Done when the codec tests and
+  microbenchmarks pass.
+- [ ] **25.5 HTTP/2 connection and request/response** — D251, D252.
+  Implement connection/stream state, SETTINGS/PING/WINDOW_UPDATE/RST_STREAM/GOAWAY,
+  request mapping, buffered and streamed bodies, in-memory responses, TLS ALPN `h2`
+  and h2c prior knowledge. Done when single-stream and multiplexed socket tests pass.
+- [ ] **25.6 Full multiplexing, streaming, h2c Upgrade and takeover** — D252, D253.
+  Concurrent interleaved streams, flow-controlled `Stream`/`File` responses, trailers,
+  request-task executor seam, stream-scoped takeover/detach, HTTP/1.1 Upgrade h2c with
+  stream 1 and mixed ALPN listeners. Done when flow-control, Upgrade, takeover and
+  M:N ownership tests pass.
+- [ ] **25.7 Hardening and acceptance** — D249–D253.
+  h2spec/curl smoke, malformed-input and shutdown-race tests, memory/soak runs,
+  benchmarks recorded as `E*`. Done when `v make.vsh check`, the example build and the
+  required benchmarks are green.
 
 ### Phase 2 — deferred
 
@@ -55,7 +86,6 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 | `plugin/validate` — attribute schemas on DTOs | D32, D33 |
 | OpenAPI — read-API on `Router` plus `plugin/openapi/` | D35 |
 | partial hijack: the adapter writes the head, the handler the body | D133 |
-| takeover on HTTP/2 — a stream, not a connection | D24, D133 |
 | named routes: template helpers, `path_for` in HTML | D36 |
 | job queue — retries, scheduling and a durable store, as a library over `vix.pool` | D146, phase 19 |
 | channel and presence — an event envelope and a member registry, over `vix.plugin.ws` and `vix.hub` | D137, D143, phase 20 |
@@ -63,7 +93,6 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 | per-route body limit with a streaming adapter that matches before reading | D77, D82 |
 | green threads (M:N): `rt` and `hub` swap their task implementation | D65, R9, D135 |
 | ranged `File` body — a slice a handler chooses (see below) | D90, E133 |
-| own transport: HTTP/2 as a second adapter | D176, D24 |
 
 ## Public API added by D227 (native TLS)
 
@@ -81,6 +110,17 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 
 - `ws.WsHandler.capture_request`: opt in to copying the handshake request into
   `Ws.request`; default false.
+
+## Public API added by D249–D253 (transport split and HTTP/2)
+
+- `socket_server.Address`: `Tcp{host, port}` and `Unix{path}`; helpers
+  `socket_server.tcp(host, port)` and `socket_server.unix(path)`.
+- `socket_server.Options`: `listen []Address`, buffers, `max_conns`, timeouts,
+  `tls_cert`/`tls_key`, `alpn []string`, `unlink_existing`.
+- `socket_server.Protocol`: the per-connection protocol seam.
+- `http1.new(opts socket_server.Options) vix.Server`.
+- `http2.Options` and `http2.new(opts http2.Options) vix.Server`.
+- Stream-scoped `vix.Conn` for HTTP/2 takeover/detach.
 
 ## Deferred design notes
 
