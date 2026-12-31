@@ -1,7 +1,8 @@
 module main
 
 import vix
-import vix.adapter.fast
+import vix.http1
+import vix.socket_server
 import vix.hub
 
 // This example is a protocol of its own on top of the hub: no plugin, no
@@ -168,5 +169,5 @@ fn build() !&vix.App {
 
 fn main() {
 	app := build()!
-	app.run(fast.new(addr: '127.0.0.1:8080'))!
+	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }

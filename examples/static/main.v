@@ -2,7 +2,8 @@ module main
 
 import os
 import vix
-import vix.adapter.fast
+import vix.http1
+import vix.socket_server
 import vix.plugin.assets
 
 // State is the application state. This example keeps none.
@@ -35,5 +36,5 @@ fn main() {
 	// `@DIR` is resolved at compile time, so the binary finds its assets wherever
 	// it is started from.
 	app := build(@DIR + '/public')!
-	app.run(fast.new(addr: '127.0.0.1:8080'))!
+	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }

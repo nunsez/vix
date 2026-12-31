@@ -2,7 +2,8 @@ module main
 
 import acme.middleware
 import vix
-import vix.adapter.fast
+import vix.http1
+import vix.socket_server
 
 // State is the application state. This example keeps none: the counter lives in
 // the middleware that owns it.
@@ -40,5 +41,5 @@ fn build() !&vix.App {
 
 fn main() {
 	app := build()!
-	app.run(fast.new(addr: '127.0.0.1:8080'))!
+	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }

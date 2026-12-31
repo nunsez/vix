@@ -5,7 +5,8 @@ import crypto.subtle
 import encoding.base64
 import os
 import vix
-import vix.adapter.fast
+import vix.http1
+import vix.socket_server
 import vix.middleware.auth
 import vix.middleware.csrf
 import vix.middleware.session
@@ -167,5 +168,5 @@ fn dashboard(mut c vix.Ctx) ! {
 
 fn main() {
 	app := build()!
-	app.run(fast.new(addr: '127.0.0.1:8080'))!
+	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }

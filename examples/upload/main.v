@@ -2,7 +2,8 @@ module main
 
 import os
 import vix
-import vix.adapter.fast
+import vix.http1
+import vix.socket_server
 
 // Uploaded is the answer of the route: the form field, the path the file was
 // written to and its size in bytes.
@@ -53,5 +54,5 @@ fn build(dir string) !&vix.App {
 fn main() {
 	dir := os.join_path(os.temp_dir(), 'vix-upload')
 	app := build(dir)!
-	app.run(fast.new(addr: '127.0.0.1:8080'))!
+	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }

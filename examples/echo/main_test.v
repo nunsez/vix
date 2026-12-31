@@ -4,7 +4,8 @@ import io
 import net
 import time
 import vix
-import vix.adapter.fast
+import vix.http1
+import vix.socket_server
 
 // The protocol runs on the hub and the hub owns a descriptor, so the test speaks
 // to a real socket: the in-process client cannot attach a connection.
@@ -17,8 +18,12 @@ fn free_addr() !string {
 }
 
 fn run_server(app &vix.App, addr string, done chan string) {
+	host, port := net.split_address(addr) or {
+		done <- err.msg()
+		return
+	}
 	mut message := ''
-	app.run(fast.new(addr: addr)) or { message = err.msg() }
+	app.run(http1.new(listen: [socket_server.tcp(host, int(port))])) or { message = err.msg() }
 	done <- message
 }
 
