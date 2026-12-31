@@ -136,6 +136,90 @@ fn test_partial_write_completes_on_writable_events() ! {
 	assert result[0] == 97 && result[result.len - 1] == 97, 'expected the payload bytes in order'
 }
 
+fn test_loop_write_parts_flushes_and_clears_in_one_turn() ! {
+	mut h := new()!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	c.write_loop_parts('head'.bytes(), 'body'.bytes())!
+	h.poll_once(2 * time.second)!
+	pair.peer.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 32}
+	n := pair.peer.read(mut buf)!
+	assert buf[..n].bytestr() == 'headbody', 'expected headbody, got "${buf[..n].bytestr()}"'
+	assert c.loop_out.len == 0 && c.loop_out_off == 0, 'expected the loop output buffer to be cleared'
+	assert c.loop_writes.len == 0 && c.loop_writes_off == 0, 'expected the loop write items to be cleared'
+}
+
+fn test_loop_write_parts_partial_flush_keeps_remaining_item() ! {
+	mut h := new(max_pending_bytes: 1 << 20, max_pending: 16)!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	set_send_buffer(pair.server.handle, 4096)
+	payload := []u8{len: 256 * 1024, init: u8(98)}
+	c.write_loop_parts('x'.bytes(), payload)!
+	h.poll_once(10 * time.millisecond)!
+	assert c.loop_out.len - c.loop_out_off > 0, 'expected the first send to be partial'
+	assert c.loop_writes.len - c.loop_writes_off == 1, 'expected the partial write to keep one item'
+	peer := pair.peer
+	peer.set_read_timeout(5 * time.second)
+	expected_len := payload.len + 1
+	mut received := chan []u8{cap: 1}
+	spawn fn [peer, expected_len, received] () {
+		mut buf := []u8{len: 16384}
+		mut out := []u8{cap: expected_len}
+		for out.len < expected_len {
+			n := peer.read(mut buf) or { break }
+			if n == 0 {
+				break
+			}
+			out << buf[..n]
+		}
+		received <- out
+	}()
+	mut result := []u8{}
+	start := time.now()
+	for result.len < payload.len + 1 && time.now() - start < 10 * time.second {
+		h.poll_once(10 * time.millisecond)!
+		if received.try_pop(mut result) == .success {
+			break
+		}
+	}
+	assert result.len == payload.len + 1, 'expected ${payload.len + 1} bytes, got ${result.len}'
+	assert result[0] == `x` && result[1] == 98 && result[result.len - 1] == 98
+	assert c.loop_out.len == 0 && c.loop_out_off == 0, 'expected the loop output buffer to be cleared'
+	assert c.loop_writes.len == 0 && c.loop_writes_off == 0, 'expected the loop write items to be cleared'
+}
+
+fn test_loop_write_parts_item_limit_closes_a_connection() ! {
+	mut h := new(max_pending_bytes: 1 << 20, max_pending: 2)!
+	defer {
+		h.close()
+	}
+	mut pair := conn_pair()!
+	defer {
+		pair.close()
+	}
+	c := h.add_conn(pair.hub_conn())!
+	c.write_loop_parts('a'.bytes(), 'one'.bytes())!
+	c.write_loop_parts('b'.bytes(), 'two'.bytes())!
+	mut refused := false
+	c.write_loop_parts('c'.bytes(), 'three'.bytes()) or { refused = true }
+	assert refused, 'expected the loop item limit to refuse a third queued write'
+	assert c.state() == .closed, 'expected the over-limit connection to be marked closed'
+}
+
 fn test_a_slow_reader_is_closed_at_the_limit() ! {
 	mut h := new(max_pending_bytes: 32 * 1024, max_pending: 64)!
 	defer {

@@ -213,8 +213,11 @@ pub fn (mut c Client) write_loop_parts(head []u8, payload []u8) ! {
 		return error('hub: write on a ${state.str()} connection')
 	}
 	opts := c.hub.opts
-	loop_pending := stdatomic.load_u64(&c.loop_pending)
-	loop_items := stdatomic.load_u64(&c.loop_items)
+	// The loop thread owns loop_out/loop_writes, so their current lengths are
+	// authoritative without an atomic load; only the external queue can change
+	// from another thread.
+	loop_pending := u64(c.loop_out.len - c.loop_out_off)
+	loop_items := u64(c.loop_writes.len - c.loop_writes_off)
 	pending := int(loop_pending + stdatomic.load_u64(&c.ext_pending))
 	queued := int(loop_items + stdatomic.load_u64(&c.ext_items))
 	if pending + total > opts.max_pending_bytes || queued >= opts.max_pending {
@@ -231,8 +234,10 @@ pub fn (mut c Client) write_loop_parts(head []u8, payload []u8) ! {
 		c.loop_out.trim(tail)
 		c.loop_out_off = 0
 	}
-	grow_heap(mut c.loop_out, c.loop_out.len + total)
 	start := c.loop_out.len
+	if start + total > c.loop_out.cap {
+		grow_heap(mut c.loop_out, start + total)
+	}
 	unsafe {
 		if head.len > 0 {
 			vmemcpy(&u8(c.loop_out.data) + start, head.data, head.len)
@@ -250,16 +255,14 @@ pub fn (mut c Client) write_loop_parts(head []u8, payload []u8) ! {
 		c.loop_writes.trim(tail)
 		c.loop_writes_off = 0
 	}
-	grow_heap(mut c.loop_writes, c.loop_writes.len + 1)
+	if c.loop_writes.len + 1 > c.loop_writes.cap {
+		grow_heap(mut c.loop_writes, c.loop_writes.len + 1)
+	}
 	c.loop_writes << total
 	stdatomic.store_u64(&c.loop_pending, loop_pending + u64(total))
 	stdatomic.store_u64(&c.loop_items, u64(c.loop_writes.len - c.loop_writes_off))
-	mut dirty := false
 	if !c.loop_queued {
 		c.loop_queued = true
-		dirty = true
-	}
-	if dirty {
 		c.hub.mark_loop_dirty(c.id)
 	}
 }
@@ -745,14 +748,15 @@ fn (mut h Hub) flush(mut c Client) {
 			avail := c.out.len - c.out_off
 			sent := int(unsafe { C.send(fd, head, uint(avail), C.MSG_NOSIGNAL) })
 			if sent > 0 {
-				c.out_off += sent
-				c.consume_writes(sent)
-				if c.out_off == c.out.len {
+				if sent == avail {
 					c.out.clear()
 					c.out_off = 0
+					c.writes.clear()
+					c.writes_off = 0
+				} else {
+					c.out_off += sent
+					c.consume_writes(sent)
 				}
-				stdatomic.store_u64(&c.ext_pending, u64(c.out.len - c.out_off))
-				stdatomic.store_u64(&c.ext_items, u64(c.writes.len - c.writes_off))
 				continue
 			}
 			if sent < 0 {
@@ -777,19 +781,22 @@ fn (mut h Hub) flush(mut c Client) {
 	// Loop-owned writes are touched only by this thread. When the external queue
 	// is drained, the hot path sends them without taking the client lock.
 	if !failed && ext_pending == 0 {
+		mut loop_changed := false
 		for c.loop_out.len > c.loop_out_off {
 			head := unsafe { &u8(c.loop_out.data) + c.loop_out_off }
 			avail := c.loop_out.len - c.loop_out_off
 			sent := int(unsafe { C.send(fd, head, uint(avail), C.MSG_NOSIGNAL) })
 			if sent > 0 {
-				c.loop_out_off += sent
-				c.consume_loop_writes(sent)
-				if c.loop_out_off == c.loop_out.len {
+				loop_changed = true
+				if sent == avail {
 					c.loop_out.clear()
 					c.loop_out_off = 0
+					c.loop_writes.clear()
+					c.loop_writes_off = 0
+				} else {
+					c.loop_out_off += sent
+					c.consume_loop_writes(sent)
 				}
-				stdatomic.store_u64(&c.loop_pending, u64(c.loop_out.len - c.loop_out_off))
-				stdatomic.store_u64(&c.loop_items, u64(c.loop_writes.len - c.loop_writes_off))
 				continue
 			}
 			if sent < 0 {
@@ -805,8 +812,12 @@ fn (mut h Hub) flush(mut c Client) {
 			c.set_state(.closed)
 			break
 		}
+		if loop_changed {
+			stdatomic.store_u64(&c.loop_pending, u64(c.loop_out.len - c.loop_out_off))
+			stdatomic.store_u64(&c.loop_items, u64(c.loop_writes.len - c.loop_writes_off))
+		}
 	}
-	empty := stdatomic.load_u64(&c.ext_pending) == 0 && c.loop_out.len == c.loop_out_off
+	empty := ext_pending == 0 && c.loop_out.len == c.loop_out_off
 	state := c.state()
 	shutting_down := state == .closing && empty && !c.shutdown_sent
 	arm := shutting_down && !c.timer_armed

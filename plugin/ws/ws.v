@@ -155,6 +155,7 @@ mut:
 	handler       WsHandler
 	decoder       FrameDecoder
 	pending       []u8
+	out_limit     int
 	last_active   i64
 	closed        bool
 	released      bool
@@ -216,7 +217,7 @@ fn (mut ws Ws) write_frame(opcode u8, payload []u8) ! {
 	}
 	mut head := [10]u8{}
 	hlen := frame_head(mut head, opcode, payload.len)
-	limit := ws.client.pending_limit()
+	limit := ws.out_limit
 	if limit > 0 && hlen + payload.len > limit {
 		return error('ws: a message of ${hlen + payload.len} bytes exceeds the hub output limit of ${limit} bytes')
 	}
@@ -841,6 +842,7 @@ fn ws_on_open(mut cl hub.Client) {
 	}
 	mut ws := unsafe { &Ws(cl.data) }
 	ws.client = &cl
+	ws.out_limit = cl.pending_limit()
 	ws.opened()
 }
 
