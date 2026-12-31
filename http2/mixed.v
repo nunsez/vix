@@ -14,7 +14,12 @@ mut:
 	h1_worker       voidptr
 	h2_opts         Options
 	body_buffer_max int
+	executor        TaskExecutor
+	scratch_pool    &ScratchPool = unsafe { nil }
+	free_mixed      []&MixedConn
 }
+
+const max_free_mixed = 256
 
 // Factory implements the socket transport protocol factory for HTTP/2. It is
 // mixed: TLS connections select by ALPN, plaintext connections select by the
@@ -35,6 +40,8 @@ fn (f Factory) new_worker(opts socket_server.Options, body_buffer_max int) voidp
 		h1_factory:      http1.new_protocol_factory()
 		h2_opts:         f.opts
 		body_buffer_max: body_buffer_max
+		executor:        f.opts.executor
+		scratch_pool:    new_scratch_pool(body_buffer_max)
 	}
 	w.h1_worker = w.h1_factory.new_worker(opts, body_buffer_max)
 	return voidptr(w)
@@ -49,15 +56,28 @@ fn (f Factory) free_worker(worker voidptr) {
 		w.h1_factory.free_worker(w.h1_worker)
 		w.h1_worker = unsafe { nil }
 	}
+	if !isnil(w.scratch_pool) {
+		w.scratch_pool.free_all()
+		vheap.release_ptr(w.scratch_pool)
+		w.scratch_pool = unsafe { nil }
+	}
+	for s in w.free_mixed {
+		vheap.release_ptr(s)
+	}
+	w.free_mixed.clear()
 	vheap.release_ptr(w)
 }
 
 fn (f Factory) new_connection(worker voidptr, mut c socket_server.Connection, alpn string) !socket_server.Protocol {
 	mut w := unsafe { &H2Worker(worker) }
-	mut s := &MixedConn{
-		worker: w
-		alpn:   alpn
-		is_tls: c.is_tls()
+	mut s := if w.free_mixed.len > 0 { w.free_mixed.pop() } else { &MixedConn{} }
+	s.worker = w
+	s.alpn = alpn
+	s.is_tls = c.is_tls()
+	s.delegate = socket_server.Protocol(unsafe { nil })
+	if !s.is_tls {
+		// Plaintext HTTP/1 connections can hand over to HTTP/2 with h2c Upgrade.
+		c.set_upgrader(f, worker)
 	}
 	if alpn == 'h2' {
 		s.select_h2(mut c)!
@@ -184,6 +204,11 @@ fn (mut s MixedConn) on_close(mut c socket_server.Connection) {
 		mut d := s.delegate
 		d.on_close(mut c)
 		s.delegate = socket_server.Protocol(unsafe { nil })
+	}
+	if s.worker.free_mixed.len < max_free_mixed {
+		s.worker.free_mixed << s
+	} else {
+		vheap.release_ptr(s)
 	}
 }
 

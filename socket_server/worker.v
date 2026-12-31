@@ -182,6 +182,10 @@ pub mut:
 	worker   &Worker = unsafe { nil }
 	proto    Protocol
 	finished bool
+	// upgrader and upgrader_worker let a protocol hand the connection to another
+	// protocol after an HTTP/1 upgrade without importing the target protocol.
+	upgrader        ProtocolUpgrader = ProtocolUpgrader(unsafe { nil })
+	upgrader_worker voidptr
 }
 
 struct Conn {
@@ -565,6 +569,50 @@ pub fn (c &Connection) remote_addr() string {
 // conn_view returns the handler-facing connection view of this connection.
 pub fn (mut c Connection) conn_view() vix.Conn {
 	return vix.Conn(c.vconn)
+}
+
+// set_upgrader installs the protocol factory that may take this connection over
+// after a protocol upgrade.
+pub fn (mut c Connection) set_upgrader(upgrader ProtocolUpgrader, worker voidptr) {
+	c.upgrader = upgrader
+	c.upgrader_worker = worker
+}
+
+// has_upgrader reports whether a protocol factory can accept an upgrade.
+pub fn (c &Connection) has_upgrader() bool {
+	return c.upgrader != ProtocolUpgrader(unsafe { nil })
+}
+
+// upgrader_settings decodes an upgrade settings value through the installed
+// upgrader.
+pub fn (c &Connection) upgrader_settings(value string) ![]u8 {
+	if c.upgrader == ProtocolUpgrader(unsafe { nil }) {
+		return error('socket_server: no protocol upgrader is installed')
+	}
+	mut u := c.upgrader
+	return u.upgrade_settings(value)
+}
+
+// upgrade_protocol replaces the current protocol with the one the upgrader
+// builds for `req`, closes the old protocol state and drives the new protocol
+// over the bytes already buffered.
+pub fn (mut c Connection) upgrade_protocol(mut h hub.Hub, req UpgradeRequest) !bool {
+	if c.upgrader == ProtocolUpgrader(unsafe { nil }) {
+		return error('socket_server: no protocol upgrader is installed')
+	}
+	mut u := c.upgrader
+	new_proto := u.upgrade_connection(c.upgrader_worker, mut c, req)!
+	mut old := c.proto
+	c.proto = new_proto
+	if old != Protocol(unsafe { nil }) {
+		old.on_close(mut c)
+	}
+	if c.filled > 0 {
+		c.proto.on_data(mut c, mut h)!
+	} else {
+		c.proto.on_write(mut c, mut h)!
+	}
+	return true
 }
 
 // is_tls reports whether the connection carries a TLS session.
@@ -1458,6 +1506,8 @@ fn (mut w Worker) recycle(mut c Connection) {
 	c.closing = false
 	c.remote_len = 0
 	c.proto = Protocol(unsafe { nil })
+	c.upgrader = ProtocolUpgrader(unsafe { nil })
+	c.upgrader_worker = unsafe { nil }
 	if w.free.len >= max_free_conns {
 		// `take` clears both handles before recycling; an ordinary finish keeps
 		// them, and they are distinct allocations.

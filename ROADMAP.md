@@ -41,7 +41,7 @@ the example build; a regression over 20% in a benchmark blocks the change.
   Implement connection/stream state, SETTINGS/PING/WINDOW_UPDATE/RST_STREAM/GOAWAY,
   request mapping, buffered and streamed bodies, in-memory responses, TLS ALPN `h2`
   and h2c prior knowledge. Done when single-stream and multiplexed socket tests pass.
-- [ ] **25.6 Full multiplexing, streaming, h2c Upgrade and takeover** — D252, D253.
+- [x] **25.6 Full multiplexing, streaming, h2c Upgrade and takeover** — D252, D253.
   Concurrent interleaved streams, flow-controlled `Stream`/`File` responses, trailers,
   request-task executor seam, stream-scoped takeover/detach, HTTP/1.1 Upgrade h2c with
   stream 1 and mixed ALPN listeners. Done when flow-control, Upgrade, takeover and

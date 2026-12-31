@@ -173,6 +173,9 @@ fn (mut s Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 			s.st.raw.source = vix.Buffered{
 				data: unsafe { c.read[s.scan.body_at..body_end] }
 			}
+			if s.try_h2c(mut c, mut h, consumed) {
+				return
+			}
 			w.scratch.seed(mut s.ctx)
 			c.app().serve_into(mut s.ctx, &s.st.raw)
 			w.scratch.store(&s.ctx)

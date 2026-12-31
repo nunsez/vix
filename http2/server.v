@@ -48,6 +48,9 @@ pub mut:
 	// max_header_list_size is the SETTINGS_MAX_HEADER_LIST_SIZE value the server
 	// advertises and enforces on decoded request headers. Zero defaults to 64 KiB.
 	max_header_list_size int
+	// executor runs request tasks. Nil uses one OS thread per task; an M:N
+	// scheduler or a test replaces it without changing Ctx or the loop.
+	executor TaskExecutor = ThreadExecutor{}
 }
 
 // resolved returns `o` with every unset field replaced by its default and checks
@@ -71,6 +74,9 @@ fn (o Options) resolved() Options {
 	}
 	if r.alpn.len == 0 {
 		r.alpn = ['h2', 'http/1.1']
+	}
+	if r.executor == TaskExecutor(unsafe { nil }) {
+		r.executor = ThreadExecutor{}
 	}
 	return r
 }

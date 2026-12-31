@@ -2,10 +2,12 @@ module http2
 
 import io
 import net
+import os
 import net.mbedtls
 import sync.stdatomic
 import time
 import vix
+import vix.rt
 import vix.socket_server
 
 struct H2State {}
@@ -29,9 +31,11 @@ fn h2_free_addr() !string {
 	return '127.0.0.1:${port}'
 }
 
+const h2_test_file_path = '/tmp/vix_http2_test_file.txt'
+
 fn h2_app() !&vix.App {
 	app := vix.new(&H2State{})
-	app.routes(fn (mut r vix.Router) ! {
+	app.routes(fn [app] (mut r vix.Router) ! {
 		r.get('/hello', fn (mut c vix.Ctx) ! {
 			c.resp.text('hello h2')
 		})!
@@ -52,6 +56,27 @@ fn h2_app() !&vix.App {
 					w.write('two'.bytes())!
 					w.write('three'.bytes())!
 				}
+			}
+		})!
+		r.get('/flow', fn (mut c vix.Ctx) ! {
+			c.resp.text('abcdefgh')
+		})!
+		r.get('/file', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.File{
+				path: h2_test_file_path
+			}
+		})!
+		r.get('/take', fn (mut c vix.Ctx) ! {
+			mut conn := c.takeover()!
+			conn.write('abc'.bytes())!
+		})!
+		r.get('/detach', fn [app] (mut c vix.Ctx) ! {
+			mut conn := c.detach()!
+			rt.serve(app, conn, fn (mut conn vix.Conn) ! {
+				conn.write('det'.bytes())!
+			}) or {
+				conn.close() or {}
+				return err
 			}
 		})!
 	})!
@@ -217,6 +242,28 @@ fn (mut c H2Client) write_headers(sid u32, headers []HeaderField, end_stream boo
 	}
 	mut frame := []u8{}
 	append_frame(mut frame, frame_headers, flags, sid, block)!
+	c.write(frame)!
+}
+
+fn (mut c H2Client) write_settings(settings []Setting) ! {
+	mut payload := []u8{}
+	append_settings_payload(mut payload, settings)
+	mut frame := []u8{}
+	append_frame(mut frame, frame_settings, 0, 0, payload)!
+	c.write(frame)!
+}
+
+fn (mut c H2Client) write_window_update(sid u32, increment u32) ! {
+	mut frame := []u8{}
+	append_frame(mut frame, frame_window_update, 0, sid, window_payload(increment))!
+	c.write(frame)!
+}
+
+fn (mut c H2Client) write_trailers(sid u32, headers []HeaderField) ! {
+	mut block := []u8{}
+	c.encoder.encode(headers, mut block)!
+	mut frame := []u8{}
+	append_frame(mut frame, frame_headers, flag_end_headers | flag_end_stream, sid, block)!
 	c.write(frame)!
 }
 
@@ -468,5 +515,339 @@ fn test_tls_alpn_h2() {
 	assert resp.status == 200
 	assert resp.body.bytestr() == 'hello h2'
 	c.close()
+	t.stop()!
+}
+
+fn test_h2c_upgrade_get() ! {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut conn := net.dial_tcp(t.addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write('GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: \r\n\r\n'.bytes())!
+	mut buf := []u8{}
+	mut tmp := []u8{len: 4096}
+	for {
+		n := conn.read(mut tmp)!
+		if n <= 0 {
+			return error('closed before 101')
+		}
+		buf << tmp[..n]
+		if buf.bytestr().contains('\r\n\r\n') {
+			break
+		}
+	}
+	text := buf.bytestr()
+	idx := text.index('\r\n\r\n') or { return error('no 101 head') }
+	head := text[..idx + 4]
+	assert head.starts_with('HTTP/1.1 101 '), head
+	leftover := buf[idx + 4..].clone()
+	mut c := H2Client{
+		conn:    conn
+		buf:     leftover
+		encoder: new_hpack_encoder()
+		decoder: new_hpack_decoder()
+	}
+	c.send_preface()!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_upgrade_post_body() ! {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut conn := net.dial_tcp(t.addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write('POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: \r\n\r\nhello'.bytes())!
+	mut buf := []u8{}
+	mut tmp := []u8{len: 4096}
+	for {
+		n := conn.read(mut tmp)!
+		if n <= 0 {
+			return error('closed before 101')
+		}
+		buf << tmp[..n]
+		if buf.bytestr().contains('\r\n\r\n') {
+			break
+		}
+	}
+	text := buf.bytestr()
+	idx := text.index('\r\n\r\n') or { return error('no 101 head') }
+	head := text[..idx + 4]
+	assert head.starts_with('HTTP/1.1 101 '), head
+	mut c := H2Client{
+		conn:    conn
+		buf:     buf[idx + 4..].clone()
+		encoder: new_hpack_encoder()
+		decoder: new_hpack_decoder()
+	}
+	c.send_preface()!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_upgrade_malformed_settings() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut conn := net.dial_tcp(t.addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write('GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: !!!\r\n\r\n'.bytes())!
+	mut buf := []u8{len: 4096}
+	mut out := []u8{}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		out << buf[..n]
+	}
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 400 '), text
+	conn.close() or {}
+	t.stop()!
+}
+
+fn test_h2c_flow_control_blocks_data() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_settings([
+		Setting{
+			id:    setting_initial_window_size
+			value: 4
+		},
+	])!
+	c.write_headers(1, request_headers('GET', '/flow'), true)!
+	mut body := []u8{}
+	mut got_headers := false
+	mut sent_update := false
+	mut end := false
+	for !end {
+		f := c.read_frame()!
+		match f.header.ftype {
+			frame_headers {
+				if f.header.stream_id == 1 {
+					got_headers = true
+				}
+			}
+			frame_data {
+				if f.header.stream_id == 1 {
+					data := parse_data_payload(f.payload, f.header.flags)!
+					body << data
+					if f.header.flags & flag_end_stream != 0 {
+						end = true
+					}
+				}
+			}
+			else {}
+		}
+		if got_headers && body.len == 4 && !sent_update {
+			sent_update = true
+			c.write_window_update(1, 4)!
+		}
+	}
+	assert got_headers
+	assert body.bytestr() == 'abcdefgh'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_file_response() ! {
+	os.write_file(h2_test_file_path, 'f'.repeat(1000)) or { return err }
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/file'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.len == 1000
+	assert resp.body.bytestr() == 'f'.repeat(1000)
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_request_trailers() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('POST', '/echo'), false)!
+	c.write_data(1, 'he'.bytes(), false)!
+	c.write_trailers(1, [
+		HeaderField{
+			name:  'x-trailer'
+			value: 'ok'
+		},
+	])!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'he'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_stream_takeover_keeps_connection() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/take'), true)!
+	mut body := []u8{}
+	mut end := false
+	for !end {
+		f := c.read_frame()!
+		if f.header.ftype == frame_data && f.header.stream_id == 1 {
+			data := parse_data_payload(f.payload, f.header.flags)!
+			body << data
+			if f.header.flags & flag_end_stream != 0 {
+				end = true
+			}
+		}
+	}
+	assert body.bytestr() == 'abc'
+	c.write_headers(3, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(3)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_stream_detach_keeps_connection() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/detach'), true)!
+	mut body := []u8{}
+	mut end := false
+	for !end {
+		f := c.read_frame()!
+		if f.header.ftype == frame_data && f.header.stream_id == 1 {
+			data := parse_data_payload(f.payload, f.header.flags)!
+			body << data
+			if f.header.flags & flag_end_stream != 0 {
+				end = true
+			}
+		}
+	}
+	assert body.bytestr() == 'det'
+	c.write_headers(3, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(3)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_scratch_pool_reuses_workers() {
+	mut pool := new_scratch_pool(1024)
+	w1 := pool.acquire()
+	pool.release(w1)
+	w2 := pool.acquire()
+	assert w1 == w2
+	pool.release(w2)
+	pool.free_all()
+}
+
+@[heap]
+struct CountingExecutor {
+mut:
+	count int
+}
+
+fn (mut e CountingExecutor) spawn(task fn ()) {
+	e.count++
+	run_executor_task(task)
+}
+
+fn test_executor_seam_runs_tasks() {
+	app := h2_app()!
+	mut ex := &CountingExecutor{}
+	mut t := h2_start(app, Options{
+		executor: ex
+	})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/hello'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	assert ex.count == 1
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_upgrade_buffered_preface() ! {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut conn := net.dial_tcp(t.addr)!
+	conn.set_read_timeout(5 * time.second)
+	mut data := 'GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: \r\n\r\n'.bytes()
+	data << client_preface.bytes()
+	mut settings := []u8{}
+	append_frame(mut settings, frame_settings, 0, 0, []u8{})!
+	data << settings
+	conn.write(data)!
+	mut buf := []u8{}
+	mut tmp := []u8{len: 4096}
+	for {
+		n := conn.read(mut tmp)!
+		if n <= 0 {
+			return error('closed before 101')
+		}
+		buf << tmp[..n]
+		if buf.bytestr().contains('\r\n\r\n') {
+			break
+		}
+	}
+	text := buf.bytestr()
+	idx := text.index('\r\n\r\n') or { return error('no 101 head') }
+	head := text[..idx + 4]
+	assert head.starts_with('HTTP/1.1 101 '), head
+	mut c := H2Client{
+		conn:    conn
+		buf:     buf[idx + 4..].clone()
+		encoder: new_hpack_encoder()
+		decoder: new_hpack_decoder()
+	}
+	resp := c.read_response(1)!
+	assert resp.status == 200
+	assert resp.body.bytestr() == 'hello h2'
+	c.close()
+	t.stop()!
+}
+
+fn test_tls_alpn_http1_fallback() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{
+		tls_cert: 'socket_server/testdata/tls_cert.pem'
+		tls_key:  'socket_server/testdata/tls_key.pem'
+	})!
+	host := t.addr.all_before_last(':')
+	port := int(strconv_parse(t.addr.all_after_last(':')))
+	mut conn := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{
+		validate:       false
+		read_timeout:   5 * time.second
+		write_timeout:  5 * time.second
+		alpn_protocols: ['http/1.1']
+	})!
+	conn.dial(host, port)!
+	assert conn.negotiated_alpn() == 'http/1.1'
+	conn.write('GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes())!
+	mut out := []u8{}
+	mut buf := []u8{len: 4096}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		out << buf[..n]
+	}
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 200 OK'), text
+	assert text.ends_with('hello h2'), text
+	conn.close() or {}
 	t.stop()!
 }

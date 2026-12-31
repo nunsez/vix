@@ -40,3 +40,31 @@ pub interface ProtocolFactory {
 	free_worker(worker voidptr)
 	refuse(fd int, opts Options)
 }
+
+// UpgradeRequest carries a completed HTTP/1 request across a protocol upgrade.
+// The protocol that accepts the upgrade owns these copies after the call; the
+// HTTP/1 connection buffer is not referenced.
+pub struct UpgradeRequest {
+pub mut:
+	method       string
+	path         string
+	query        string
+	headers      []u8
+	header_count int
+	body         []u8
+	has_body     bool
+	// settings is the decoded payload of the HTTP2-Settings header.
+	settings []u8
+}
+
+// ProtocolUpgrader is implemented by a protocol factory that can accept a
+// connection from another protocol after an HTTP/1 upgrade.
+pub interface ProtocolUpgrader {
+mut:
+	// upgrade_settings decodes and validates the HTTP2-Settings header value and
+	// returns the settings frame payload, or an error when it is malformed.
+	upgrade_settings(value string) ![]u8
+	// upgrade_connection creates the new protocol state for a connection whose
+	// upgrade response was accepted and whose request is carried in `req`.
+	upgrade_connection(worker voidptr, mut c Connection, req UpgradeRequest) !Protocol
+}

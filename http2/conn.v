@@ -16,7 +16,8 @@ import vix.socket_server
 // stream, so the handler task waits without blocking the connection loop.
 struct H2BodyReader {
 mut:
-	stream &H2Stream = unsafe { nil }
+	stream  &H2Stream = unsafe { nil }
+	timeout time.Duration
 }
 
 fn (mut r H2BodyReader) read(mut buf []u8) !int {
@@ -27,7 +28,7 @@ fn (mut r H2BodyReader) read(mut buf []u8) !int {
 	mut s := st.state
 	s.mu.lock()
 	for {
-		if s.closed || st.body_aborted || st.reset {
+		if s.closed || st.body_aborted || st.reset || st.local_closed {
 			s.mu.unlock()
 			return error('http2: stream is closed')
 		}
@@ -47,7 +48,13 @@ fn (mut r H2BodyReader) read(mut buf []u8) !int {
 			s.mu.unlock()
 			return io.Eof{}
 		}
-		s.cond.wait()
+		if r.timeout > 0 {
+			s.mu.unlock()
+			time.sleep(time.millisecond)
+			s.mu.lock()
+		} else {
+			s.cond.wait()
+		}
 	}
 	return 0
 }
@@ -93,6 +100,11 @@ mut:
 	task_started  bool
 	task_done     bool
 	counted       bool
+	detached      bool
+	local_closed  bool
+	headers_sent  bool
+	data_sent     bool
+	conn          &H2StreamConn = unsafe { nil }
 }
 
 struct RequestHead {
@@ -112,22 +124,23 @@ struct RequestHead {
 @[heap]
 struct H2Conn {
 mut:
-	worker          &H2Worker = unsafe { nil }
-	opts            Options
-	app             &vix.App = unsafe { nil }
-	limits          vix.Limits
-	body_buffer_max int
-	remote_addr     string
-	loop_ptr        voidptr
-	wake            socket_server.ConnectionWake
-	mu              sync.Mutex
-	cond            &sync.Cond = unsafe { nil }
-	date            kit.DateCache
-	decoder         HpackDecoder
-	encoder         HpackEncoder
-	streams         map[u32]&H2Stream
-	out_pending     []u8
-	preface_done    bool
+	worker                  &H2Worker = unsafe { nil }
+	opts                    Options
+	app                     &vix.App = unsafe { nil }
+	limits                  vix.Limits
+	body_buffer_max         int
+	remote_addr             string
+	loop_ptr                voidptr
+	wake                    socket_server.ConnectionWake
+	mu                      sync.Mutex
+	cond                    &sync.Cond = unsafe { nil }
+	date                    kit.DateCache
+	decoder                 HpackDecoder
+	encoder                 HpackEncoder
+	streams                 map[u32]&H2Stream
+	out_pending             []u8
+	preface_done            bool
+	initial_settings_queued bool
 	// expect_continuation is the header block state while CONTINUATION frames
 	// finish a HEADERS frame.
 	expect_continuation bool
@@ -155,6 +168,10 @@ mut:
 }
 
 fn new_h2_connection(worker &H2Worker, mut c socket_server.Connection) !socket_server.Protocol {
+	return new_h2_state(worker, mut c)
+}
+
+fn new_h2_state(worker &H2Worker, mut c socket_server.Connection) !&H2Conn {
 	opts := worker.h2_opts
 	mut s := &H2Conn{
 		worker:                 worker
@@ -267,7 +284,9 @@ fn (mut s H2Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 		}
 		consumed = client_preface.len
 		s.preface_done = true
-		s.queue_initial_settings()
+		if !s.initial_settings_queued {
+			s.queue_initial_settings()
+		}
 	}
 	for {
 		avail := c.filled - consumed
@@ -375,7 +394,10 @@ fn (mut s H2Conn) queue_initial_settings() {
 	]
 	append_settings_payload(mut payload, settings)
 	s.mu.lock()
-	append_frame(mut s.out_pending, frame_settings, 0, 0, payload) or {}
+	if !s.initial_settings_queued {
+		s.initial_settings_queued = true
+		append_frame(mut s.out_pending, frame_settings, 0, 0, payload) or {}
+	}
 	s.mu.unlock()
 }
 
@@ -528,6 +550,36 @@ fn (mut s H2Conn) handle_frame(mut c socket_server.Connection, mut h hub.Hub, hd
 	}
 }
 
+// apply_peer_settings_locked applies the peer's SETTINGS values to the send
+// side of the connection. The caller holds `s.mu` and has already validated the
+// values. It returns false when a stream send window overflows.
+fn (mut s H2Conn) apply_peer_settings_locked(settings []Setting) bool {
+	for setting in settings {
+		match setting.id {
+			setting_initial_window_size {
+				delta := i64(setting.value) - i64(s.peer_initial_window)
+				s.peer_initial_window = int(setting.value)
+				for id in s.streams.keys() {
+					mut st := s.streams[id] or { continue }
+					st.send_window += delta
+					if st.send_window > max_window_size {
+						return false
+					}
+				}
+				s.cond.broadcast()
+			}
+			setting_max_frame_size {
+				s.peer_max_frame_size = int(setting.value)
+			}
+			setting_header_table_size {
+				s.encoder.set_peer_max_table_size(int(setting.value))
+			}
+			else {}
+		}
+	}
+	return true
+}
+
 fn (mut s H2Conn) handle_settings(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
 	if hdr.flags & flag_ack != 0 {
 		return true
@@ -541,28 +593,10 @@ fn (mut s H2Conn) handle_settings(mut c socket_server.Connection, mut h hub.Hub,
 			s.mu.unlock()
 			return s.fail_connection(mut c, mut h, code_protocol_error, err.msg())
 		}
-		match setting.id {
-			setting_initial_window_size {
-				delta := i64(setting.value) - i64(s.peer_initial_window)
-				s.peer_initial_window = int(setting.value)
-				for id in s.streams.keys() {
-					mut st := s.streams[id] or { continue }
-					st.send_window += delta
-					if st.send_window > max_window_size {
-						s.mu.unlock()
-						return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream window overflow')
-					}
-				}
-				s.cond.broadcast()
-			}
-			setting_max_frame_size {
-				s.peer_max_frame_size = int(setting.value)
-			}
-			setting_header_table_size {
-				s.encoder.set_peer_max_table_size(int(setting.value))
-			}
-			else {}
-		}
+	}
+	if !s.apply_peer_settings_locked(settings) {
+		s.mu.unlock()
+		return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream window overflow')
 	}
 	mut ack := []u8{}
 	append_frame(mut ack, frame_settings, flag_ack, 0, []u8{}) or {
@@ -719,7 +753,7 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 				st.body_end = true
 				st.remote_closed = true
 			}
-			if st.task_done && st.send_done {
+			if st.task_done && st.send_done && (!st.detached || st.local_closed) {
 				s.close_stream_locked(mut st)
 			} else {
 				s.cond.broadcast()
@@ -733,21 +767,35 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 		s.send_rst_stream(stream_id, code_protocol_error)
 		return true
 	}
-	mut stream := &H2Stream{
-		id:          stream_id
-		state:       unsafe { &H2Conn(nil) }
-		send_window: i64(default_initial_window_size)
-		recv_window: i64(default_initial_window_size)
-		counted:     true
-	}
-	s.mu.lock()
-	if s.closing {
+	mut stream := s.start_stream_locked(stream_id, head, end_stream, []u8{}) or {
 		s.mu.unlock()
 		return true
 	}
-	stream.state = s
-	stream.send_window = i64(s.peer_initial_window)
-	stream.recv_window = i64(s.local_initial_window)
+	s.mu.unlock()
+	s.schedule_stream(stream)
+	return true
+}
+
+// start_stream_locked creates a stream and registers it on the connection. The
+// caller holds `s.mu`. `complete` means the request body is already fully known:
+// `body` is then copied into a Buffered source; otherwise the stream body is
+// fed by DATA frames through its H2BodyReader. For a normal request `body` is
+// empty and `complete` is the END_STREAM flag; an h2c upgrade passes the
+// complete HTTP/1 body here.
+fn (mut s H2Conn) start_stream_locked(stream_id u32, head RequestHead, complete bool, body []u8) ?&H2Stream {
+	if s.closing {
+		return none
+	}
+	mut stream := &H2Stream{
+		id:          stream_id
+		state:       s
+		send_window: i64(s.peer_initial_window)
+		recv_window: i64(s.local_initial_window)
+		counted:     true
+	}
+	stream.conn = &H2StreamConn{
+		stream: stream
+	}
 	stream.raw.method = head.method
 	stream.raw.path = head.path
 	stream.raw.query = head.query
@@ -756,10 +804,11 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 	stream.raw.remote_addr = s.remote_addr
 	stream.raw.scratch = &stream.scratch_store
 	stream.raw.loop = s.loop_ptr
+	stream.raw.conn = vix.Conn(stream.conn)
 	stream.raw.now = if s.limits.request_timeout > 0 { time.sys_mono_now() } else { 0 }
-	if end_stream {
+	if complete {
 		stream.raw.source = vix.Buffered{
-			data: []u8{}
+			data: body
 		}
 		stream.body_end = true
 		stream.remote_closed = true
@@ -780,10 +829,15 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 	} else {
 		s.last_processed_stream_id
 	}
-	s.mu.unlock()
 	stream.task_started = true
-	spawn run_stream_task(s, stream)
-	return true
+	return stream
+}
+
+fn (mut s H2Conn) schedule_stream(stream &H2Stream) {
+	mut ex := s.worker.executor
+	ex.spawn(fn [s, stream] () {
+		run_stream_task(s, stream)
+	})
 }
 
 // fail_connection_plain queues a GOAWAY without a transport connection. It is
@@ -857,7 +911,7 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 		return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: stream receive window exceeded')
 	}
 	st.recv_window += flow_len
-	if data.len > 0 {
+	if data.len > 0 && (!st.task_done || st.detached) && !st.local_closed {
 		st.body_queue << data
 		st.body_received += i64(data.len)
 	}
@@ -871,7 +925,7 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 		s.out_pending << stream_update
 	}
 	s.cond.broadcast()
-	if end_stream && st.task_done && st.send_done {
+	if end_stream && st.task_done && st.send_done && (!st.detached || st.local_closed) {
 		s.close_stream_locked(mut st)
 	}
 	s.mu.unlock()
@@ -1065,19 +1119,41 @@ fn run_stream_task(state &H2Conn, stream &H2Stream) {
 	mut s := unsafe { &H2Conn(state) }
 	mut st := unsafe { &H2Stream(stream) }
 	mut ctx := vix.Ctx{}
-	mut scratch := kit.new_worker(body_buffer_max: s.body_buffer_max)
+	mut scratch := s.worker.scratch_pool.acquire()
 	scratch.seed(mut ctx)
+	defer {
+		ctx.clear_after_response()
+		s.worker.scratch_pool.release(scratch)
+	}
 	s.app.serve_into(mut ctx, &st.raw)
 	scratch.store(&ctx)
-	scratch.free()
+	mode := ctx.resp.takeover_mode()
+	if mode != .none {
+		if mode == .detach {
+			s.mu.lock()
+			st.detached = true
+			s.mu.unlock()
+		} else {
+			mut conn := st.conn
+			conn.close() or {}
+		}
+		s.finish_task(mut st)
+		return
+	}
 	st.respond(&ctx)
-	ctx.clear_after_response()
 	s.finish_task(mut st)
 }
 
 fn (mut s H2Conn) finish_task(mut st H2Stream) {
 	s.mu.lock()
 	st.task_done = true
+	if st.detached {
+		if st.local_closed && (st.send_done || st.reset) && (st.remote_closed || st.reset) {
+			s.close_stream_locked(mut st)
+		}
+		s.mu.unlock()
+		return
+	}
 	if (st.send_done && st.remote_closed) || st.reset {
 		s.close_stream_locked(mut st)
 	}
@@ -1135,6 +1211,7 @@ fn (mut st H2Stream) send_headers(headers []HeaderField, end_stream bool) ! {
 	mut block := []u8{}
 	s.encoder.encode(headers, mut block)!
 	append_headers_frames(mut s.out_pending, st.id, block, end_stream, s.peer_max_frame_size)!
+	st.headers_sent = true
 	if end_stream {
 		st.send_done = true
 	}
@@ -1229,6 +1306,7 @@ fn (mut st H2Stream) send_data(payload []u8, end_stream bool) ! {
 			s.mu.unlock()
 			return err
 		}
+		st.data_sent = true
 		st.send_window -= i64(avail)
 		s.conn_send_window -= i64(avail)
 		offset += avail
@@ -1321,8 +1399,10 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 	}
 	mut has_length := !is_file && !is_stream
 	mut length := i64(payload.len)
+	mut file := os.File{}
+	mut file_size := i64(0)
 	if is_file {
-		file_text := os.read_file(file_path) or {
+		file = os.open(file_path) or {
 			eprintln('vix/http2: cannot serve "${file_path}": ${err.msg()}')
 			final_status = 500
 			payload = 'the file cannot be read'.bytes()
@@ -1330,12 +1410,24 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 			has_length = true
 			content_type = ''
 			is_file = false
-			''
+			os.File{}
 		}
 		if is_file {
-			payload = file_text.bytes()
-			length = i64(payload.len)
-			has_length = true
+			info := os.stat(file_path) or {
+				eprintln('vix/http2: cannot stat "${file_path}": ${err.msg()}')
+				final_status = 500
+				payload = 'the file cannot be read'.bytes()
+				length = i64(payload.len)
+				has_length = true
+				content_type = ''
+				is_file = false
+				os.Stat{}
+			}
+			if is_file {
+				file_size = info.size
+				length = file_size
+				has_length = true
+			}
 		}
 	}
 	with_body := !bodyless && !head_request
@@ -1365,6 +1457,51 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 			}
 		} else {
 			s.send_rst_stream(st.id, code_internal_error)
+		}
+		return
+	}
+	if is_file {
+		if file_size == 0 {
+			file.close()
+			st.send_headers(fields, true) or {
+				eprintln('vix/http2: response headers failed: ${err.msg()}')
+			}
+			return
+		}
+		st.send_headers(fields, false) or {
+			eprintln('vix/http2: response headers failed: ${err.msg()}')
+			file.close()
+			return
+		}
+		mut buf := []u8{len: 64 * 1024}
+		mut sent := i64(0)
+		mut failed := false
+		for sent < file_size {
+			n := file.read(mut buf) or {
+				failed = true
+				break
+			}
+			if n <= 0 {
+				failed = true
+				break
+			}
+			mut take := n
+			if i64(take) > file_size - sent {
+				take = int(file_size - sent)
+			}
+			st.send_data(buf[..take], false) or {
+				failed = true
+				break
+			}
+			sent += i64(take)
+		}
+		file.close()
+		if failed || sent != file_size {
+			s.send_rst_stream(st.id, code_internal_error)
+			return
+		}
+		st.send_data([]u8{}, true) or {
+			eprintln('vix/http2: response end failed: ${err.msg()}')
 		}
 		return
 	}
