@@ -271,7 +271,6 @@ fn tls_masked_text(text string) []u8 {
 fn test_tls_config_validation_errors() ! {
 	app := vix.new(&TlsState{})
 	opts := vix.Options{
-		addr:             '127.0.0.1:0'
 		shutdown_timeout: 100 * time.millisecond
 		workers:          1
 		limits:           tls_limits()

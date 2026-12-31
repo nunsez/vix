@@ -26,13 +26,13 @@ const max_workers = 4096
 // `env` is optional because its zero value is a setting of its own: `none` means
 // "take it from the environment", while `.dev` and `.prod` are decisions the code
 // made and the environment cannot override. The others have a zero that is not a
-// setting — an empty address, no worker count, no timeout, a zero limit, no base
-// URL, an unset multipart threshold or directory — so their zero means "unset".
+// setting — no worker count, no timeout, a zero limit, no base URL, an unset
+// multipart threshold or directory — so their zero means "unset".
 //
 // The type is `@[params]`, so a caller sets only the fields it means:
 //
 //	app.configure(workers: 4)
-//	Options{addr: ':8080'}.from_env()!
+//	Options{}.from_env()!
 //
 // `base_url` is the origin `url_for` puts in front of a path; it has no default,
 // so `url_for` is an error until it is set, while `path_for` never needs it.
@@ -64,7 +64,6 @@ const max_workers = 4096
 @[params]
 pub struct Options {
 pub mut:
-	addr             string
 	base_url         string
 	env              ?Env
 	workers          int
@@ -76,8 +75,8 @@ pub mut:
 }
 
 // from_env returns a copy of `o` with every field the code left unset — `none` for
-// the optional one, the zero value for the rest — taken from `VIX_ADDR`,
-// `VIX_BASE_URL`, `VIX_ENV`, `VIX_WORKERS` and `VIX_SHUTDOWN_TIMEOUT`. A variable
+// the optional one, the zero value for the rest — taken from `VIX_BASE_URL`,
+// `VIX_ENV`, `VIX_WORKERS` and `VIX_SHUTDOWN_TIMEOUT`. A variable
 // that does not parse is an error, but only for a field the code left unset: an
 // environment variable never overrides a value written in code, so a deployment
 // typo cannot break a hard-coded setting.
@@ -93,9 +92,6 @@ pub fn (o Options) from_env() !Options {
 // environment and the production path stays one call away.
 fn (o Options) from_lookup(lookup fn (key string) string) !Options {
 	mut out := o
-	if out.addr == '' {
-		out.addr = lookup('VIX_ADDR')
-	}
 	if out.base_url == '' {
 		out.base_url = lookup('VIX_BASE_URL')
 	}

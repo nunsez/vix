@@ -252,13 +252,10 @@ pub fn (a &App) url_for[T](name T, params map[string]string) !string {
 // Whatever is still unset when `run` starts is taken from the environment, and a
 // value written here always wins over it.
 //
-//	app.configure(workers: 4).listen(':8080')
+//	app.configure(workers: 4)
 //	app.configure(limits: Limits{max_body_size: 8 << 20})
 pub fn (mut a App) configure(opts Options) &App {
 	a.check_open('App.configure')
-	if opts.addr != '' {
-		a.opts.addr = opts.addr
-	}
 	if opts.env != none {
 		a.opts.env = opts.env
 	}
@@ -305,13 +302,6 @@ pub fn (mut a App) configure(opts Options) &App {
 		}
 	}
 	return a
-}
-
-// listen sets the address the server binds to and returns the app. It is
-// `configure` for the address alone, and the address written here wins over
-// `VIX_ADDR`.
-pub fn (mut a App) listen(addr string) &App {
-	return a.configure(Options{ addr: addr })
 }
 
 // error_handler sets the function that renders a failure and returns the app, so

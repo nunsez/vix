@@ -123,6 +123,8 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 - `http2.Options` embeds `socket_server.Options` and adds HTTP/2 settings;
   `http2.new(opts http2.Options) &http2.Server`.
 - Concrete `Server` types expose `bound_addr()` and `live()`; `new_server` is internal.
+- `vix.Options.addr`, `VIX_ADDR` and `App.listen` are removed; the listener address
+  lives in the transport constructor (D257).
 - Stream-scoped `vix.Conn` for HTTP/2 takeover/detach.
 
 ## Deferred design notes

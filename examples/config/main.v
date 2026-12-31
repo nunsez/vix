@@ -32,16 +32,11 @@ fn required(name string) !string {
 // calls `build`, which calls it too — so a broken deployment fails the same way in
 // both.
 fn config() !vix.Options {
-	// The environment fills the fields this call leaves unset: VIX_ADDR, VIX_ENV,
+	// The environment fills the fields this call leaves unset: VIX_ENV,
 	// VIX_BASE_URL, VIX_WORKERS and VIX_SHUTDOWN_TIMEOUT.
 	opts := vix.Options{}.from_env()!
 	env := opts.env or { vix.Env.dev }
 	mut resolved := opts
-	// A default the code owns, applied only when neither the code nor the
-	// environment set an address.
-	if resolved.addr == '' {
-		resolved.addr = if env == .prod { ':8080' } else { '127.0.0.1:8080' }
-	}
 	if resolved.base_url == '' {
 		resolved.base_url = if env == .prod { '' } else { 'http://127.0.0.1:8080' }
 	}
@@ -84,7 +79,7 @@ fn health(mut c vix.Ctx) ! {
 	})
 }
 
-// index is a page that shows the address the application is configured for.
+// index is the landing page; /health reports the run mode.
 fn index(mut c vix.Ctx) ! {
 	c.resp.text('vix is running; see /health')
 }
@@ -92,5 +87,5 @@ fn index(mut c vix.Ctx) ! {
 fn main() {
 	opts := config()!
 	app := build_with(opts)!
-	app.run(fast.new(addr: opts.addr))!
+	app.run(fast.new(addr: '127.0.0.1:8080'))!
 }

@@ -39,8 +39,7 @@ mut:
 pub struct Options {
 pub mut:
 	// addr is the listener address, for example `:8080` or `127.0.0.1:8080`.
-	// It is required; `App.listen` is for adapters that read the application's
-	// address.
+	// It is required.
 	addr string
 }
 

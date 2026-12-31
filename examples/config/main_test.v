@@ -25,19 +25,17 @@ fn test_the_environment_sets_the_options_and_the_secret_unlocks_the_build() {
 	}
 	opts := config()!
 	assert opts.env or { vix.Env.dev } == .prod
-	assert opts.addr == ':8080', opts.addr
 	mut client := test.new(build()!)
 	health := client.get('/health')
 	assert health.status() == 200, health.text()
 	assert health.text().contains('"env":"prod"'), health.text()
 }
 
-fn test_a_development_boot_has_an_address_and_a_base_url() {
+fn test_a_development_boot_has_a_base_url() {
 	os.setenv('SESSION_SECRET', 'a-test-secret', true)
 	defer {
 		os.unsetenv('SESSION_SECRET')
 	}
 	opts := config()!
-	assert opts.addr == '127.0.0.1:8080', opts.addr
 	assert opts.base_url == 'http://127.0.0.1:8080', opts.base_url
 }

@@ -237,21 +237,18 @@ fn test_run_dispatches_to_the_given_adapter() {
 
 fn test_run_hands_the_configured_options_to_the_adapter() {
 	app := server_app(&ServerState{})!
-	app.listen(':8080').configure(workers: 4)
+	app.configure(workers: 4)
 	server := &FakeServer{}
 	app.run(server)!
-	assert server.opts.addr == ':8080', server.opts.addr
 	assert server.opts.workers == 4, 'expected 4, got ${server.opts.workers}'
 }
 
-fn test_listen_and_configure_do_not_reset_each_other() {
+fn test_configure_accumulates() {
 	first := server_app(&ServerState{})!
-	first.listen(':8080').configure(Options{ workers: 2 })
-	assert first.opts.addr == ':8080', first.opts.addr
+	first.configure(Options{ workers: 2 })
 	assert first.opts.workers == 2, 'expected 2, got ${first.opts.workers}'
 	second := server_app(&ServerState{})!
-	second.configure(Options{ workers: 3 }).listen(':8081')
-	assert second.opts.addr == ':8081', second.opts.addr
+	second.configure(Options{ workers: 3 })
 	assert second.opts.workers == 3, 'expected 3, got ${second.opts.workers}'
 }
 
@@ -260,13 +257,13 @@ fn test_listen_and_configure_do_not_reset_each_other() {
 // checked against an injected lookup in `options_test.v`, which needs no global
 // state.
 fn test_run_reads_the_environment_and_code_wins() {
-	os.setenv('VIX_ADDR', ':9000', true)
+	os.setenv('VIX_WORKERS', '8', true)
 	app := server_app(&ServerState{})!
-	app.listen(':8080')
+	app.configure(workers: 4)
 	server := &FakeServer{}
 	app.run(server)!
-	os.unsetenv('VIX_ADDR')
-	assert server.opts.addr == ':8080', server.opts.addr
+	os.unsetenv('VIX_WORKERS')
+	assert server.opts.workers == 4, 'expected 4, got ${server.opts.workers}'
 }
 
 fn test_run_reports_a_broken_environment() {

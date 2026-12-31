@@ -984,7 +984,7 @@ fn test_registration_after_run_is_refused() {
 	assert used, 'App.use while the server is running must panic'
 	mut configured := false
 	app_panics(&configured, fn [app] () {
-		app.configure(Options{ addr: ':0' })
+		app.configure(Options{ workers: 1 })
 	})
 	assert configured, 'App.configure while the server is running must panic'
 }

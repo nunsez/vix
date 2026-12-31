@@ -1082,7 +1082,6 @@ fn test_shutdown_before_run_returns() {
 	transport.shutdown(time.second)!
 	app := build(vix.Limits{})!
 	opts := vix.Options{
-		addr:             addr
 		shutdown_timeout: 200 * time.millisecond
 		limits:           vix.Limits{}.resolved()
 	}

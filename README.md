@@ -487,30 +487,23 @@ There is no config module and no config file: the application writes one functio
 
 ```v
 fn config() !vix.Options {
-	opts := vix.Options{}.from_env()! // VIX_ENV, VIX_ADDR, VIX_BASE_URL, VIX_WORKERS
-	env := opts.env or { vix.Env.dev }
-	mut resolved := opts
-	if resolved.addr == '' {
-		resolved.addr = if env == .prod { ':8080' } else { '127.0.0.1:8080' }
-	}
-	return resolved
+	opts := vix.Options{}.from_env()! // VIX_ENV, VIX_BASE_URL, VIX_WORKERS, VIX_SHUTDOWN_TIMEOUT
+	return opts
 }
 
 fn main() {
 	app := vix.new(&State{})
-	opts := config()!
-	app.configure(opts)
-	addr := resolved.addr
-	host := addr.all_before_last(':')
-	port := int(strconv.parse_int(addr.all_after_last(':'), 10, 32) or { 8080 })
-	app.run(http1.new(listen: [socket_server.tcp(host, port)]))!
+	app.configure(config()!)
+	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }
 ```
 
 The environment fills what the code leaves unset, a value written in code wins over the
 environment, and a required secret is read with an error that names it, so a missing one stops the
-process at startup instead of at the first request that needs it. A test calls the same function
-through the `build` it already uses, so a broken deployment fails the same way in both. See
+process at startup instead of at the first request that needs it. The listener address is not an
+application setting: it is passed to the transport constructor (`listen: [...]` for `http1` and
+`http2`, `fast.new(addr: ...)` for the `fasthttp` adapter). A test calls the same function through
+the `build` it already uses, so a broken deployment fails the same way in both. See
 [`examples/config`](examples/config/main.v).
 
 ## Deployment
