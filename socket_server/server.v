@@ -633,12 +633,19 @@ pub fn (mut s Server) shutdown(timeout time.Duration) ! {
 			time.sleep(time.millisecond)
 		}
 	}
+	// Concurrent shutdown callers all wait for the same quiescence, but only
+	// one of them releases the workers; freeing twice would release the TLS
+	// context and the protocol worker while the other caller still uses them.
 	s.mu.lock()
+	if s.quiesced {
+		s.mu.unlock()
+		return
+	}
 	s.quiesced = true
-	s.mu.unlock()
 	for w in workers {
 		w.free_tls()
 	}
+	s.mu.unlock()
 }
 
 // next_accept_backoff doubles the delay after a failed accept, bounded so a
