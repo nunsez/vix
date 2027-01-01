@@ -96,8 +96,9 @@ fn test_hello() {
 
 `v run .` serves it on `http://127.0.0.1:8080/`; `v test .` runs the test. More programs are in
 [`examples/`](examples): a controller-and-group API, a static mount, a third-party middleware,
-an upload form, a configuration convention, a session with login and CSRF, and the long-lived
-protocols — server-sent events, a WebSocket, a chat room, and two custom protocols on the hub.
+an upload form, a configuration convention, a session with login and CSRF, authentication,
+validation, OpenAPI, and the long-lived protocols — server-sent events, a WebSocket, a chat
+room, and two custom protocols on the hub.
 
 ## Methods and HEAD
 
@@ -365,6 +366,64 @@ the bytes a handler reassembles, so a line or a frame without a limit is an unbo
 your code. Both examples close the connection past their limit, and both are covered by a socket
 test.
 
+### WebSocket
+
+`vix.plugin.ws` implements RFC 6455 over the hub. `ws.new` keeps the connection on the serving
+worker; `ws.new_on(loop, ...)` names a pool the application owns:
+
+```v
+import vix.plugin.ws
+
+r.get('/ws', ws.new(
+	on_open:    fn (mut w ws.Ws) { w.write_text('hello') or {} }
+	on_message: fn (mut w ws.Ws, msg ws.WsMessage) {
+		if msg.text {
+			w.write_text_bytes(msg.data) or {}
+		} else {
+			w.write_binary(msg.data) or {}
+		}
+	}
+	on_close:   fn (mut w ws.Ws) { /* ... */ }
+	protocols:  ['chat']
+	check_origin: fn (origin string) bool { return origin == 'https://app.example.com' }
+))!
+```
+
+Every callback runs on the hub loop and must not block. `max_message` bounds one message (16 KiB
+by default), `idle_timeout` closes a quiet connection with 1001, `protocols` negotiates a
+subprotocol, `check_origin` refuses an unwanted origin with 403, and `capture_request` copies the
+handshake request into `w.request` for callbacks that need it. `ws.broadcast(loop, topic, text)`
+frames one message for every subscriber of a topic. See
+[`examples/ws`](examples/ws/main.v).
+
+### Hub event streams
+
+`vix.plugin.sse` turns a detached connection into an event stream owned by the hub, so the
+request worker is free immediately:
+
+```v
+import time
+import vix.plugin.sse
+
+r.get('/events', fn [state] (mut c vix.Ctx) ! {
+	mut conn := c.detach()!
+	mut events := sse.attach(state.loop, conn,
+		topics:    ['news']
+		heartbeat: 15 * time.second
+		retry:     3000
+	)!
+	events.send(vix.SSEEvent{
+		event: 'hello'
+		data:  'connected'
+	})!
+})!
+```
+
+`send` and `comment` are thread-safe. `heartbeat` writes a comment only when the stream was
+idle, and `retry` asks the browser for a reconnect delay in milliseconds. A publish through
+`loop.publish(topic, bytes)` fans out to every subscriber. See
+[`examples/sse`](examples/sse/main.v).
+
 ## Request ids
 
 `vix.middleware.request_id` gives every request an id and advertises it in the response, so a
@@ -382,6 +441,27 @@ that is not 1 to 128 printable ASCII bytes is replaced. The middleware writes th
 error response. Installed with `app.use`, it covers every request, a 404 included; installed on a
 group, only the group's matched routes. `header:` names another header, and `vix.uuidv7` is the
 generator the middleware uses if you need ids of your own.
+
+## Logging
+
+`vix.middleware.logger` reports one entry per request. The default sink writes a single text line
+to stderr; `logger.log_json` writes one JSON object with a fixed schema, and a custom `LogSink`
+can feed a collector or count instead:
+
+```v
+import os
+import vix.middleware.logger
+
+app.use(logger.new()) // text to stderr
+// app.use(logger.new(sink: logger.log_json, out: os.stdout()))
+```
+
+`LogEntry` carries the method, concrete path, matched route pattern, status, duration, request
+id, client address, body length and error. The route pattern is the stable key for a metric; the
+path has one value per request. The middleware reads the request id from the response header
+first and the request header second, and never generates one. A panic is logged as a 500 and
+re-panicked, so the framework still renders its own 500. Installed with `app.use`, the logger
+sees a 404, a 405 and a limit rejection too.
 
 ## Compression
 
@@ -420,6 +500,25 @@ app.use(security_headers.new(
 Pass `frame_options: ''`, `referrer_policy: ''` or `content_type_options: false` to omit a
 default header. A control character in a configured value fails at startup.
 
+## CORS
+
+`vix.middleware.cors` grants cross-origin requests and answers preflights before the router:
+
+```v
+import vix.middleware.cors
+
+app.use(cors.new(
+	origins:     ['https://app.example.com']
+	credentials: true
+))
+```
+
+`origins` defaults to `['*']`; `*` cannot be combined with `credentials` or explicit origins.
+`methods`, `headers`, `expose_headers`, `credentials` and `max_age` are configurable, and a
+preflight for a method or header outside the lists is left to the router without CORS headers.
+Install it with `app.use` so preflights and 404s are covered; on a group it sees only the group's
+matched routes.
+
 ## Rate limiting
 
 `vix.middleware.rate_limit` is a fixed-window limiter per key. The default key is the client
@@ -453,6 +552,46 @@ app.use(trailing_slash.new())
 middleware normalizes every origin-form path it covers, so use `.add` if your routes end with a
 slash. A path that is not origin-form (`//...` or a backslash) falls through to the router, so
 `Location` never becomes a network-path reference.
+
+## Timeouts
+
+`vix.middleware.timeout` narrows the request deadline for a scope. A handler cannot be
+interrupted, so the deadline does not kill it: the dispatcher replaces a response built after the
+deadline with a 504 `request_timeout`, and a handler can stop early by checking
+`c.req.timed_out()` or passing `c.req.remaining()` to a dependency.
+
+```v
+import time
+import vix.middleware.timeout
+
+app.use(timeout.new(duration: 2 * time.second))
+```
+
+`duration` must be positive. An application-wide `Limits.request_timeout` is configured in
+`Options`, and the middleware never widens it. On a group the deadline covers only the group's
+matched routes.
+
+## Static files
+
+`vix.plugin.assets` serves a directory as `vix.File` bodies, so the adapter uses sendfile and
+handles `Range`, `If-None-Match` and `HEAD`:
+
+```v
+import vix.plugin.assets
+
+app.routes(fn (mut r vix.Router) ! {
+	assets.mount(mut r, '/assets', root: 'public', max_age: 3600)!
+})!
+```
+
+`mount` registers `GET` and `HEAD` on `/assets/{*path}` and indexes the tree at startup
+(`scan: .auto` becomes `.on` for `mount` and `.off` for `handler`). Use `assets.handler` with
+`r.get('/{*path}', ...)` when a single-page application needs a fallback, and `scan: .off` for a
+directory that changes while the process runs. `index` serves a directory (`index.html` by
+default; empty disables it), `skip_hidden` refuses dot segments, `precompressed` serves sidecars
+such as `.gz`/`.zst` without CPU, and `encoders` supplies optional on-the-fly codings. A missing
+file is a 404; a directory without a trailing slash redirects to the slashed form. See
+[`examples/static`](examples/static/main.v).
 
 ## Sessions
 
@@ -571,6 +710,12 @@ application setting: it is passed to the transport constructor (`listen: [...]` 
 `http2`). A test calls the same function through
 the `build` it already uses, so a broken deployment fails the same way in both. See
 [`examples/config`](examples/config/main.v).
+
+`Options` also carries `limits` (body and header budgets plus an application-wide
+`request_timeout`), `multipart` (upload threshold and temp directory), `trusted_proxy`,
+`head_to_get`, `body_buffer_max` and `workers`. The defaults are 4 MiB bodies, 100 headers in a
+64 KiB block and no request deadline; a zero field means the default, except
+`request_timeout`, where zero is off. Set only the fields you change.
 
 ## Deployment
 
@@ -692,6 +837,29 @@ for the transport to drain the requests it owns, including the handler that call
 in-process `serve` calls are owned by their caller and are not drained by `stop`. There is no handle to await: a job
 reports back through a channel of its own or through the hub.
 
+## Errors
+
+A handler returns an error; `vix.fail` builds an `HttpError` with a status, a machine-readable
+code and a message:
+
+```v
+fn show(mut c vix.Ctx) ! {
+	user := find(c.req.param('id')) or {
+		return vix.fail(status: 404, code: 'user_not_found', message: 'no such user')
+	}
+	c.resp.json(user)
+}
+```
+
+`HttpError` carries `status`, `code`, `kind` (`client` below 500, `server` from 500), `message`,
+an optional `allow` and structured `fields`. The renderer negotiates the body on `Accept`: HTML
+for browsers, `application/problem+json` for JSON clients, plain text otherwise. In `VIX_ENV=dev`
+the message is shown and an HTML error page adds the method, target, route pattern and request
+id; outside dev only the status and code reach the client. Any other error becomes a
+`500 internal` and is logged. `App.error_handler` replaces the renderer for the whole app and can
+call `c.render_error(err)` to keep the standard body; `App.on_status` observes every response,
+and `App.on_panic` observes a recovered panic.
+
 ## Panic recovery
 
 A panic in a handler does not reach the transport: the dispatcher catches it, logs it and
@@ -728,6 +896,30 @@ because the global chain wraps the dispatcher. `render_error` clears the respons
 the body on `Accept` and hides the message outside `VIX_ENV=dev`, so the group answers like the
 framework does.
 
+## Testing
+
+`vix.test` drives an application in process, so handler tests need no socket:
+
+```v
+import vix.test
+
+fn test_users() {
+	mut c := test.new(build()!)
+	r := c.header(.accept, 'application/json').get('/users')
+	assert r.status() == 200, r.text()
+	users := r.json[[]User]()!
+	assert users.len == 2
+}
+```
+
+The client is chainable (`get`, `post`, `put`, `patch`, `delete`, `head`, `options`), sends
+headers, cookies, JSON or form bodies, and can stream a body in chunks, attach a connection for
+takeover handlers, or name the peer address for `client_ip`. `TestResponse` exposes `status`,
+`text`, `body`, `raw`, headers (`header`, `header_values`), `json[T]`, `stream`, `conn` and
+`cookies`; `cookie_jar(true)` keeps `Set-Cookie` values across requests and `set_cookie` seeds a
+logged-in client. A test exercises the same `build()` the binary serves, so split bootstrap into
+`build` and a thin `main`.
+
 ## Route table
 
 `app.route_table()` returns every registered route in registration order: the method, the
@@ -755,6 +947,37 @@ GET     /users/{id}  users.Route.show
 
 The same table is what a dev-mode 404 hint and a document generator read; neither reaches into
 the router.
+
+## Validation
+
+`vix.plugin.validate` binds and validates DTOs from JSON, query strings and forms. Rules are
+attributes on the struct, so the same schema feeds OpenAPI:
+
+```v
+import vix.plugin.validate as v
+
+struct CreateUser {
+	username string @[v.Required; v.MinLen(3); v.MaxLen(32); v.Custom('username')]
+	email    string @[v.Required; v.Email]
+	age      int    @[v.Min(13); v.Max(120)]
+}
+
+fn create(mut c vix.Ctx) ! {
+	user := v.bind_json[CreateUser](mut c)!
+	c.resp.status(201)
+	c.resp.json(user)
+}
+```
+
+Built-in rules are `Required`, `Min`, `Max`, `MinLen`, `MaxLen`, `Email`, `UUID`, `URL`,
+`Pattern`, repeatable `OneOf`, `Custom`, `SameAs` and repeatable
+`RequiredIf(field:, value:)`. A failure is a `422 validation_failed` problem document with
+structured `fields`, or a `500 invalid_schema` for a malformed rule such as an invalid `Pattern`;
+malformed JSON stays `400 invalid_json`. `bind_query`, `bind_form`, `json`, `query`, `form` and
+`validate` have the same `Set` and free-function forms. A `Set` holds application
+`CustomValidator`s and an optional `MessageResolver` through `new_set(validators)` and
+`with_messages(resolver)`, so there is no global state. See
+[`examples/validate`](examples/validate/main.v).
 
 ## OpenAPI
 
@@ -827,20 +1050,30 @@ stay `x-vix-*` extensions. `doc.schema[T]` adds or overrides documentation metad
 (`description`, `example`, `format`, binary files and more) without duplicating validation
 constraints. Output is JSON only; callbacks, webhooks and links are out of scope.
 
+## Utilities
+
+- `vix.mime_for(path)` returns the media type for a file extension, or
+  `application/octet-stream`.
+- `vix.url` has pure helpers for percent-decoding a path, checking a local redirect target
+  (`local_path`) and encoding a URL component.
+- `vix.uuidv7` generates time-ordered UUIDv7 ids (`uuidv7.new()!.next()`) without global state.
+
 ## Status
 
-`0.5.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
+`0.6.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
 body, limits, shutdown and the in-process test client), the framework's own `http1` HTTP/1.1
 server with native TLS, HTTP/2, and the `http1`/`http2` transports (serializer, file and stream
-responses), eight middleware packages (logger, request ids, CORS, timeout, session, CSRF,
-auth, gzip), the `vix.jsondoc` document module, the `assets` plugin for static files, the worker
-pool and the long-lived-connection runtimes (`vix.rt`, `vix.hub` with its multi-loop pool and
-the `ws` and `sse` plugins) are implemented, and every example builds. `CHANGELOG.md` records
-the release; the constraints that matter are in *Things that bite*, and the scope and known
-gaps are in `SPECIFICATION.md` (D280, D281).
+responses), the middleware packages (logger, request ids, CORS, timeout, session, CSRF, auth,
+gzip, security headers, rate limit, trailing slashes), the `vix.jsondoc` document module, the
+`assets` plugin for static files, the `validate` plugin for attribute-based DTOs, the `openapi`
+plugin for schema-driven API documents, the worker pool and the long-lived-connection runtimes
+(`vix.rt`, `vix.hub` with its multi-loop pool and the `ws` and `sse` plugins) are implemented,
+and every example builds. `CHANGELOG.md` records the release; the constraints that matter are in
+*Things that bite*, and the scope and known gaps are in `SPECIFICATION.md` (D280, D281).
 
 ## Documentation
 
 - [`SPECIFICATION.md`](SPECIFICATION.md) — normative architecture decisions and measured facts.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — the gate, the style, the tests and the commits.
 - [`CHANGELOG.md`](CHANGELOG.md) — what each release contains.
+- [`SECURITY.md`](SECURITY.md) — supported versions and how to report a vulnerability.
