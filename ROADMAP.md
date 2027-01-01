@@ -51,6 +51,21 @@ the example build; a regression over 20% in a benchmark blocks the change.
   benchmarks recorded as `E*`. Done when `v make.vsh check`, the example build and the
   required benchmarks are green.
 
+### Phase 26 — Routing defaults and request middleware
+
+- [x] **26.1 HEAD-to-GET fallback** — D258.
+  Route `HEAD` to the `GET` route by default, list `HEAD` in `Allow`, and add the
+  `Options.head_to_get` opt-out. Done when dispatcher, adapter and opt-out tests pass.
+- [x] **26.2 Security headers middleware** — D259.
+  Add `vix.middleware.security_headers` with safe defaults, opt-in CSP, Permissions-Policy
+  and HSTS, and startup validation. Done when success, error, panic and 404 tests pass.
+- [x] **26.3 Rate limiting middleware** — D260.
+  Add `vix.middleware.rate_limit` with a fixed window, bounded key map, committed rate-limit
+  headers and a 429. Done when window, key, eviction and error tests pass.
+- [x] **26.4 Trailing-slash middleware** — D261.
+  Add `vix.middleware.trailing_slash` with remove/add modes, configurable status and query
+  preservation. Done when redirect, mode and status tests pass.
+
 ### Phase 2 — deferred
 
 - [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.
@@ -126,6 +141,13 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 - `vix.Options.addr`, `VIX_ADDR` and `App.listen` are removed; the listener address
   lives in the transport constructor (D257).
 - Stream-scoped `vix.Conn` for HTTP/2 takeover/detach.
+
+## Public API added by D258–D261 (routing defaults and request middleware)
+
+- `vix.Options.head_to_get ?bool`: HEAD-to-GET fallback, enabled when unset.
+- `vix.middleware.security_headers`: `SecurityHeadersOpts`, `new`.
+- `vix.middleware.rate_limit`: `RateLimitOpts`, `new`.
+- `vix.middleware.trailing_slash`: `TrailingSlashMode`, `TrailingSlashOpts`, `new`.
 
 ## Deferred design notes
 

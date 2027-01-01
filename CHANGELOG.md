@@ -7,6 +7,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
+## [Unreleased]
+
+### Added
+
+- **`HEAD` falls back to the `GET` route by default.** The dispatcher lists `HEAD` in `Allow`
+  and routes `HEAD` to the `GET` handler unless an explicit `HEAD` route exists; set
+  `Options.head_to_get: false` to require an explicit route (D258).
+- **`vix.middleware.security_headers`.** Writes `X-Content-Type-Options`, `X-Frame-Options` and
+  `Referrer-Policy` by default, with opt-in CSP, Permissions-Policy and HSTS (D259).
+- **`vix.middleware.rate_limit`.** Fixed-window per-key limiter with committed rate-limit
+  headers, a bounded key map and a 429 `rate_limited` response (D260).
+- **`vix.middleware.trailing_slash`.** Opt-in canonical-path redirects with remove/add modes,
+  configurable 3xx status and query preservation (D261).
+- **Standard headers in `HeaderName`.** Adds `retry_after` and the standard security headers
+  `content_security_policy`, `permissions_policy`, `referrer_policy`,
+  `strict_transport_security`, `x_content_type_options` and `x_frame_options`.
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

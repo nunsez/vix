@@ -531,6 +531,21 @@ fn test_a_head_request_has_no_body() {
 	t.stop()!
 }
 
+fn test_head_falls_back_to_a_get_route_without_a_body() {
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('HEAD /hello HTTP/1.1\r\nHost: a\r\n\r\nGET /hello HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(true)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.head.contains('Content-Length: 5'), served.head
+	// The GET response follows immediately: a body on the HEAD response would
+	// break its framing.
+	ok_hello(c.response(false)!)!
+	c.close()
+	t.stop()!
+}
+
 fn test_a_connection_over_the_limit_is_refused() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 1, max_conns: 1)!

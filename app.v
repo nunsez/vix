@@ -25,8 +25,11 @@ mut:
 	user_state_ptr voidptr
 	keepalive      fn () = unsafe { nil }
 	opts           Options
-	limits         Limits        // resolved once, so a request reads no defaults
-	multipart      MultipartOpts // resolved once, so the parser reads no defaults
+	// head_to_get is the resolved `Options.head_to_get`: true unless the
+	// application explicitly disabled the HEAD-to-GET fallback.
+	head_to_get bool = true
+	limits      Limits        // resolved once, so a request reads no defaults
+	multipart   MultipartOpts // resolved once, so the parser reads no defaults
 	// trusted is the compiled `Options.trusted_proxy`: parsed once when it is
 	// configured, so a request compares bytes instead of splitting a string.
 	trusted []TrustedNet
@@ -258,6 +261,9 @@ pub fn (mut a App) configure(opts Options) &App {
 	a.check_open('App.configure')
 	if opts.env != none {
 		a.opts.env = opts.env
+	}
+	if head_to_get := opts.head_to_get {
+		a.head_to_get = head_to_get
 	}
 	if opts.workers != 0 {
 		a.opts.workers = opts.workers
@@ -1069,6 +1075,29 @@ fn (a &App) panic_guarded(mut c Ctx, msg string) {
 	a.panic_fn(mut c, msg)
 }
 
+// allow_methods adds the implicit HEAD to the methods a path accepts when
+// HEAD-to-GET is enabled and the path has a GET handler, keeping enum order:
+// HEAD sits before OPTIONS. A disabled fallback or an explicit HEAD route leaves
+// the list unchanged.
+fn (a &App) allow_methods(allowed []string) []string {
+	if !a.head_to_get || !allowed.contains('GET') || allowed.contains('HEAD') {
+		return allowed
+	}
+	mut out := []string{cap: allowed.len + 1}
+	mut added := false
+	for name in allowed {
+		if name == 'OPTIONS' && !added {
+			out << 'HEAD'
+			added = true
+		}
+		out << name
+	}
+	if !added {
+		out << 'HEAD'
+	}
+	return out
+}
+
 // allow_value builds the `Allow` value of a 405 and of an automatic OPTIONS: the
 // methods the path accepts in enum order, plus OPTIONS itself, which the
 // dispatcher answers whether or not a handler was registered for it. A path that
@@ -1107,11 +1136,17 @@ fn (a &App) dispatch_into(mut c Ctx) ! {
 			status:  405
 			code:    'method_not_allowed'
 			message: 'unsupported method `${c.req.raw.method.bytestr()}`'
-			allow:   allow_value(allowed)
+			allow:   allow_value(a.allow_methods(allowed))
 		)
 	}
 	c.req.params.clear()
-	result := a.router.trie.match(method, c.req.raw.path)
+	mut result := a.router.trie.match(method, c.req.raw.path)
+	if method == .head && a.head_to_get && result.kind != .hit {
+		fallback := a.router.trie.match(.get, c.req.raw.path)
+		if fallback.kind == .hit {
+			result = fallback
+		}
+	}
 	match result.kind {
 		.hit {
 			entry := a.router.routes[result.handler]
@@ -1123,7 +1158,7 @@ fn (a &App) dispatch_into(mut c Ctx) ! {
 			return
 		}
 		.method_not_allowed {
-			allow := allow_value(result.allowed)
+			allow := allow_value(a.allow_methods(result.allowed))
 			// OPTIONS is answered for every path the router knows, so a client never
 			// has to register a handler that only repeats `Allow`.
 			if method == .options {

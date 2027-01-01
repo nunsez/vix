@@ -109,6 +109,7 @@ const header_name_cases = [
 	HeaderNameCase{.content_encoding, 'Content-Encoding'},
 	HeaderNameCase{.content_length, 'Content-Length'},
 	HeaderNameCase{.content_range, 'Content-Range'},
+	HeaderNameCase{.content_security_policy, 'Content-Security-Policy'},
 	HeaderNameCase{.content_type, 'Content-Type'},
 	HeaderNameCase{.cookie, 'Cookie'},
 	HeaderNameCase{.date, 'Date'},
@@ -120,13 +121,19 @@ const header_name_cases = [
 	HeaderNameCase{.last_modified, 'Last-Modified'},
 	HeaderNameCase{.location, 'Location'},
 	HeaderNameCase{.origin, 'Origin'},
+	HeaderNameCase{.permissions_policy, 'Permissions-Policy'},
 	HeaderNameCase{.range, 'Range'},
 	HeaderNameCase{.referer, 'Referer'},
+	HeaderNameCase{.referrer_policy, 'Referrer-Policy'},
+	HeaderNameCase{.retry_after, 'Retry-After'},
 	HeaderNameCase{.set_cookie, 'Set-Cookie'},
+	HeaderNameCase{.strict_transport_security, 'Strict-Transport-Security'},
 	HeaderNameCase{.transfer_encoding, 'Transfer-Encoding'},
 	HeaderNameCase{.user_agent, 'User-Agent'},
 	HeaderNameCase{.vary, 'Vary'},
 	HeaderNameCase{.www_authenticate, 'WWW-Authenticate'},
+	HeaderNameCase{.x_content_type_options, 'X-Content-Type-Options'},
+	HeaderNameCase{.x_frame_options, 'X-Frame-Options'},
 ]
 
 fn test_request_header() {

@@ -64,8 +64,12 @@ const max_workers = 4096
 @[params]
 pub struct Options {
 pub mut:
-	base_url         string
-	env              ?Env
+	base_url string
+	env      ?Env
+	// head_to_get routes a HEAD request to the GET route of the same path when
+	// no explicit HEAD route is registered. It is enabled when unset, so
+	// `head_to_get: false` is the explicit opt-out.
+	head_to_get      ?bool
 	workers          int
 	shutdown_timeout time.Duration
 	limits           Limits

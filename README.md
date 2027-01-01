@@ -93,6 +93,13 @@ fn test_hello() {
 an upload form, a configuration convention, a session with login and CSRF, and the long-lived
 protocols — server-sent events, a WebSocket, a chat room, and two custom protocols on the hub.
 
+## Methods and HEAD
+
+`HEAD` is routed to the `GET` route of the same path unless an explicit `HEAD` route is
+registered, and the transport sends the headers of that response with no body. A 405 and the
+automatic `OPTIONS` answer list `HEAD` with `GET` in `Allow`. Set `head_to_get: false` in
+`Options` to require an explicit `HEAD` route.
+
 ## Things that bite
 
 **1. A closure must list its captures.** V has no implicit capture, so a closure that uses a
@@ -387,6 +394,60 @@ import vix.middleware.gzip
 app := vix.new(&State{})
 app.use(gzip.new())
 ```
+
+## Security headers
+
+`vix.middleware.security_headers` writes `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY` and `Referrer-Policy: strict-origin-when-cross-origin` before the handler
+runs, so a handler error and a 404 keep them. Content-Security-Policy, Permissions-Policy and
+HSTS are opt-in; HSTS belongs on a TLS deployment:
+
+```v
+import vix.middleware.security_headers
+
+app.use(security_headers.new(
+	content_security_policy: "default-src 'self'"
+	hsts_max_age:            31536000
+	hsts_include_subdomains: true
+))
+```
+
+Pass `frame_options: ''`, `referrer_policy: ''` or `content_type_options: false` to omit a
+default header. A control character in a configured value fails at startup.
+
+## Rate limiting
+
+`vix.middleware.rate_limit` is a fixed-window limiter per key. The default key is the client
+address (`Request.client_ip`), so behind a proxy configure `Options.trusted_proxy` or pass `key:`
+to bucket by token:
+
+```v
+import time
+import vix.middleware.rate_limit
+
+app.use(rate_limit.new(limit: 60, window: time.minute))
+```
+
+Every answer carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; a request
+over the limit gets a 429 `rate_limited` with `Retry-After` and never reaches the handler.
+`max_keys` (default 10 000) bounds the map: expired entries are removed first and the entry
+closest to its reset is evicted next. The window is fixed, not sliding.
+
+## Trailing slashes
+
+`vix.middleware.trailing_slash` redirects `/users/` to `/users` with a `308` and keeps the query
+string; `/` is never redirected. Install it with `app.use` so it runs before the router:
+
+```v
+import vix.middleware.trailing_slash
+
+app.use(trailing_slash.new())
+```
+
+`mode: .add` appends the slash instead, and `status:` accepts 301, 302, 307 or 308. The
+middleware normalizes every origin-form path it covers, so use `.add` if your routes end with a
+slash. A path that is not origin-form (`//...` or a backslash) falls through to the router, so
+`Location` never becomes a network-path reference.
 
 ## Sessions
 

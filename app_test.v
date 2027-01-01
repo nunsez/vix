@@ -226,7 +226,7 @@ fn test_a_wrong_method_is_a_405_with_allow() {
 	app.serve_into(mut c, raw_request('POST', '/users'))
 	resp := c.resp.snapshot()
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
-	assert header_value(c.resp.headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp.headers,
+	assert header_value(c.resp.headers, 'Allow') == 'GET, HEAD, OPTIONS', header_value(c.resp.headers,
 		'Allow')
 }
 
@@ -239,7 +239,7 @@ fn test_options_is_answered_with_allow() {
 	app.serve_into(mut c, raw_request('OPTIONS', '/users'))
 	resp := c.resp.snapshot()
 	assert resp.status == 204, 'expected 204, got ${resp.status}'
-	assert header_value(c.resp.headers, 'Allow') == 'GET, OPTIONS', header_value(c.resp.headers,
+	assert header_value(c.resp.headers, 'Allow') == 'GET, HEAD, OPTIONS', header_value(c.resp.headers,
 		'Allow')
 }
 
@@ -261,7 +261,7 @@ fn test_a_registered_options_route_wins() {
 	// The 405 of the same path lists the registered OPTIONS once.
 	mut wrong_ctx := Ctx{}
 	app.serve_into(mut wrong_ctx, raw_request('POST', '/users'))
-	assert header_value(wrong_ctx.resp.headers, 'Allow') == 'GET, OPTIONS', header_value(wrong_ctx.resp.headers,
+	assert header_value(wrong_ctx.resp.headers, 'Allow') == 'GET, HEAD, OPTIONS', header_value(wrong_ctx.resp.headers,
 		'Allow')
 }
 
@@ -281,12 +281,12 @@ fn test_allow_lists_every_method_of_the_path() {
 	})!
 	mut wrong_ctx := Ctx{}
 	app.serve_into(mut wrong_ctx, raw_request('DELETE', '/users'))
-	assert header_value(wrong_ctx.resp.headers, 'Allow') == 'GET, POST, OPTIONS', header_value(wrong_ctx.resp.headers,
+	assert header_value(wrong_ctx.resp.headers, 'Allow') == 'GET, POST, HEAD, OPTIONS', header_value(wrong_ctx.resp.headers,
 		'Allow')
 	mut options_ctx := Ctx{}
 	app.serve_into(mut options_ctx, raw_request('OPTIONS', '/users'))
 	assert options_ctx.resp.status == 204, 'expected 204, got ${options_ctx.resp.status}'
-	assert header_value(options_ctx.resp.headers, 'Allow') == 'GET, POST, OPTIONS', header_value(options_ctx.resp.headers,
+	assert header_value(options_ctx.resp.headers, 'Allow') == 'GET, POST, HEAD, OPTIONS', header_value(options_ctx.resp.headers,
 		'Allow')
 }
 
@@ -303,7 +303,7 @@ fn test_an_unsupported_method_is_rejected_without_a_handler() {
 	app.serve_into(mut c, raw_request('TRACE', '/users'))
 	resp := c.resp.snapshot()
 	assert resp.status == 405, 'expected 405, got ${resp.status}'
-	assert header_value(c.resp.headers, 'Allow') == 'GET, OPTIONS', 'expected Allow on a 405, got ${header_value(c.resp.headers, 'Allow')}'
+	assert header_value(c.resp.headers, 'Allow') == 'GET, HEAD, OPTIONS', 'expected Allow on a 405, got ${header_value(c.resp.headers, 'Allow')}'
 	assert db.hits == 0, 'the handler must not run for an unsupported method'
 	missing := app.serve(raw_request('TRACE', '/nope'))
 	assert missing.status == 404, 'an unknown method on an unknown path must be 404, got ${missing.status}'
@@ -810,7 +810,7 @@ fn test_a_405_carries_allow_without_committing_the_block() {
 	mut c := Ctx{}
 	app.serve_into(mut c, raw_request('POST', '/x'))
 	assert c.resp.status == 405, 'expected 405, got ${c.resp.status}'
-	assert c.resp.header(.allow) == 'GET, OPTIONS', 'expected Allow, got ${c.resp.header(.allow)}'
+	assert c.resp.header(.allow) == 'GET, HEAD, OPTIONS', 'expected Allow, got ${c.resp.header(.allow)}'
 	assert c.resp.header_custom('X-Mw') == '', 'an uncommitted middleware header must not survive a 405'
 }
 
@@ -1076,4 +1076,72 @@ fn test_a_second_pool_is_an_error() {
 		return
 	}
 	assert false, 'a second pool must be an error'
+}
+
+fn test_head_uses_the_get_route_by_default() {
+	db := &TestDB{}
+	app := app_fixture(db)!
+	resp := app.serve(raw_request('HEAD', '/users'))
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert db.hits == 1, 'expected the GET handler to run once, got ${db.hits}'
+}
+
+fn test_head_to_get_can_be_disabled() {
+	db := &TestDB{}
+	app := app_fixture(db)!
+	app.configure(Options{
+		head_to_get: false
+	})
+	mut head_ctx := Ctx{}
+	app.serve_into(mut head_ctx, raw_request('HEAD', '/users'))
+	assert head_ctx.resp.status == 405, 'expected 405, got ${head_ctx.resp.status}'
+	assert head_ctx.resp.header(.allow) == 'GET, OPTIONS', 'expected no implicit HEAD, got "${head_ctx.resp.header(.allow)}"'
+	assert db.hits == 0, 'the GET handler must not run with the fallback disabled'
+	mut post_ctx := Ctx{}
+	app.serve_into(mut post_ctx, raw_request('POST', '/users'))
+	assert post_ctx.resp.header(.allow) == 'GET, OPTIONS', 'expected no implicit HEAD, got "${post_ctx.resp.header(.allow)}"'
+}
+
+fn test_an_explicit_head_route_wins_over_the_get_fallback() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/x', fn (mut c Ctx) ! {
+			c.resp.text('get')
+		})!
+		r.head('/x', fn (mut c Ctx) ! {
+			c.resp.text('head')
+		})!
+	})!
+	resp := app.serve(raw_request('HEAD', '/x'))
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert app_body_text(resp) == 'head', 'expected the explicit HEAD route, got "${app_body_text(resp)}"'
+}
+
+fn test_head_falls_back_to_a_parameterized_get_route() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.get('/items/{id}', fn (mut c Ctx) ! {
+			c.resp.text(c.req.param('id'))
+		})!
+	})!
+	resp := app.serve(raw_request('HEAD', '/items/42'))
+	assert resp.status == 200, 'expected 200, got ${resp.status}'
+	assert app_body_text(resp) == '42', 'expected the parameter from the GET route, got "${app_body_text(resp)}"'
+}
+
+fn test_head_on_a_post_only_path_is_a_405_without_head() {
+	app := new(&TestApp{
+		db: &TestDB{}
+	})
+	app.routes(fn (mut r Router) ! {
+		r.post('/submit', app_ok_handler)!
+	})!
+	mut c := Ctx{}
+	app.serve_into(mut c, raw_request('HEAD', '/submit'))
+	assert c.resp.status == 405, 'expected 405, got ${c.resp.status}'
+	assert c.resp.header(.allow) == 'POST, OPTIONS', 'expected no implicit HEAD, got "${c.resp.header(.allow)}"'
 }

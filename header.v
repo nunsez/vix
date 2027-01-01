@@ -28,6 +28,7 @@ pub enum HeaderName {
 	content_encoding
 	content_length
 	content_range
+	content_security_policy
 	content_type
 	cookie
 	date
@@ -39,18 +40,24 @@ pub enum HeaderName {
 	last_modified
 	location
 	origin
+	permissions_policy
 	range
 	referer
+	referrer_policy
+	retry_after
 	sec_websocket_accept
 	sec_websocket_key
 	sec_websocket_protocol
 	sec_websocket_version
 	set_cookie
+	strict_transport_security
 	transfer_encoding
 	upgrade
 	user_agent
 	vary
 	www_authenticate
+	x_content_type_options
+	x_frame_options
 }
 
 // str returns the canonical spelling of the header name, which is what goes on
@@ -75,6 +82,7 @@ pub fn (h HeaderName) str() string {
 		.content_encoding { 'Content-Encoding' }
 		.content_length { 'Content-Length' }
 		.content_range { 'Content-Range' }
+		.content_security_policy { 'Content-Security-Policy' }
 		.content_type { 'Content-Type' }
 		.cookie { 'Cookie' }
 		.date { 'Date' }
@@ -86,18 +94,24 @@ pub fn (h HeaderName) str() string {
 		.last_modified { 'Last-Modified' }
 		.location { 'Location' }
 		.origin { 'Origin' }
+		.permissions_policy { 'Permissions-Policy' }
 		.range { 'Range' }
 		.referer { 'Referer' }
+		.referrer_policy { 'Referrer-Policy' }
+		.retry_after { 'Retry-After' }
 		.sec_websocket_accept { 'Sec-WebSocket-Accept' }
 		.sec_websocket_key { 'Sec-WebSocket-Key' }
 		.sec_websocket_protocol { 'Sec-WebSocket-Protocol' }
 		.sec_websocket_version { 'Sec-WebSocket-Version' }
 		.set_cookie { 'Set-Cookie' }
+		.strict_transport_security { 'Strict-Transport-Security' }
 		.transfer_encoding { 'Transfer-Encoding' }
 		.upgrade { 'Upgrade' }
 		.user_agent { 'User-Agent' }
 		.vary { 'Vary' }
 		.www_authenticate { 'WWW-Authenticate' }
+		.x_content_type_options { 'X-Content-Type-Options' }
+		.x_frame_options { 'X-Frame-Options' }
 	}
 }
 
