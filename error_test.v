@@ -125,6 +125,22 @@ fn test_render_problem_body_in_prod_hides_message() {
 	assert response_text(r) == '{"status":404,"code":"not_found","kind":"client"}'
 }
 
+fn test_render_problem_body_carries_field_errors() {
+	r := render(fail(
+		status:  422
+		code:    'validation_failed'
+		message: 'name is required'
+		fields:  [
+			FieldError{
+				field:   'name'
+				code:    'required'
+				message: 'is required'
+			},
+		]
+	), accept: 'application/json', env: .prod)
+	assert response_text(r) == '{"status":422,"code":"validation_failed","kind":"client","fields":[{"field":"name","code":"required","message":"is required"}]}'
+}
+
 fn test_render_text_body() {
 	dev := render(fail(status: 404, code: 'not_found', message: 'gone'), accept: '*/*', env: .dev)
 	assert response_text(dev) == '404 not_found: gone'

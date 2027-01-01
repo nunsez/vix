@@ -45,12 +45,23 @@ pub enum Env {
 	prod
 }
 
+// FieldError is one invalid input field carried by an `HttpError`. `field` is
+// the dotted path of the field (`user.email`, `items[0].name`), `code` is a
+// stable machine-readable rule name and `message` is a human explanation.
+pub struct FieldError {
+pub:
+	field   string
+	code    string
+	message string
+}
+
 // HttpError is a failure a handler returns to be rendered: an HTTP status, a
 // machine-readable code, the status class and a human message. It implements
 // `IError` through `msg()` and `code()`, so it propagates with `!` like any
 // other error and is recoverable with `err is HttpError`. `allow` is the `Allow`
 // value a 405 carries; the renderer writes it after it trims the response, so the
-// header survives without committing the block.
+// header survives without committing the block. `fields` carries structured
+// validation errors and is rendered in the problem body.
 pub struct HttpError implements IError {
 pub:
 	status  int
@@ -58,6 +69,7 @@ pub:
 	kind    string
 	message string
 	allow   string
+	fields  []FieldError
 }
 
 // msg returns the human message; it is the `IError` method.
@@ -80,6 +92,7 @@ pub:
 	code    string
 	message string
 	allow   string
+	fields  []FieldError
 }
 
 // fail builds an error for a handler to return. `kind` is derived from the
@@ -92,6 +105,7 @@ pub fn fail(opts FailOpts) HttpError {
 		kind:    status_kind(opts.status)
 		message: opts.message
 		allow:   opts.allow
+		fields:  opts.fields
 	}
 }
 
@@ -116,7 +130,8 @@ struct Problem {
 	status  int
 	code    string
 	kind    string
-	message string @[omitempty]
+	message string       @[omitempty]
+	fields  []FieldError @[omitempty]
 }
 
 // render turns any handler error into a response. An `HttpError` keeps its
@@ -221,6 +236,7 @@ fn render_problem(e HttpError, message string) Reply {
 				code:    e.code
 				kind:    e.kind
 				message: message
+				fields:  e.fields
 			})
 		}
 		content_type: content_type_problem

@@ -105,6 +105,7 @@ const bench_tests = [
 	'middleware/gzip/gzip_bench_test.v',
 	'middleware/request_id/request_id_bench_test.v',
 	'plugin/assets/assets_bench_test.v',
+	'plugin/validate/validate_bench_test.v',
 ]
 
 // bench runs every benchmark in the tree and stops at the first failure. The programs

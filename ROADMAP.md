@@ -66,6 +66,16 @@ the example build; a regression over 20% in a benchmark blocks the change.
   Add `vix.middleware.trailing_slash` with remove/add modes, configurable status and query
   preservation. Done when redirect, mode and status tests pass.
 
+### Phase 27 — DTO validation
+
+- [x] **27.1 `plugin/validate`** — D268, E275.
+  Attribute-per-rule schemas, `Set` with custom validators and `FieldContext`, compile-time
+  rule/type checks (no manual `check[T]`), cross-field rules, nested array validation,
+  query/form repeated and indexed arrays, cached required-tree JSON scan with array
+  paths and escaped keys, typed `SameAs`, `OneOf`/`UUID`/`URL`/`Pattern`, split
+  benchmark, typed issue params and per-request `MessageResolver`, exact narrow-integer
+  range checks, `Pattern` startup schema validation, tests, example and benchmark.
+
 ### Phase 2 — deferred
 
 - [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.
@@ -98,7 +108,6 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 | item | source |
 | --- | --- |
 | `nethttp` adapter (in-process TLS, HTTP/2) | D24, D54 |
-| `plugin/validate` — attribute schemas on DTOs | D32, D33 |
 | OpenAPI — read-API on `Router` plus `plugin/openapi/` | D35 |
 | partial hijack: the adapter writes the head, the handler the body | D133 |
 | named routes: template helpers, `path_for` in HTML | D36 |
@@ -148,6 +157,21 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 - `vix.middleware.security_headers`: `SecurityHeadersOpts`, `new`.
 - `vix.middleware.rate_limit`: `RateLimitOpts`, `new`.
 - `vix.middleware.trailing_slash`: `TrailingSlashMode`, `TrailingSlashOpts`, `new`.
+
+## Public API added by D268 (DTO validation)
+
+- `vix.FieldError` and the optional `fields` list on `vix.HttpError`/`vix.FailOpts`.
+- Field rule attributes: `validate.Required`, `Min`, `Max`, `MinLen`, `MaxLen`,
+  `Email`, `UUID`, `URL`, `Pattern`, `OneOf` (repeatable), `Custom` (repeatable),
+  `SameAs`, `RequiredIf` (repeatable); the example shows the
+  `import vix.plugin.validate as v` short form.
+- `validate.CustomValidator`, `validate.FieldContext`, `validate.Set`,
+  `validate.new_set`, `validate.FieldKind`, `validate.FieldSchema`, `validate.Schema`.
+- `validate.Issue`, `validate.IssueParam`, `validate.ParamValue`,
+  `validate.MessageResolver`, and `validate.Set.with_messages` for per-request
+  localization; `validate` stays independent of any i18n package.
+- `validate.Set.validate/json/query/form/bind_json/bind_query/bind_form`, the
+  no-custom package functions, and `validate.schema[T]`, `validate.validation_error`.
 
 ## Deferred design notes
 
