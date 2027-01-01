@@ -70,6 +70,12 @@ fn tls_app() !&vix.App {
 				path: tls_test_file_path
 			}
 		})!
+		r.get('/file-range', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(tls_test_file_path, vix.FileRange{
+				offset: 5
+				length: 4
+			})
+		})!
 	})!
 	return app
 }
@@ -440,6 +446,21 @@ fn test_tls_stream_takeover_file_and_detach_rt() ! {
 	assert filed.contains('200 OK'), filed
 	assert filed.ends_with('file over tls'), filed
 	file.close()
+
+	mut ranged := tls_dial(srv.addr, ['http/1.1'])!
+	ranged.send('GET /file-range HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')!
+	ranged_whole := ranged.read_until_close()
+	assert ranged_whole.contains('200 OK'), ranged_whole
+	assert ranged_whole.ends_with('\r\n\r\nover'), ranged_whole
+	ranged.close()
+
+	mut ranged_part := tls_dial(srv.addr, ['http/1.1'])!
+	ranged_part.send('GET /file-range HTTP/1.1\r\nHost: x\r\nRange: bytes=1-2\r\nConnection: close\r\n\r\n')!
+	ranged_slice := ranged_part.read_until_close()
+	assert ranged_slice.contains('206 Partial Content'), ranged_slice
+	assert ranged_slice.contains('Content-Range: bytes 1-2/4'), ranged_slice
+	assert ranged_slice.ends_with('\r\n\r\nve'), ranged_slice
+	ranged_part.close()
 
 	mut detached := tls_dial(srv.addr, ['http/1.1'])!
 	detached.send('GET /rt HTTP/1.1\r\nHost: x\r\n\r\n')!

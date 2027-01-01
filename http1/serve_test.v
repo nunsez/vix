@@ -38,6 +38,10 @@ const test_file_path = '/tmp/vix_serve_test_file.txt'
 // it answers the same way on every run.
 const test_missing_path = '/tmp/vix_serve_test_missing_file.txt'
 
+// test_empty_file_path is an existing file of zero bytes, so the empty-file
+// response is distinct from the missing-file one.
+const test_empty_file_path = '/tmp/vix_serve_test_empty_file.txt'
+
 // socket_app returns the application the tests call: a route that answers a
 // constant, one that echoes the request body, one that sleeps and one only a HEAD
 // reaches.
@@ -100,6 +104,62 @@ fn socket_app() !&vix.App {
 			c.resp.body = vix.File{
 				path: test_file_path
 			}
+		})!
+		r.get('/file-range', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: 6
+				length: 5
+			})
+		})!
+		r.head('/file-range', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: 6
+				length: 5
+			})
+		})!
+		r.get('/file-open', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: 6
+			})
+		})!
+		r.get('/file-206', fn (mut c vix.Ctx) ! {
+			c.resp.status = 206
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: 6
+				length: 5
+			})
+		})!
+		r.get('/file-empty-slice', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: 11
+				length: 0
+			})
+		})!
+		r.get('/file-empty', fn (mut c vix.Ctx) ! {
+			c.resp.file(test_empty_file_path)
+		})!
+		r.get('/file-416', fn (mut c vix.Ctx) ! {
+			c.resp.status = 416
+			c.resp.file(test_file_path)
+		})!
+		r.get('/file-206-empty', fn (mut c vix.Ctx) ! {
+			c.resp.status = 206
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: 11
+				length: 0
+			})
+		})!
+		r.get('/file-negative', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: -1
+				length: 1
+			})
+		})!
+		r.get('/file-past-end', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(test_file_path, vix.FileRange{
+				offset: 6
+				length: 99
+			})
 		})!
 		r.get('/nofile', fn (mut c vix.Ctx) ! {
 			c.resp.body = vix.File{
@@ -949,6 +1009,116 @@ fn test_a_missing_file_is_a_500() {
 	c.write('GET /nofile HTTP/1.1\r\nHost: a\r\n\r\n')!
 	served := c.response(false)!
 	assert served.status() == 'HTTP/1.1 500 Internal Server Error', served.head
+	c.close()
+	t.stop()!
+}
+
+fn test_a_handler_selected_file_range_is_the_representation() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file-range HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.head.contains('Content-Length: 5'), served.head
+	assert served.head.contains('Accept-Ranges: bytes'), served.head
+	assert served.body == 'world', served.body
+	// The request range is resolved against the selected slice, not the whole file.
+	c.write('GET /file-range HTTP/1.1\r\nHost: a\r\nRange: bytes=1-3\r\n\r\n')!
+	partial := c.response(false)!
+	assert partial.status() == 'HTTP/1.1 206 Partial Content', partial.head
+	assert partial.head.contains('Content-Range: bytes 1-3/5'), partial.head
+	assert partial.head.contains('Accept-Ranges: bytes'), partial.head
+	assert partial.body == 'orl', partial.body
+	// An open-ended handler range runs to the end of the file.
+	c.write('GET /file-open HTTP/1.1\r\nHost: a\r\n\r\n')!
+	open_range := c.response(false)!
+	assert open_range.status() == 'HTTP/1.1 200 OK', open_range.head
+	assert open_range.head.contains('Content-Length: 5'), open_range.head
+	assert open_range.body == 'world', open_range.body
+	c.close()
+	t.stop()!
+}
+
+fn test_a_handler_selected_206_gets_its_content_range() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file-206 HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 206 Partial Content', served.head
+	assert served.head.contains('Content-Range: bytes 6-10/11'), served.head
+	assert served.head.contains('Content-Length: 5'), served.head
+	assert served.body == 'world', served.body
+	c.close()
+	t.stop()!
+}
+
+fn test_a_handler_range_head_and_if_range() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('HEAD /file-range HTTP/1.1\r\nHost: a\r\nRange: bytes=1-3\r\n\r\n')!
+	head := c.response(true)!
+	assert head.status() == 'HTTP/1.1 206 Partial Content', head.head
+	assert head.head.contains('Content-Range: bytes 1-3/5'), head.head
+	assert head.head.contains('Content-Length: 3'), head.head
+	c.close()
+
+	mut c2 := open(t.server.bound_addr())!
+	c2.write('GET /file-range HTTP/1.1\r\nHost: a\r\nRange: bytes=1-3\r\nIf-Range: "v1"\r\n\r\n')!
+	stale := c2.response(false)!
+	assert stale.status() == 'HTTP/1.1 200 OK', stale.head
+	assert stale.body == 'world', stale.body
+	c2.close()
+	t.stop()!
+}
+
+fn test_empty_and_invalid_file_ranges() {
+	write_test_file()!
+	os.write_file(test_empty_file_path, '')!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file-empty-slice HTTP/1.1\r\nHost: a\r\n\r\n')!
+	empty_slice := c.response(true)!
+	assert empty_slice.status() == 'HTTP/1.1 200 OK', empty_slice.head
+	assert empty_slice.head.contains('Content-Length: 0'), empty_slice.head
+	c.close()
+
+	mut c2 := open(t.server.bound_addr())!
+	c2.write('GET /file-empty HTTP/1.1\r\nHost: a\r\nRange: bytes=garbage\r\n\r\n')!
+	empty_file := c2.response(true)!
+	assert empty_file.status() == 'HTTP/1.1 200 OK', empty_file.head
+	assert empty_file.head.contains('Content-Length: 0'), empty_file.head
+	assert empty_file.head.contains('Accept-Ranges: bytes'), empty_file.head
+	c2.close()
+
+	for route in ['/file-negative', '/file-past-end', '/file-206-empty'] {
+		mut bad := open(t.server.bound_addr())!
+		bad.write('GET ${route} HTTP/1.1\r\nHost: a\r\n\r\n')!
+		served := bad.response(false)!
+		assert served.status() == 'HTTP/1.1 500 Internal Server Error', '${route}: ${served.head}'
+		bad.close()
+	}
+	t.stop()!
+}
+
+fn test_a_handler_chosen_416_keeps_its_file_body() {
+	write_test_file()!
+	app := socket_app()!
+	t := start_server(app, vix.Limits{}.resolved(), 0)!
+	mut c := open(t.server.bound_addr())!
+	c.write('GET /file-416 HTTP/1.1\r\nHost: a\r\n\r\n')!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 416 Range Not Satisfiable', served.head
+	assert served.head.contains('Content-Length: 11'), served.head
+	assert served.head.contains('Content-Type:'), served.head
+	assert served.body == 'hello world', served.body
 	c.close()
 	t.stop()!
 }

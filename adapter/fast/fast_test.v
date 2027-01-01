@@ -9,6 +9,7 @@ import strings
 import sync.stdatomic
 import time
 import vix
+import vix.adapter.kit
 import vix.hub
 import vix.internal.bytes as vbytes
 import vix.internal.http as ihttp
@@ -59,6 +60,12 @@ fn build_state(limits vix.Limits, state &State) !&vix.App {
 		})!
 		r.head('/file', fn [state] (mut c vix.Ctx) ! {
 			c.resp.file(state.file_path)
+		})!
+		r.get('/file-range', fn [state] (mut c vix.Ctx) ! {
+			c.resp.file_range(state.file_path, vix.FileRange{
+				offset: 2
+				length: 4
+			})
 		})!
 		r.get('/events', fn (mut c vix.Ctx) ! {
 			c.resp.sse(fn (mut w io.Writer) ! {
@@ -556,12 +563,42 @@ fn test_a_large_range_is_streamed_without_buffering_the_file() {
 	})!
 	mut conn := net.dial_tcp(addr)!
 	conn.set_read_timeout(5 * time.second)
-	conn.write_string('GET /file HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-\r\n\r\n')!
+	conn.write_string('GET /file HTTP/1.1\r\nHost: localhost\r\nRange: bytes=1-\r\n\r\n')!
 	partial := read_response(mut conn)!
 	assert partial.starts_with('HTTP/1.1 206 Partial Content\r\n'), 'expected a 206, got ${partial[..40]}'
-	assert partial.contains('Content-Range: bytes 0-131071/131072\r\n'), 'expected the whole range, got ${partial}'
+	assert partial.contains('Content-Range: bytes 1-131071/131072\r\n'), 'expected the sliced range, got ${partial}'
 	assert partial.contains('Connection: close\r\n'), 'expected a streamed range to close the connection'
-	assert partial.ends_with('\r\n\r\n' + 'x'.repeat(128 * 1024)), 'expected the whole range body'
+	assert partial.ends_with('\r\n\r\n' + 'x'.repeat(128 * 1024 - 1)), 'expected the sliced range body'
+	conn.close()!
+	app.stop()!
+	message := <-done
+	assert message == '', 'expected a clean shutdown, got ${message}'
+}
+
+// test_a_handler_selected_range_is_the_representation pins the adapter half of
+// the slice-as-representation rule: a plain 200 serves the slice, and a request
+// range selects bytes inside it.
+fn test_a_handler_selected_range_is_the_representation() {
+	path := temp_file('handler-range-wire.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	app, addr, done := start_state(vix.Limits{}, &State{
+		file_path: path
+	})!
+	mut conn := net.dial_tcp(addr)!
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('GET /file-range HTTP/1.1\r\nHost: localhost\r\n\r\n')!
+	whole := read_response(mut conn)!
+	assert whole.starts_with('HTTP/1.1 200 OK\r\n'), whole[..40]
+	assert whole.contains('Content-Length: 4\r\n'), whole
+	assert whole.ends_with('\r\n\r\n2345'), whole
+
+	conn.write_string('GET /file-range HTTP/1.1\r\nHost: localhost\r\nRange: bytes=1-2\r\n\r\n')!
+	partial := read_response(mut conn)!
+	assert partial.starts_with('HTTP/1.1 206 Partial Content\r\n'), partial[..40]
+	assert partial.contains('Content-Range: bytes 1-2/4\r\n'), partial
+	assert partial.ends_with('\r\n\r\n34'), partial
 	conn.close()!
 	app.stop()!
 	message := <-done
@@ -1101,6 +1138,142 @@ fn test_shutdown_before_run_returns() {
 	assert returned, 'fast run did not return after shutdown before run'
 }
 
+fn test_write_file_body_serves_a_handler_selected_range() {
+	path := temp_file('handler-range.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut ctl := fasthttp.ResponseControl{}
+	mut c := vix.Ctx{}
+	c.resp.file_range(path, vix.FileRange{
+		offset: 2
+		length: 4
+	})
+	file := vix.File{
+		path:  path
+		range: vix.FileRange{
+			offset: 2
+			length: 4
+		}
+	}
+	mut scratch := kit.Worker{}
+	mut out := []u8{}
+	write_file_body(mut out, &c, &vix.RawRequest{ method: 'GET'.bytes() }, mut ctl, file, '',
+		mut scratch)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${text}'
+	assert text.contains('Content-Length: 4\r\n'), 'expected the slice length, got ${text}'
+	assert text.contains('Accept-Ranges: bytes\r\n'), 'expected range support, got ${text}'
+	assert text.ends_with('\r\n\r\n2345'), 'expected the slice, got ${text}'
+	assert ctl.file_path == '', 'expected no sendfile for a slice, got "${ctl.file_path}"'
+
+	// A request range is resolved against the handler-selected slice.
+	out.clear()
+	partial_raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=1-2\r\n'.bytes()
+	}
+	write_file_body(mut out, &c, partial_raw, mut ctl, file, '', mut scratch)
+	partial := out.bytestr()
+	assert partial.starts_with('HTTP/1.1 206 Partial Content\r\n'), partial
+	assert partial.contains('Content-Range: bytes 1-2/4\r\n'), partial
+	assert partial.ends_with('\r\n\r\n34'), partial
+
+	out.clear()
+	unsat := &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=99-\r\n'.bytes()
+	}
+	write_file_body(mut out, &c, unsat, mut ctl, file, '', mut scratch)
+	unsat_text := out.bytestr()
+	assert unsat_text.starts_with('HTTP/1.1 416 Range Not Satisfiable\r\n'), 'expected a 416, got ${unsat_text}'
+	assert unsat_text.contains('Content-Range: bytes */4\r\n'), unsat_text
+
+	out.clear()
+	bad := vix.File{
+		path:  path
+		range: vix.FileRange{
+			offset: 2
+			length: 99
+		}
+	}
+	write_file_body(mut out, &c, &vix.RawRequest{ method: 'GET'.bytes() }, mut ctl, bad, '',
+		mut scratch)
+	bad_text := out.bytestr()
+	assert bad_text.starts_with('HTTP/1.1 500 Internal Server Error\r\n'), 'expected a 500, got ${bad_text}'
+
+	out.clear()
+	whole := vix.File{
+		path:  path
+		range: vix.FileRange{
+			offset: 0
+		}
+	}
+	write_file_body(mut out, &c, &vix.RawRequest{ method: 'GET'.bytes() }, mut ctl, whole, '',
+		mut scratch)
+	whole_text := out.bytestr()
+	assert whole_text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected a 200, got ${whole_text}'
+	assert ctl.file_path == path, 'expected sendfile for an explicit whole-file range, got "${ctl.file_path}"'
+}
+
+fn test_write_file_body_answers_head_and_streams_a_large_handler_range() {
+	path := temp_file('large-handler-range.bin', 'x'.repeat(70 * 1024))!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut ctl := fasthttp.ResponseControl{}
+	mut c := vix.Ctx{}
+	file := vix.File{
+		path:  path
+		range: vix.FileRange{
+			offset: 10
+			length: 70 * 1024 - 10
+		}
+	}
+	mut scratch := kit.Worker{}
+	mut out := []u8{}
+	write_file_body(mut out, &c, &vix.RawRequest{ method: 'HEAD'.bytes() }, mut ctl, file, '',
+		mut scratch)
+	head := out.bytestr()
+	assert head.starts_with('HTTP/1.1 200 OK\r\n'), head
+	assert head.contains('Content-Length: ${70 * 1024 - 10}\r\n'), head
+	assert head.ends_with('\r\n\r\n'), 'expected no body for HEAD, got ${head}'
+	assert ctl.file_path == '', 'expected no sendfile for HEAD, got "${ctl.file_path}"'
+
+	out.clear()
+	mut ctl2 := fasthttp.ResponseControl{}
+	conn := &RecordingConn{}
+	raw := &vix.RawRequest{
+		method: 'GET'.bytes()
+		conn:   conn
+	}
+	write_file_body(mut out, &c, raw, mut ctl2, file, '', mut scratch)
+	assert ctl2.takeover_mode == .reusable, 'expected the reactor to close, got ${ctl2.takeover_mode}'
+	assert ctl2.should_close, 'expected a streamed slice to close the connection'
+	assert conn.closes == 0, 'the writer must not close the descriptor before the adapter detaches it'
+	assert conn.writes > 0, 'expected the slice to be written'
+}
+
+fn test_write_file_serves_a_handler_chosen_416_body() {
+	path := temp_file('handler-416.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut c := vix.Ctx{}
+	c.resp.status = 416
+	c.resp.file(path)
+	mut scratch := kit.Worker{}
+	mut ctl := fasthttp.ResponseControl{}
+	mut out := []u8{}
+	write_file_body(mut out, &c, &vix.RawRequest{ method: 'GET'.bytes() }, mut ctl, vix.File{
+		path: path
+	}, '', mut scratch)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 416 Range Not Satisfiable\r\n'), 'expected a handler 416, got ${text}'
+	assert text.contains('Content-Length: 10\r\n'), 'expected the file length, got ${text}'
+	assert ctl.file_path == path, 'expected sendfile for a handler 416 body, got "${ctl.file_path}"'
+}
+
 fn test_write_file_sends_the_path_and_its_length() {
 	path := temp_file('body.txt', 'hello')!
 	defer {
@@ -1165,9 +1338,45 @@ fn test_write_file_answers_a_byte_range() {
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 206 Partial Content\r\n'), 'expected a 206, got ${text}'
 	assert text.contains('Content-Range: bytes 2-5/10\r\n'), 'expected the range, got ${text}'
+	assert text.contains('Accept-Ranges: bytes\r\n'), 'expected range support, got ${text}'
 	assert text.contains('Content-Length: 4\r\n'), 'expected the slice length, got ${text}'
 	assert text.ends_with('\r\n\r\n2345'), 'expected the slice, got ${text}'
 	assert ctl.file_path == '', 'expected no sendfile for a range, got "${ctl.file_path}"'
+}
+
+fn test_write_file_ignores_a_range_on_a_non_get_method() {
+	path := temp_file('post-range.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
+		method:  'POST'.bytes()
+		headers: 'Range: bytes=2-5\r\n'.bytes()
+	}, mut ctl, path)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 200 OK\r\n'), 'expected the whole file, got ${text}'
+	assert text.contains('Content-Length: 10\r\n'), 'expected the file length, got ${text}'
+	assert ctl.file_path == path, 'expected sendfile for the whole file, got "${ctl.file_path}"'
+}
+
+fn test_write_file_sends_a_full_range_as_sendfile() {
+	path := temp_file('full-range.txt', '0123456789')!
+	defer {
+		os.rmdir_all(os.dir(path)) or {}
+	}
+	mut out := []u8{}
+	mut ctl := fasthttp.ResponseControl{}
+	write_file_simple(mut out, file_resp(path), &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=0-\r\n'.bytes()
+	}, mut ctl, path)
+	text := out.bytestr()
+	assert text.starts_with('HTTP/1.1 206 Partial Content\r\n'), 'expected a 206, got ${text}'
+	assert text.contains('Content-Range: bytes 0-9/10\r\n'), 'expected the range, got ${text}'
+	assert text.contains('Accept-Ranges: bytes\r\n'), 'expected range support, got ${text}'
+	assert ctl.file_path == path, 'expected sendfile for the full range, got "${ctl.file_path}"'
 }
 
 fn test_write_file_answers_a_suffix_and_an_open_range() {
@@ -1209,6 +1418,7 @@ fn test_write_file_answers_416_for_an_unsatisfiable_range() {
 	text := out.bytestr()
 	assert text.starts_with('HTTP/1.1 416 Range Not Satisfiable\r\n'), 'expected a 416, got ${text}'
 	assert text.contains('Content-Range: bytes */10\r\n'), 'expected the file size, got ${text}'
+	assert text.contains('Accept-Ranges: bytes\r\n'), 'expected range support, got ${text}'
 	assert text.contains('Content-Length: 0\r\n'), 'expected an empty body, got ${text}'
 	assert ctl.file_path == '', 'expected no sendfile, got "${ctl.file_path}"'
 }
@@ -1346,12 +1556,16 @@ const range_cases = [
 	RangeCase{'bytes=-3', 10, .partial, 7, 3},
 	RangeCase{'bytes=-20', 10, .partial, 0, 10},
 	RangeCase{'bytes=10-20', 10, .unsatisfiable, 0, 0},
-	RangeCase{'bytes=5-2', 10, .unsatisfiable, 0, 0},
+	RangeCase{'bytes=5-2', 10, .none, 0, 0},
 	RangeCase{'bytes=-0', 10, .unsatisfiable, 0, 0},
 	RangeCase{'bytes=0-1,3-4', 10, .none, 0, 0},
 	RangeCase{'items=0-1', 10, .none, 0, 0},
 	RangeCase{'bytes=abc', 10, .none, 0, 0},
+	RangeCase{'bytes=abc', 0, .none, 0, 0},
 	RangeCase{'bytes=0-0', 0, .unsatisfiable, 0, 0},
+	RangeCase{'bytes=999999999999999999999-', 10, .unsatisfiable, 0, 0},
+	RangeCase{'bytes=0-999999999999999999999', 10, .partial, 0, 10},
+	RangeCase{'bytes=-999999999999999999999', 10, .partial, 0, 10},
 	RangeCase{'BYTES=0-0', 10, .partial, 0, 1},
 ]
 

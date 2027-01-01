@@ -70,11 +70,11 @@ fn test_conn_sizes() {
 	// The takeover mark fits the padding the response already had, and the
 	// connection is one interface value per worker. The reusable body buffer added
 	// 48 bytes to Response and Ctx; removing the per-request heap scope took 8 bytes
-	// back from Ctx; the borrowed `BytesView` payload fits in the `Body` budget, so
-	// Response stays 176 B and Ctx 440 B. The request grew by the parsed-form
-	// pointer and the per-lane scratch store pointer.
-	assert sizeof(Ctx) == 440
-	assert sizeof(Response) == 176
+	// back from Ctx; the borrowed `BytesView` payload fits in the `Body` budget. A
+	// ranged `File` adds 16 bytes to Body, so Response is 192 B and Ctx 456 B. The
+	// request grew by the parsed-form pointer and the per-lane scratch store pointer.
+	assert sizeof(Ctx) == 456
+	assert sizeof(Response) == 192
 	assert sizeof(RawRequest) == 384
 	assert sizeof(Takeover) == 4
 }

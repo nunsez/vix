@@ -11,6 +11,8 @@ import vix
 import vix.adapter.kit
 import vix.socket_server
 
+const file_chunk_size = 64 * 1024
+
 // H2BodyReader is the streaming request body of one HTTP/2 stream. Reads block
 // on the connection condition until the connection loop appends DATA or ends the
 // stream, so the handler task waits without blocking the connection loop.
@@ -1272,7 +1274,7 @@ fn run_stream_task(state &H2Conn, stream &H2Stream) {
 		mut conn := st.conn
 		conn.close() or {}
 	} else {
-		st.respond(&ctx)
+		st.respond(&ctx, mut scratch)
 	}
 	s.finish_task(mut st)
 	completed = true
@@ -1531,15 +1533,13 @@ fn build_response_fields(status int, block []u8, content_type string, date strin
 	return fields
 }
 
-fn (mut st H2Stream) respond(ctx &vix.Ctx) {
+fn (mut st H2Stream) respond(ctx &vix.Ctx, mut scratch &kit.Worker) {
 	mut s := st.state
-	status := ctx.resp.status
 	method := st.raw.method
 	head_request := kit.is_head(method)
-	bodyless := kit.bodyless(status)
 	mut payload := []u8{}
 	mut produce := vix.StreamProducer(unsafe { nil })
-	mut file_path := ''
+	mut file_body := vix.File{}
 	mut is_file := false
 	mut is_stream := false
 	mut is_bytes := false
@@ -1556,7 +1556,7 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 			is_bytes = true
 		}
 		vix.File {
-			file_path = ctx.resp.body.path
+			file_body = ctx.resp.body
 			is_file = true
 		}
 		vix.Stream {
@@ -1564,11 +1564,11 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 			is_stream = true
 		}
 	}
-	mut final_status := status
+	mut final_status := ctx.resp.status
 	mut content_type := ''
 	if is_file {
 		content_type = kit.resolve_content_type(ctx.resp.headers,
-			ctx.resp.content_type_or(ctx.resp.content_type), vix.mime_for(file_path))
+			ctx.resp.content_type_or(ctx.resp.content_type), vix.mime_for(file_body.path))
 	} else if is_stream {
 		content_type = kit.resolve_content_type(ctx.resp.headers,
 			ctx.resp.content_type_or(ctx.resp.content_type), 'application/octet-stream')
@@ -1582,42 +1582,90 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 	}
 	mut has_length := !is_file && !is_stream
 	mut length := i64(payload.len)
-	mut file := os.File{}
-	mut file_size := i64(0)
+	mut plan := kit.FilePlan{}
+	mut os_file := os.File{}
+	mut file_open := false
 	if is_file {
-		file = os.open(file_path) or {
-			eprintln('vix/http2: cannot serve "${file_path}": ${err.msg()}')
+		info := os.stat(file_body.path) or {
+			eprintln('vix/http2: cannot stat "${file_body.path}": ${err.msg()}')
 			final_status = 500
 			payload = 'the file cannot be read'.bytes()
 			length = i64(payload.len)
 			has_length = true
 			content_type = ''
 			is_file = false
-			os.File{}
+			os.Stat{}
 		}
 		if is_file {
-			info := os.stat(file_path) or {
-				eprintln('vix/http2: cannot stat "${file_path}": ${err.msg()}')
+			plan = kit.plan_file(ctx, st.raw, &file_body, info.size) or {
+				eprintln('vix/http2: invalid file range for "${file_body.path}": ${err.msg()}')
 				final_status = 500
-				payload = 'the file cannot be read'.bytes()
+				payload = 'the file range is invalid'.bytes()
 				length = i64(payload.len)
 				has_length = true
 				content_type = ''
 				is_file = false
-				os.Stat{}
+				kit.FilePlan{}
 			}
 			if is_file {
-				file_size = info.size
-				length = file_size
+				final_status = plan.status
+				length = plan.length
 				has_length = true
+				if plan.unsatisfiable {
+					content_type = ''
+				}
+				if !kit.bodyless(final_status) && !head_request && plan.length > 0 {
+					os_file = os.open(file_body.path) or {
+						eprintln('vix/http2: cannot serve "${file_body.path}": ${err.msg()}')
+						final_status = 500
+						payload = 'the file cannot be read'.bytes()
+						length = i64(payload.len)
+						has_length = true
+						content_type = ''
+						is_file = false
+						os.File{}
+					}
+					if is_file {
+						os_file.seek(plan.start, .start) or {
+							eprintln('vix/http2: cannot seek "${file_body.path}" to ${plan.start}: ${err.msg()}')
+							os_file.close()
+							final_status = 500
+							payload = 'the file cannot be read'.bytes()
+							length = i64(payload.len)
+							has_length = true
+							content_type = ''
+							is_file = false
+						}
+					}
+					if is_file {
+						file_open = true
+					}
+				}
 			}
 		}
 	}
-	with_body := !bodyless && !head_request
+	with_body := !kit.bodyless(final_status) && !head_request
 	date := s.date_line()
 	mut fields := build_response_fields(final_status, ctx.resp.headers, content_type, date, length,
-		has_length && !bodyless)
+		has_length && !kit.bodyless(final_status))
+	if is_file {
+		if plan.accept_ranges {
+			fields << HeaderField{
+				name:  'accept-ranges'
+				value: kit.accept_ranges_value
+			}
+		}
+		if plan.content_range != '' {
+			fields << HeaderField{
+				name:  'content-range'
+				value: plan.content_range
+			}
+		}
+	}
 	if !with_body {
+		if file_open {
+			os_file.close()
+		}
 		st.send_headers(fields, true) or {
 			eprintln('vix/http2: response headers failed: ${err.msg()}')
 			return
@@ -1644,8 +1692,10 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 		return
 	}
 	if is_file {
-		if file_size == 0 {
-			file.close()
+		if plan.length == 0 {
+			if file_open {
+				os_file.close()
+			}
 			st.send_headers(fields, true) or {
 				eprintln('vix/http2: response headers failed: ${err.msg()}')
 			}
@@ -1653,14 +1703,19 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 		}
 		st.send_headers(fields, false) or {
 			eprintln('vix/http2: response headers failed: ${err.msg()}')
-			file.close()
+			if file_open {
+				os_file.close()
+			}
 			return
 		}
-		mut buf := []u8{len: 64 * 1024}
+		file_buf := scratch.file_buffer(file_chunk_size)
 		mut sent := i64(0)
 		mut failed := false
-		for sent < file_size {
-			n := file.read(mut buf) or {
+		for sent < plan.length {
+			left := plan.length - sent
+			want := if left < i64(file_buf.len) { int(left) } else { file_buf.len }
+			mut chunk := unsafe { file_buf[..want] }
+			n := os_file.read(mut chunk) or {
 				failed = true
 				break
 			}
@@ -1668,18 +1723,14 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx) {
 				failed = true
 				break
 			}
-			mut take := n
-			if i64(take) > file_size - sent {
-				take = int(file_size - sent)
-			}
-			st.send_data(buf[..take], false) or {
+			st.send_data(chunk[..n], false) or {
 				failed = true
 				break
 			}
-			sent += i64(take)
+			sent += i64(n)
 		}
-		file.close()
-		if failed || sent != file_size {
+		os_file.close()
+		if failed || sent != plan.length {
 			s.send_rst_stream(st.id, code_internal_error)
 			return
 		}

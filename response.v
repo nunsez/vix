@@ -97,11 +97,23 @@ pub fn (v BytesView) bytes() []u8 {
 	return unsafe { v.data.vbytes(v.len) }
 }
 
-// File is a response body read from disk by the adapter. The content type is
-// guessed from the extension; set a `Content-Type` header to override it.
+// File is a response body read from disk by the adapter. `range` selects the
+// bytes of the file the response serves; the zero `FileRange` is the whole
+// file. The content type is guessed from the extension; set a `Content-Type`
+// header to override it.
 pub struct File {
 pub:
-	path string
+	path  string
+	range FileRange
+}
+
+// FileRange selects the bytes of a `File` body. `offset` is the first byte and
+// `length` is how many bytes to send; `length == -1` means to the end of the
+// file. The zero value selects the whole file.
+pub struct FileRange {
+pub:
+	offset i64
+	length i64 = -1
 }
 
 // Stream is a response body produced after the headers are written. The body
@@ -268,6 +280,19 @@ pub fn (mut c Response) no_content() {
 pub fn (mut c Response) file(path string) {
 	c.body = File{
 		path: path
+	}
+	c.content_type = mime_for(path)
+}
+
+// file_range sets a file body restricted to `range`, which selects a byte slice
+// of the file. The content type is guessed from the extension and set as the
+// builder default; a `Content-Type` header overrides it. An invalid range is
+// rejected by the adapter with a 500, because the handler promised bytes the
+// file does not have.
+pub fn (mut c Response) file_range(path string, range FileRange) {
+	c.body = File{
+		path:  path
+		range: range
 	}
 	c.content_type = mime_for(path)
 }

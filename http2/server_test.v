@@ -34,6 +34,8 @@ fn h2_free_addr() !string {
 
 const h2_test_file_path = '/tmp/vix_http2_test_file.txt'
 
+const h2_test_empty_file_path = '/tmp/vix_http2_test_empty_file.txt'
+
 fn h2_app() !&vix.App {
 	app := vix.new(&H2State{})
 	app.routes(fn [app] (mut r vix.Router) ! {
@@ -70,6 +72,42 @@ fn h2_app() !&vix.App {
 			c.resp.body = vix.File{
 				path: h2_test_file_path
 			}
+		})!
+		r.post('/file', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.File{
+				path: h2_test_file_path
+			}
+		})!
+		r.get('/file-range', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(h2_test_file_path, vix.FileRange{
+				offset: 6
+				length: 5
+			})
+		})!
+		r.get('/file-open', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(h2_test_file_path, vix.FileRange{
+				offset: 6
+			})
+		})!
+		r.get('/file-206', fn (mut c vix.Ctx) ! {
+			c.resp.status = 206
+			c.resp.file_range(h2_test_file_path, vix.FileRange{
+				offset: 6
+				length: 5
+			})
+		})!
+		r.get('/file-empty', fn (mut c vix.Ctx) ! {
+			c.resp.file(h2_test_empty_file_path)
+		})!
+		r.get('/file-416', fn (mut c vix.Ctx) ! {
+			c.resp.status = 416
+			c.resp.file(h2_test_file_path)
+		})!
+		r.get('/file-invalid', fn (mut c vix.Ctx) ! {
+			c.resp.file_range(h2_test_file_path, vix.FileRange{
+				offset: 6
+				length: 99
+			})
 		})!
 		r.get('/take', fn (mut c vix.Ctx) ! {
 			mut conn := c.takeover()!
@@ -668,6 +706,24 @@ fn test_h2c_flow_control_blocks_data() {
 	t.stop()!
 }
 
+fn h2_header(resp H2Response, name string) string {
+	for hf in resp.headers {
+		if hf.name == name {
+			return hf.value
+		}
+	}
+	return ''
+}
+
+fn h2_headers_with(method string, path string, name string, value string) []HeaderField {
+	mut headers := request_headers(method, path)
+	headers << HeaderField{
+		name:  name
+		value: value
+	}
+	return headers
+}
+
 fn test_h2c_file_response() ! {
 	os.write_file(h2_test_file_path, 'f'.repeat(1000)) or { return err }
 	app := h2_app()!
@@ -676,8 +732,102 @@ fn test_h2c_file_response() ! {
 	c.write_headers(1, request_headers('GET', '/file'), true)!
 	resp := c.read_response(1)!
 	assert resp.status == 200
+	assert h2_header(resp, 'accept-ranges') == 'bytes'
+	assert h2_header(resp, 'content-length') == '1000'
 	assert resp.body.len == 1000
 	assert resp.body.bytestr() == 'f'.repeat(1000)
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_ranged_file_response() ! {
+	os.write_file(h2_test_file_path, 'hello world') or { return err }
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/file-range'), true)!
+	full := c.read_response(1)!
+	assert full.status == 200, 'expected a 200, got ${full.status}'
+	assert h2_header(full, 'content-length') == '5'
+	assert h2_header(full, 'accept-ranges') == 'bytes'
+	assert full.body.bytestr() == 'world', full.body.bytestr()
+
+	c.write_headers(3, h2_headers_with('GET', '/file-range', 'range', 'bytes=1-3'), true)!
+	partial := c.read_response(3)!
+	assert partial.status == 206, 'expected a 206, got ${partial.status}'
+	assert h2_header(partial, 'content-range') == 'bytes 1-3/5'
+	assert h2_header(partial, 'accept-ranges') == 'bytes'
+	assert h2_header(partial, 'content-length') == '3'
+	assert partial.body.bytestr() == 'orl', partial.body.bytestr()
+
+	c.write_headers(5, request_headers('GET', '/file-open'), true)!
+	open_range := c.read_response(5)!
+	assert open_range.status == 200
+	assert h2_header(open_range, 'content-length') == '5'
+	assert open_range.body.bytestr() == 'world', open_range.body.bytestr()
+
+	c.write_headers(7, request_headers('GET', '/file-206'), true)!
+	handler_206 := c.read_response(7)!
+	assert handler_206.status == 206
+	assert h2_header(handler_206, 'content-range') == 'bytes 6-10/11'
+	assert handler_206.body.bytestr() == 'world', handler_206.body.bytestr()
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_file_range_head_416_if_range_and_invalid() ! {
+	os.write_file(h2_test_file_path, 'hello world') or { return err }
+	os.write_file(h2_test_empty_file_path, '') or { return err }
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, h2_headers_with('HEAD', '/file-range', 'range', 'bytes=1-3'), true)!
+	head := c.read_response(1)!
+	assert head.status == 206
+	assert h2_header(head, 'content-range') == 'bytes 1-3/5'
+	assert h2_header(head, 'content-length') == '3'
+	assert head.body.len == 0
+
+	c.write_headers(3, h2_headers_with('GET', '/file', 'range', 'bytes=99-'), true)!
+	unsat := c.read_response(3)!
+	assert unsat.status == 416
+	assert h2_header(unsat, 'content-range') == 'bytes */11'
+	assert h2_header(unsat, 'accept-ranges') == 'bytes'
+	assert h2_header(unsat, 'content-length') == '0'
+	assert unsat.body.len == 0
+
+	mut stale_headers := h2_headers_with('GET', '/file-range', 'range', 'bytes=1-3')
+	stale_headers << HeaderField{
+		name:  'if-range'
+		value: '"v1"'
+	}
+	c.write_headers(5, stale_headers, true)!
+	stale := c.read_response(5)!
+	assert stale.status == 200
+	assert stale.body.bytestr() == 'world', stale.body.bytestr()
+
+	c.write_headers(7, h2_headers_with('GET', '/file-empty', 'range', 'bytes=garbage'), true)!
+	empty := c.read_response(7)!
+	assert empty.status == 200
+	assert h2_header(empty, 'content-length') == '0'
+	assert empty.body.len == 0
+
+	c.write_headers(9, request_headers('GET', '/file-invalid'), true)!
+	invalid := c.read_response(9)!
+	assert invalid.status == 500
+	assert invalid.body.bytestr() == 'the file range is invalid', invalid.body.bytestr()
+
+	c.write_headers(11, h2_headers_with('POST', '/file', 'range', 'bytes=1-3'), true)!
+	post := c.read_response(11)!
+	assert post.status == 200
+	assert post.body.bytestr() == 'hello world', post.body.bytestr()
+
+	c.write_headers(13, request_headers('GET', '/file-416'), true)!
+	handler_416 := c.read_response(13)!
+	assert handler_416.status == 416
+	assert h2_header(handler_416, 'content-length') == '11'
+	assert h2_header(handler_416, 'content-type') != ''
+	assert handler_416.body.bytestr() == 'hello world', handler_416.body.bytestr()
 	c.close()
 	t.stop()!
 }

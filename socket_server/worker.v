@@ -679,7 +679,20 @@ pub fn (mut c Connection) set_blocking(on bool) {
 // send_file sends a file body through TLS or the kernel copy primitive.
 pub fn (mut c Connection) send_file(path string, start i64, length i64, timeout time.Duration) bool {
 	if !isnil(c.tls) {
-		return send_file_tls(mut c.tls, path, start, length, timeout)
+		if !isnil(c.worker) {
+			mut w := c.worker
+			mut buf := w.out_pool.acquire(file_chunk_size, file_chunk_size)
+			defer {
+				w.out_pool.release(mut buf, file_chunk_size)
+			}
+			return send_file_tls(mut c.tls, path, start, length, timeout, mut buf)
+		}
+		mut buf := []u8{len: file_chunk_size}
+		return send_file_tls(mut c.tls, path, start, length, timeout, mut buf)
+	}
+	if !isnil(c.worker) {
+		mut w := c.worker
+		return send_file_pooled(c.fd, path, start, length, mut w.out_pool)
 	}
 	return send_file(c.fd, path, start, length)
 }

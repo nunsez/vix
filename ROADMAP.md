@@ -87,6 +87,15 @@ the example build; a regression over 20% in a benchmark blocks the change.
   document metadata/security/parameters/requests/responses, schema metadata overrides,
   `Document.write`, `-prod` example serving the document, tests and docs.
 
+### Phase 29 — Ranged `File` body
+
+- [x] **29.1 Handler-selected file ranges** — D277 (supersedes the fast stub clause of
+  D276, which superseded D275 and D274), E279, E280, E281, E282, E283.
+  `FileRange`, `File.range`, `Response.file_range`, HTTP/1 sendfile slices, HTTP/2
+  `Range`/`If-Range`/`Accept-Ranges`/`Content-Range`/`HEAD`/`416` parity, validation and
+  size budget; `adapter/fast` serves handler slices through the shared plan and validates
+  through it. Done when the adapter tests, benchmarks and size pins are green.
+
 ### Phase 2 — deferred
 
 - [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.
@@ -126,7 +135,6 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 | router memory: flat edge list with a linear→map hybrid | D50, E72 |
 | per-route body limit with a streaming adapter that matches before reading | D77, D82 |
 | green threads (M:N): `rt` and `hub` swap their task implementation | D65, R9, D135 |
-| ranged `File` body — a slice a handler chooses (see below) | D90, E133 |
 
 ## Public API added by D227 (native TLS)
 
@@ -203,11 +211,9 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
   `HeaderSpec`, `cookie[B]`, `CookieSpec`,
   `Doc.build`, `Document`, `Document.write`.
 
-## Deferred design notes
+## Public API added by D276 (ranged file body)
 
-### Ranged file body (after 0.2)
-
-`Body.File` carries only a path, so a handler cannot choose `[a, b)`. Shape:
-`File{path string, offset i64, length i64}` (`length == -1` to the end). Cost: +16 B in
-`File`/`Body`/`Response`/`Ctx` (E133), which raises the pinned size budget; `viper` already
-has sendfile, `fasthttp` streams from 0. Open: two `i64` fields or `@[params] FileRange`.
+- `vix.FileRange{offset, length}`: `length == -1` runs to EOF; the zero value is the whole
+  file.
+- `vix.File.range`: the byte slice a `File` body serves.
+- `vix.Response.file_range(path, range)`: builder for a ranged file body.

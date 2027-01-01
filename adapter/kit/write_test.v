@@ -80,9 +80,9 @@ fn head_cases() []Head {
 			length: 1
 		},
 		Head{
-			status: 206
-			extra:  'Content-Range: bytes 0-3/10\r\n'
-			length: 4
+			status:        206
+			content_range: 'bytes 0-3/10'
+			length:        4
 		},
 		Head{
 			status:       200
@@ -428,4 +428,185 @@ struct HeaderCase {
 	input    string
 	name     string
 	expected bool
+}
+
+fn test_plan_file_resolves_slices_and_request_ranges() {
+	mut c := vix.Ctx{}
+	c.resp.status = 200
+	file := vix.File{
+		path:  'x'
+		range: vix.FileRange{
+			offset: 2
+			length: 4
+		}
+	}
+	plan := plan_file(&c, &vix.RawRequest{ method: 'GET'.bytes() }, &file, 10)!
+	assert plan.status == 200
+	assert plan.start == 2
+	assert plan.length == 4
+	assert plan.content_range == ''
+	assert plan.accept_ranges
+	assert file_headers(plan) == 'Accept-Ranges: bytes\r\n'
+
+	open := vix.File{
+		path:  'x'
+		range: vix.FileRange{
+			offset: 7
+		}
+	}
+	open_plan := plan_file(&c, &vix.RawRequest{ method: 'GET'.bytes() }, &open, 10)!
+	assert open_plan.start == 7
+	assert open_plan.length == 3
+
+	// A request range is relative to the handler-selected slice.
+	raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=1-3\r\n'.bytes()
+	}
+	partial := plan_file(&c, raw, &file, 10)!
+	assert partial.status == 206
+	assert partial.start == 3
+	assert partial.length == 3
+	assert partial.content_range == 'bytes 1-3/4'
+	assert file_headers(partial) == 'Accept-Ranges: bytes\r\n'
+
+	c.resp.status = 206
+	handler_206 := plan_file(&c, &vix.RawRequest{ method: 'GET'.bytes() }, &file, 10)!
+	assert handler_206.status == 206
+	assert handler_206.content_range == 'bytes 2-5/10'
+
+	c.resp.status = 200
+	unsat := plan_file(&c, &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=99-\r\n'.bytes()
+	}, &file, 10)!
+	assert unsat.status == 416
+	assert unsat.length == 0
+	assert unsat.unsatisfiable
+	assert unsat.content_range == 'bytes */4'
+
+	stale := plan_file(&c, &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=1-3\r\nIf-Range: "v1"\r\n'.bytes()
+	}, &file, 10)!
+	assert stale.status == 200
+	assert stale.start == 2
+	assert stale.length == 4
+}
+
+fn test_plan_file_respects_a_handler_accept_ranges_header() {
+	mut c := vix.Ctx{}
+	c.resp.append_header(.accept_ranges, 'none')!
+	file := vix.File{
+		path: 'x'
+	}
+	raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=1-3\r\n'.bytes()
+	}
+	plan := plan_file(&c, raw, &file, 10)!
+	assert plan.status == 200, 'Accept-Ranges: none must leave the request range unanswered'
+	assert plan.length == 10
+	assert !plan.accept_ranges, 'the handler header must not be duplicated'
+	assert file_headers(plan) == ''
+
+	mut c2 := vix.Ctx{}
+	c2.resp.append_header(.accept_ranges, 'bytes')!
+	plan2 := plan_file(&c2, raw, &file, 10)!
+	assert plan2.status == 206
+	assert !plan2.accept_ranges
+}
+
+fn test_plan_file_rejects_invalid_bounds() {
+	mut c := vix.Ctx{}
+	raw := &vix.RawRequest{ method: 'GET'.bytes() }
+	bad := [
+		vix.FileRange{
+			offset: -1
+			length: 1
+		},
+		vix.FileRange{
+			offset: 0
+			length: -2
+		},
+		vix.FileRange{
+			offset: 11
+			length: 1
+		},
+		vix.FileRange{
+			offset: 6
+			length: 5
+		},
+	]
+	for range in bad {
+		file := vix.File{
+			path:  'x'
+			range: range
+		}
+		if _ := plan_file(&c, raw, &file, 10) {
+			assert false, 'expected range ${range.offset}/${range.length} to be rejected'
+		}
+	}
+	// An empty slice at the end of the file is valid.
+	empty := vix.File{
+		path:  'x'
+		range: vix.FileRange{
+			offset: 10
+			length: 0
+		}
+	}
+	plan := plan_file(&c, raw, &empty, 10)!
+	assert plan.status == 200
+	assert plan.start == 10
+	assert plan.length == 0
+}
+
+fn test_plan_file_ignores_malformed_ranges_and_non_get_methods() {
+	mut c := vix.Ctx{}
+	file := vix.File{
+		path: 'x'
+	}
+	empty_raw := &vix.RawRequest{
+		method:  'GET'.bytes()
+		headers: 'Range: bytes=garbage\r\n'.bytes()
+	}
+	empty_plan := plan_file(&c, empty_raw, &file, 0)!
+	assert empty_plan.status == 200, 'expected malformed Range on an empty file to be ignored'
+	assert empty_plan.length == 0
+
+	post_raw := &vix.RawRequest{
+		method:  'POST'.bytes()
+		headers: 'Range: bytes=1-3\r\n'.bytes()
+	}
+	post_plan := plan_file(&c, post_raw, &file, 10)!
+	assert post_plan.status == 200, 'expected Range on POST to be ignored'
+	assert post_plan.length == 10
+}
+
+fn test_plan_file_keeps_a_handler_chosen_416_body() {
+	mut c := vix.Ctx{}
+	c.resp.status = 416
+	file := vix.File{
+		path: 'x'
+	}
+	plan := plan_file(&c, &vix.RawRequest{ method: 'GET'.bytes() }, &file, 10)!
+	assert plan.status == 416
+	assert !plan.unsatisfiable
+	assert plan.length == 10
+	assert plan.content_range == ''
+}
+
+fn test_plan_file_rejects_an_empty_handler_206() {
+	mut c := vix.Ctx{}
+	c.resp.status = 206
+	file := vix.File{
+		path:  'x'
+		range: vix.FileRange{
+			offset: 5
+			length: 0
+		}
+	}
+	if _ := plan_file(&c, &vix.RawRequest{ method: 'GET'.bytes() }, &file, 10) {
+		assert false, 'expected an empty 206 range to be rejected'
+	}
 }

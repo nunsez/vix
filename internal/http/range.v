@@ -1,6 +1,5 @@
 module http
 
-import strconv
 import strings
 
 // RangeKind is what a `Range` header asks for. `none` is also the answer to an
@@ -20,9 +19,35 @@ pub:
 	length i64
 }
 
+// parse_range_digits parses one unsigned decimal position without accepting a
+// sign or trailing bytes. A value above `i64` saturates to `max_i64`, because a
+// syntactically valid but huge bound selects the end of the file or nothing,
+// not a malformed header.
+fn parse_range_digits(text string) ?i64 {
+	if text == '' {
+		return none
+	}
+	mut value := i64(0)
+	for i in 0 .. text.len {
+		c := text[i]
+		if c < `0` || c > `9` {
+			return none
+		}
+		digit := i64(c - `0`)
+		if value > (max_i64 - digit) / 10 {
+			value = max_i64
+		} else {
+			value = value * 10 + digit
+		}
+	}
+	return value
+}
+
 // parse_range resolves one `Range: bytes=...` spec against a file size. A suffix
 // range (`-N`) and an open-ended range (`N-`) are supported; a comma means
-// multipart/byteranges, which needs a boundary generator, so it is ignored.
+// multipart/byteranges, which needs a boundary generator, so it is ignored. A
+// syntactically invalid spec is ignored; a valid spec that selects no bytes is
+// unsatisfiable.
 pub fn parse_range(header string, size i64) RangeSpec {
 	unit := 'bytes='
 	if header.len < unit.len || !strings.equal_fold(header[..unit.len], unit) {
@@ -32,17 +57,12 @@ pub fn parse_range(header string, size i64) RangeSpec {
 	if spec.contains(',') {
 		return RangeSpec{}
 	}
-	if size == 0 {
-		return RangeSpec{
-			kind: .unsatisfiable
-		}
-	}
 	dash := spec.index('-') or { return RangeSpec{} }
 	start_text := spec[..dash].trim_space()
 	end_text := spec[dash + 1..].trim_space()
 	if start_text == '' {
-		suffix := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
-		if suffix <= 0 {
+		suffix := parse_range_digits(end_text) or { return RangeSpec{} }
+		if suffix == 0 || size == 0 {
 			return RangeSpec{
 				kind: .unsatisfiable
 			}
@@ -59,22 +79,20 @@ pub fn parse_range(header string, size i64) RangeSpec {
 			length: suffix
 		}
 	}
-	first := strconv.parse_int(start_text, 10, 64) or { return RangeSpec{} }
-	if first < 0 || first >= size {
-		return RangeSpec{
-			kind: .unsatisfiable
-		}
-	}
+	first := parse_range_digits(start_text) or { return RangeSpec{} }
 	mut last := size - 1
 	if end_text != '' {
-		end := strconv.parse_int(end_text, 10, 64) or { return RangeSpec{} }
+		end := parse_range_digits(end_text) or { return RangeSpec{} }
 		if end < first {
-			return RangeSpec{
-				kind: .unsatisfiable
-			}
+			return RangeSpec{}
 		}
 		if end < last {
 			last = end
+		}
+	}
+	if first >= size {
+		return RangeSpec{
+			kind: .unsatisfiable
 		}
 	}
 	return RangeSpec{

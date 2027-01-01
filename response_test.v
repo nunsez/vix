@@ -15,13 +15,14 @@ fn test_response_size() {
 	// the largest Body variant has to be paid for here. `Stream` carries one
 	// function pointer, which fits in the `Body` budget the largest variant sets.
 	// The reusable body buffer grew Response from 128 to 176 bytes; `BytesView`
-	// carries its borrowed pointer and length inside the 32-byte `Body` budget, so
-	// Response stays at 176 bytes.
-	assert sizeof(Response) == 176
-	assert sizeof(Reply) == 64
-	assert sizeof(Body) == 32
+	// carries its borrowed pointer and length inside the 32-byte `Body` budget.
+	// A ranged `File` carries its path and two 64-bit bounds, which grows File to
+	// 40 bytes, Body to 48 bytes and Response/Reply to 192/80 bytes.
+	assert sizeof(Response) == 192
+	assert sizeof(Reply) == 80
+	assert sizeof(Body) == 48
 	assert sizeof(Text) == 24
-	assert sizeof(File) == 24
+	assert sizeof(File) == 40
 	assert sizeof(Stream) == 8
 }
 
@@ -164,6 +165,8 @@ fn test_file_method() {
 	match r.body {
 		File {
 			assert r.body.path == 'public/index.html'
+			assert r.body.range.offset == 0
+			assert r.body.range.length == -1
 		}
 		else {
 			assert false, 'file: expected a File body'
@@ -177,6 +180,26 @@ fn test_file_method() {
 	assert c2.resp.snapshot().content_type == 'text/html; charset=utf-8'
 	assert c2.resp.content_type_or('text/plain') == ''
 	assert header_value(c2.resp.headers, 'Content-Type') == 'application/xml'
+}
+
+fn test_file_range_method_carries_the_slice() {
+	mut c := Ctx{}
+	c.resp.file_range('public/data.bin', FileRange{
+		offset: 10
+		length: 20
+	})
+	r := c.resp.snapshot()
+	assert r.content_type == 'application/octet-stream', r.content_type
+	match r.body {
+		File {
+			assert r.body.path == 'public/data.bin'
+			assert r.body.range.offset == 10
+			assert r.body.range.length == 20
+		}
+		else {
+			assert false, 'file_range: expected a File body'
+		}
+	}
 }
 
 fn test_stream_method_carries_a_producer() {

@@ -33,6 +33,9 @@ mut:
 	// body_buf is the reusable byte buffer of a `Bytes` body, kept for the same
 	// reason and in the same way as the header block.
 	body_buf []u8
+	// file_buf is the reusable read buffer of an adapter that streams a file
+	// body itself instead of handing the descriptor to the kernel.
+	file_buf []u8
 	// header_kvs, param_kvs and state_kvs are the request slices handed to the
 	// fresh `Ctx` of every request, so the dispatcher and the header accessor
 	// append into an array that already has the capacity.
@@ -74,14 +77,27 @@ pub fn (mut w Worker) seed(mut c vix.Ctx) {
 pub fn (mut w Worker) free() {
 	vheap.release(w.headers)
 	vheap.release(w.body_buf)
+	vheap.release(w.file_buf)
 	vheap.release(w.header_kvs)
 	vheap.release(w.param_kvs)
 	vheap.release(w.state_kvs)
 	w.headers = []u8{}
 	w.body_buf = []u8{}
+	w.file_buf = []u8{}
 	w.header_kvs = []vix.HeaderKV{}
 	w.param_kvs = []vix.ParamKV{}
 	w.state_kvs = []vix.StateKV{}
+}
+
+// file_buffer returns a reusable slice of at least `size` bytes for streaming a
+// file body. The bytes are borrowed from the worker and stay valid until the next
+// call or `free`.
+pub fn (mut w Worker) file_buffer(size int) []u8 {
+	if w.file_buf.len < size {
+		vheap.release(w.file_buf)
+		w.file_buf = []u8{len: size}
+	}
+	return w.file_buf
 }
 
 // store takes the slices back from the context that grew them, so the next

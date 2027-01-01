@@ -8,7 +8,6 @@ import time
 import vix
 import vix.adapter.kit
 import vix.internal.bytes as vbytes
-import vix.internal.http as ihttp
 
 const content_type_binary = 'application/octet-stream'
 const stream_terminator = '0\r\n\r\n'
@@ -27,20 +26,27 @@ const range_chunk_size = 64 * 1024
 // forever: the timeout turns it into an error the producer sees.
 const stream_write_timeout = 30 * time.second
 
-// write_file answers a `File` body. A plain `200` that carries a satisfiable
-// single `Range` is answered as a `206` with the requested bytes; an
-// unsatisfiable range is a `416`; a malformed or multi-range header is ignored
-// and the whole file is served. The full file goes to fasthttp as a sendfile
-// (`ResponseControl.file_path`), because the transport always streams a deferred
-// file from offset 0 and has no slice; a small partial body is read into the
-// connection buffer, while a range over `range_memory_limit` streams directly to
-// the socket and closes the connection. A path that cannot be read is a 500,
-// because the handler promised a body the adapter cannot produce; a static
-// middleware decides what a missing file means before the response is built.
-// `date` is the complete `Date: ...\r\n` line from the worker.
+// write_file answers a whole-file `File` body from a path. The range-aware
+// entry point is write_file_body; this wrapper keeps the adapter tests and the
+// callers that build a whole-file response compact.
 fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, path string, date string) {
-	info := os.stat(path) or {
-		eprintln('${err_prefix}cannot serve "${path}": ${err.msg()}')
+	mut scratch := kit.Worker{}
+	write_file_body(mut out, c, raw, mut ctl, vix.File{
+		path: path
+	}, date, mut scratch)
+}
+
+// write_file_body answers a `File` body. A body that is the whole file goes to
+// fasthttp as a sendfile (`ResponseControl.file_path`), because the transport
+// streams a deferred file only from offset 0; every slice, whether selected by
+// the handler or by a request `Range`, is resolved through the shared plan, read
+// into the connection buffer when small and streamed directly to the socket with
+// `Connection: close` when larger than `range_memory_limit`. Invalid bounds and a
+// missing file are a 500 before the head is written.
+// `date` is the complete `Date: ...\r\n` line from the worker.
+fn write_file_body(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, file vix.File, date string, mut scratch kit.Worker) {
+	info := os.stat(file.path) or {
+		eprintln('${err_prefix}cannot serve "${file.path}": ${err.msg()}')
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
 		fail.resp.text('the file cannot be read')
@@ -48,92 +54,79 @@ fn write_file(mut out []u8, c &vix.Ctx, raw &vix.RawRequest, mut ctl fasthttp.Re
 		return
 	}
 	size := info.size
+	plan := kit.plan_file(c, raw, &file, size) or {
+		eprintln('${err_prefix}invalid file range for "${file.path}": ${err.msg()}')
+		mut fail := vix.Ctx{}
+		fail.resp.status = 500
+		fail.resp.text('the file range is invalid')
+		kit.write_response_dated(mut out, &fail, raw.method, date)
+		return
+	}
 	content_type := c.resp.content_type_or(c.resp.content_type)
-	resolved_type := kit.resolve_content_type(c.resp.headers, content_type, vix.mime_for(path))
-	// Range applies to a plain 200 only: a status the handler chose, and a 204 or
-	// 304, keep their own framing. `If-Range` makes it conditional on the validator
-	// the client already holds, so a resumed download never appends the bytes of a
-	// newer file to the prefix of an older one.
-	if c.resp.status == 200 && !kit.bodyless(c.resp.status) && if_range_holds(c, raw) {
-		rng := ihttp.parse_range(vix.request_header(raw.headers, vix.HeaderName.range.str()), size)
-		match rng.kind {
-			.partial {
-				if !kit.is_head(raw.method) && rng.length > range_memory_limit {
-					write_range_stream(mut out, raw, mut ctl, c.resp.headers, resolved_type, rng,
-						size, path, date)
-					return
-				}
-				write_range(mut out, raw.method, c.resp.headers, resolved_type, rng, size, path, date)
-				return
-			}
-			.unsatisfiable {
-				head := kit.Head{
-					status:  416
-					headers: c.resp.headers
-					extra:   '${vix.HeaderName.content_range.str()}: bytes */${size}\r\n'
-					date:    date
-				}
-				kit.write_head(mut out, head)
-				return
-			}
-			.none {}
+	resolved_type := kit.resolve_content_type(c.resp.headers, content_type, vix.mime_for(file.path))
+	// A generated 416 carries no representation type; a handler-chosen status
+	// keeps the type of its File body.
+	body_type := if plan.unsatisfiable { '' } else { resolved_type }
+	// A HEAD, a bodyless status, an empty file and an empty slice end at the
+	// empty line, so none of them reads the file or asks for a sendfile.
+	if kit.bodyless(plan.status) || kit.is_head(raw.method) || plan.length == 0 {
+		head := kit.Head{
+			status:        plan.status
+			headers:       c.resp.headers
+			content_type:  body_type
+			extra:         kit.file_headers(plan)
+			content_range: plan.content_range
+			date:          date
+			length:        plan.length
 		}
+		kit.write_head(mut out, head)
+		return
 	}
-	head := kit.Head{
-		status:       c.resp.status
-		headers:      c.resp.headers
-		content_type: resolved_type
-		extra:        '${vix.HeaderName.accept_ranges.str()}: bytes\r\n'
-		date:         date
-		length:       size
+	if plan.start == 0 && plan.length == size {
+		head := kit.Head{
+			status:        plan.status
+			headers:       c.resp.headers
+			content_type:  body_type
+			extra:         kit.file_headers(plan)
+			content_range: plan.content_range
+			date:          date
+			length:        plan.length
+		}
+		kit.write_head(mut out, head)
+		ctl.file_path = file.path
+		return
 	}
-	kit.write_head(mut out, head)
-	// HEAD carries the length of the GET response and no body, and a bodyless
-	// status has no body either, so neither asks the transport for the file.
-	if !kit.bodyless(c.resp.status) && !kit.is_head(raw.method) && size > 0 {
-		ctl.file_path = path
+	if plan.length > range_memory_limit {
+		write_range_stream(mut out, raw, mut ctl, c.resp.headers, body_type, plan, file.path,
+			date, mut scratch)
+		return
 	}
+	write_range(mut out, raw.method, c.resp.headers, body_type, plan, file.path, date)
 }
 
-// if_range_holds reports whether a request's `Range` may be honoured. An `If-Range`
-// header makes the range conditional on the validator the client holds: when it
-// does not name the current representation, the whole file is sent instead. A date
-// is compared with the `Last-Modified` the handler wrote and an entity tag with its
-// `ETag`, both as the handler spelled them, which is the comparison a client made
-// when it stored the validator. An entity tag is compared strongly, so a weak tag —
-// including the one the static middleware writes — never holds, and the client gets
-// the whole representation rather than a slice of a file it cannot prove it already
-// has.
-fn if_range_holds(c &vix.Ctx, raw &vix.RawRequest) bool {
-	guard := vix.request_header(raw.headers, vix.HeaderName.if_range.str())
-	if guard == '' {
-		return true
-	}
-	etag := vix.header_value(c.resp.headers, vix.HeaderName.etag.str())
-	modified := vix.header_value(c.resp.headers, vix.HeaderName.last_modified.str())
-	return ihttp.if_range_holds(guard, etag, modified)
-}
-
-// write_range answers a satisfiable byte range. A GET reads the slice before the
-// head is written, so a read failure is still a 500 instead of a 206 whose
-// `Content-Length` the body does not honour; a HEAD writes the head only.
-fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng ihttp.RangeSpec, size i64, path string, date string) {
-	last := rng.start + rng.length - 1
+// write_range answers a small file slice, keeping the plan's status (200 for a
+// handler-selected slice, 206 for a partial response, 416 for a handler-chosen
+// body). A GET reads the slice before the head is written, so a read failure is
+// still a 500 instead of a response whose `Content-Length` the body does not
+// honour; a HEAD writes the head only.
+fn write_range(mut out []u8, method []u8, headers []u8, content_type string, plan kit.FilePlan, path string, date string) {
+	last := plan.start + plan.length - 1
 	head := kit.Head{
-		status:       206
-		headers:      headers
-		content_type: content_type
-		extra:        '${vix.HeaderName.content_range.str()}: bytes ${rng.start}-${last}/${size}\r\n'
-		date:         date
-		length:       rng.length
+		status:        plan.status
+		headers:       headers
+		content_type:  content_type
+		extra:         kit.file_headers(plan)
+		content_range: plan.content_range
+		date:          date
+		length:        plan.length
 	}
 	// HEAD carries the head only, so it must not read the slice it will not send.
 	if kit.is_head(method) {
 		kit.write_head(mut out, head)
 		return
 	}
-	body := read_file_range(path, rng.start, int(rng.length)) or {
-		eprintln('${err_prefix}cannot read "${path}" bytes ${rng.start}-${last}: ${err.msg()}')
+	body := read_file_range(path, plan.start, int(plan.length)) or {
+		eprintln('${err_prefix}cannot read "${path}" bytes ${plan.start}-${last}: ${err.msg()}')
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
 		fail.resp.text('the file cannot be read')
@@ -144,15 +137,15 @@ fn write_range(mut out []u8, method []u8, headers []u8, content_type string, rng
 	out << body
 }
 
-// write_range_stream answers a range too large to buffer by writing the head and
+// write_range_stream answers a slice too large to buffer by writing the head and
 // the file slice straight to the connection in fixed-size pieces. The response is
 // marked `.reusable` with `should_close`, so the reactor removes the descriptor
 // from its loop and closes it after this handler returns; the writer itself never
 // closes the descriptor, because the reactor still has to detach it. The head
 // carries `Connection: close` so the client knows the connection ends here. The
-// file is opened before the head is written, so an open failure is still a 500 and
-// not a broken 206.
-fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, headers []u8, content_type string, rng ihttp.RangeSpec, size i64, path string, date string) {
+// file is opened and positioned before the head is written, so an open or seek
+// failure is still a 500 and not a broken response.
+fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.ResponseControl, headers []u8, content_type string, plan kit.FilePlan, path string, date string, mut scratch kit.Worker) {
 	if raw.conn == vix.Conn(unsafe { nil }) {
 		mut fail := vix.Ctx{}
 		fail.resp.status = 500
@@ -171,15 +164,24 @@ fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.Respon
 	defer {
 		file.close()
 	}
-	last := rng.start + rng.length - 1
+	file.seek(plan.start, .start) or {
+		eprintln('${err_prefix}cannot seek "${path}" to ${plan.start}: ${err.msg()}')
+		mut fail := vix.Ctx{}
+		fail.resp.status = 500
+		fail.resp.text('the file cannot be read')
+		kit.write_response_dated(mut out, &fail, raw.method, date)
+		return
+	}
+	last := plan.start + plan.length - 1
 	head := kit.Head{
-		status:       206
-		headers:      headers
-		content_type: content_type
-		extra:        '${vix.HeaderName.content_range.str()}: bytes ${rng.start}-${last}/${size}\r\n'
-		date:         date
-		length:       rng.length
-		close:        true
+		status:        plan.status
+		headers:       headers
+		content_type:  content_type
+		extra:         kit.file_headers(plan)
+		content_range: plan.content_range
+		date:          date
+		length:        plan.length
+		close:         true
 	}
 	ctl.takeover_mode = .reusable
 	ctl.should_close = true
@@ -190,13 +192,13 @@ fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.Respon
 		eprintln('${err_prefix}cannot write a range head: ${err.msg()}')
 		return
 	}
-	mut buf := []u8{len: range_chunk_size}
-	mut remaining := rng.length
-	mut offset := rng.start
+	buf := scratch.file_buffer(range_chunk_size)
+	mut remaining := plan.length
+	mut offset := plan.start
 	for remaining > 0 {
 		n := if remaining < i64(buf.len) { int(remaining) } else { buf.len }
 		mut chunk := unsafe { buf[..n] }
-		read := file.read_bytes_into(u64(offset), mut chunk) or {
+		read := file.read(mut chunk) or {
 			eprintln('${err_prefix}cannot read "${path}" bytes ${offset}-${last}: ${err.msg()}')
 			return
 		}
@@ -214,7 +216,7 @@ fn write_range_stream(mut out []u8, raw &vix.RawRequest, mut ctl fasthttp.Respon
 }
 
 // read_file_range reads `length` bytes starting at `start`. A short read is an
-// error, so a 206 never promises more bytes than it carries.
+// error, so a ranged response never promises more bytes than it carries.
 fn read_file_range(path string, start i64, length int) ![]u8 {
 	mut file := os.open(path)!
 	defer {

@@ -153,3 +153,15 @@ fn test_free_empties_the_reusable_slices() {
 	assert w.headers.len == 0 && w.body_buf.len == 0
 	assert w.header_kvs.len == 0 && w.param_kvs.len == 0 && w.state_kvs.len == 0
 }
+
+fn test_worker_reuses_the_file_buffer() {
+	mut w := new_worker(WorkerOpts{})
+	first := w.file_buffer(1024)
+	assert first.len >= 1024
+	again := w.file_buffer(512)
+	assert again.len == first.len, 'expected the same buffer length, got ${again.len}'
+	assert again.data == first.data, 'expected the same buffer, got another allocation'
+	grown := w.file_buffer(2048)
+	assert grown.len >= 2048
+	w.free()
+}

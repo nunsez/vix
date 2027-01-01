@@ -65,8 +65,9 @@ fn test_ctx_size() {
 	// paid for here, and the halves must tile the context without padding. The
 	// parsed form pointer moved the budget from 384 to 392, the reusable response
 	// body buffer from 400 to 448, removing the heap scope took it to 440; the
-	// borrowed `BytesView` carries its pointer and length inside `Body`.
-	assert sizeof(Ctx) == 440
+	// borrowed `BytesView` carries its pointer and length inside `Body`. A ranged
+	// `File` adds 16 bytes to the largest `Body` variant, so the context is 456.
+	assert sizeof(Ctx) == 456
 	assert sizeof(Request) == 264
 	assert sizeof(Ctx) == sizeof(Request) + sizeof(Response)
 }

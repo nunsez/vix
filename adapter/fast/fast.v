@@ -343,7 +343,7 @@ fn handle_request(req fasthttp.HttpRequest, mut out []u8, worker voidptr, mut ct
 	}
 	match served.resp.body {
 		vix.File {
-			write_file(mut out, served, &w.raw, mut ctl, served.resp.body.path, date)
+			write_file_body(mut out, served, &w.raw, mut ctl, served.resp.body, date, mut w.scratch)
 			if ctl.takeover_mode != .none {
 				w.conn = unsafe { nil }
 				w.raw.conn = vix.Conn(unsafe { nil })

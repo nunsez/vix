@@ -8,7 +8,6 @@ import time
 import vix
 import vix.adapter.kit
 import vix.internal.bytes as vbytes
-import vix.internal.http as ihttp
 import vix.socket_server
 
 // stream_terminator ends a chunked body, and its absence is how a client learns
@@ -273,20 +272,23 @@ fn (mut s Conn) stream(mut c socket_server.Connection, mut h hub.Hub) {
 	c.take(mut h, true)
 }
 
-// file answers a `File` body. A plain `200` that carries a satisfiable single
-// `Range` is answered as a `206` with the requested bytes; an unsatisfiable range
-// is a `416`; a malformed or multi-range header is ignored and the whole file is
-// served. Nothing is buffered: the head goes out first and the bytes follow from
-// the file, so a large asset costs a fixed buffer and not its own size.
+// file answers a `File` body. The handler may select a byte slice with
+// `File.range`; a plain `200` that carries a satisfiable single request `Range`
+// is answered as a `206` for the slice, an unsatisfiable range is a `416`, and a
+// malformed or multi-range header is ignored and the whole slice is served.
+// Nothing is buffered: the head goes out first and the bytes follow from the
+// file, so a large asset costs a fixed buffer and not its own size.
 //
 // It reports whether the connection is still usable. A file the handler promised
-// but the transport cannot read is a `500` and ends the connection, because the
-// response the handler built cannot be delivered.
+// but the transport cannot read, or a range the file does not have, is a `500`
+// and ends the connection, because the response the handler built cannot be
+// delivered.
 fn (mut s Conn) file(mut c socket_server.Connection, mut h hub.Hub) bool {
-	path := match s.ctx.resp.body {
-		vix.File { s.ctx.resp.body.path }
-		else { '' }
+	file := match s.ctx.resp.body {
+		vix.File { s.ctx.resp.body }
+		else { vix.File{} }
 	}
+	path := file.path
 	info := os.stat(path) or {
 		eprintln('vix/http1: cannot serve "${path}": ${err.msg()}')
 		s.error(mut c, mut h, vix.fail(
@@ -296,53 +298,33 @@ fn (mut s Conn) file(mut c socket_server.Connection, mut h hub.Hub) bool {
 		))
 		return false
 	}
-	size := info.size
+	plan := kit.plan_file(&s.ctx, &s.st.raw, &file, info.size) or {
+		eprintln('vix/http1: invalid file range for "${path}": ${err.msg()}')
+		s.error(mut c, mut h, vix.fail(
+			status:  500
+			code:    'invalid_file_range'
+			message: 'the file range is invalid'
+		))
+		return false
+	}
 	resolved := kit.resolve_content_type(s.ctx.resp.headers, s.ctx.resp.content_type_or(s.ctx.resp.content_type),
 		vix.mime_for(path))
-	mut start := i64(0)
-	mut length := size
-	mut head := kit.Head{
-		status:       s.ctx.resp.status
-		headers:      s.ctx.resp.headers
-		content_type: resolved
-		extra:        '${vix.HeaderName.accept_ranges.str()}: bytes\r\n'
-		date:         s.worker.date.cached()
-		length:       size
-	}
-	// A range applies to a plain 200 only: a status the handler chose, and a 204 or
-	// a 304, keep their own framing.
-	if s.ctx.resp.status == 200 && !kit.bodyless(s.ctx.resp.status)
-		&& if_range_holds(&s.ctx, &s.st.raw) {
-		rng := ihttp.parse_range(vix.request_header(s.st.raw.headers, vix.HeaderName.range.str()), size)
-		match rng.kind {
-			.partial {
-				start = rng.start
-				length = rng.length
-				head = kit.Head{
-					status:       206
-					headers:      s.ctx.resp.headers
-					content_type: resolved
-					extra:        '${vix.HeaderName.content_range.str()}: bytes ${rng.start}-${rng.start + rng.length - 1}/${size}\r\n'
-					length:       rng.length
-				}
-			}
-			.unsatisfiable {
-				length = 0
-				head = kit.Head{
-					status:  416
-					headers: s.ctx.resp.headers
-					extra:   '${vix.HeaderName.content_range.str()}: bytes */${size}\r\n'
-				}
-			}
-			.none {}
-		}
+	content_type := if plan.unsatisfiable { '' } else { resolved }
+	head := kit.Head{
+		status:        plan.status
+		headers:       s.ctx.resp.headers
+		content_type:  content_type
+		extra:         kit.file_headers(plan)
+		content_range: plan.content_range
+		date:          s.worker.date.cached()
+		length:        plan.length
 	}
 	mut head_bytes := []u8{cap: 512}
 	kit.write_head(mut head_bytes, head)
 	c.acquire_out()
-	// A HEAD and a bodyless status end at the empty line, so the connection stays
-	// with the loop and not one byte of the file is read.
-	if kit.bodyless(s.ctx.resp.status) || kit.is_head(s.st.raw.method) || length == 0 {
+	// A HEAD, a bodyless status and an empty slice end at the empty line, so the
+	// connection stays with the loop and not one byte of the file is read.
+	if kit.bodyless(plan.status) || kit.is_head(s.st.raw.method) || plan.length == 0 {
 		c.out << head_bytes
 		return true
 	}
@@ -355,7 +337,7 @@ fn (mut s Conn) file(mut c socket_server.Connection, mut h hub.Hub) bool {
 		}
 		c.out.clear()
 		c.sent = 0
-		if !c.send_file(path, start, length, timeout) {
+		if !c.send_file(path, plan.start, plan.length, timeout) {
 			c.take(mut h, true)
 			return false
 		}
@@ -369,7 +351,7 @@ fn (mut s Conn) file(mut c socket_server.Connection, mut h hub.Hub) bool {
 	c.out.clear()
 	c.sent = 0
 	if ok {
-		ok = c.send_file(path, start, length, 0)
+		ok = c.send_file(path, plan.start, plan.length, 0)
 	}
 	c.set_blocking(false)
 	if !ok {
@@ -377,22 +359,4 @@ fn (mut s Conn) file(mut c socket_server.Connection, mut h hub.Hub) bool {
 		return false
 	}
 	return true
-}
-
-// if_range_holds reports whether a request's `Range` may be honoured. An `If-Range`
-// header makes the range conditional on the validator the client holds: when it
-// does not name the current representation, the whole file is sent instead. A date
-// is compared with the `Last-Modified` the handler wrote and an entity tag with its
-// `ETag`, both as the handler spelled them, which is the comparison a client made
-// when it stored the validator. An entity tag is compared strongly, so a weak tag
-// never holds and the client gets the whole representation rather than a slice of a
-// file it cannot prove it already has.
-fn if_range_holds(c &vix.Ctx, raw &vix.RawRequest) bool {
-	guard := vix.request_header(raw.headers, vix.HeaderName.if_range.str())
-	if guard == '' {
-		return true
-	}
-	etag := vix.header_value(c.resp.headers, vix.HeaderName.etag.str())
-	modified := vix.header_value(c.resp.headers, vix.HeaderName.last_modified.str())
-	return ihttp.if_range_holds(guard, etag, modified)
 }
