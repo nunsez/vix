@@ -95,6 +95,14 @@ the example build; a regression over 20% in a benchmark blocks the change.
   `Range`/`If-Range`/`Accept-Ranges`/`Content-Range`/`HEAD`/`416` parity, validation and
   size budget. Done when the transport tests, benchmarks and size pins are green.
 
+### Phase 30 — Background services
+
+- [x] **30.1 `App.services` shutdown hook** — D279.
+  `Service{name, start, stop(timeout)}`, `App.services`, unique non-empty names, start
+  before adapters, reverse-order stop after the transport/detached/hub and before the worker
+  pool, serialized start/stop, recovered panics, enforced stop timeout, aggregated errors and
+  tests for every path.
+
 ### Phase 2 — deferred
 
 - [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.
@@ -215,3 +223,8 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
   file.
 - `vix.File.range`: the byte slice a `File` body serves.
 - `vix.Response.file_range(path, range)`: builder for a ranged file body.
+
+## Public API added by D279 (background services)
+
+- `vix.Service`: `name() string`, `start() !` and `stop(timeout time.Duration) !`.
+- `vix.App.services(list ...Service) &App`.

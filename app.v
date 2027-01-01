@@ -43,8 +43,16 @@ mut:
 	// and `stop` closes it under the same deadline as the rest of the shutdown. It
 	// is nil until `App.pool` creates it.
 	worker_pool &pool.Pool = unsafe { nil }
-	stopping    u64 // 1 once a shutdown started; new requests are refused
-	signaled    u64 // 1 once a termination signal arrived
+	// service_list is the background services registered with `App.services`.
+	// started_services is how many of them `run` started, so a stop before `run`
+	// or after a failed start never calls `stop` on a service that did not start.
+	// service_mu serializes starting a service against a concurrent shutdown, so a
+	// service cannot start after `stop_services` has passed it.
+	service_list     []Service
+	service_mu       sync.Mutex
+	started_services int
+	stopping         u64 // 1 once a shutdown started; new requests are refused
+	signaled         u64 // 1 once a termination signal arrived
 	// signal_pipe wakes the watcher: the handler writes one byte into it and the
 	// watcher blocks on the read end, so an idle process wakes no timer. The
 	// watcher owns the read end and `restore_signals` closes the write end.
@@ -161,6 +169,42 @@ pub fn (mut a App) pool(opts pool.PoolOpts) !&pool.Pool {
 	workers := pool.new(opts)!
 	a.worker_pool = workers
 	return workers
+}
+
+// services registers background services and returns the app, so the bootstrap
+// reads top to bottom. `run` starts them in registration order before the
+// adapters accept, and `stop` stops the started ones in reverse order inside the
+// shared shutdown deadline, after the transport, detached connections and the hub
+// have stopped and before the worker pool closes:
+//
+//	app.services(&jobs_runner, &metrics_poller)
+//	app.run(http1.new(listen: [socket_server.tcp('', 8080)]))!
+//
+// Registration is refused once `run` has taken the adapter. Service names must be
+// non-empty and unique; `run` fails before serving on a duplicate or empty name.
+// A service whose `start` fails makes `run` fail; the services that already started
+// are stopped.
+pub fn (mut a App) services(list ...Service) &App {
+	a.check_open('App.services')
+	a.service_list << list
+	return a
+}
+
+// validate_services checks the names before any service starts, so a duplicate or
+// empty name is a startup error and never produces an ambiguous shutdown error.
+fn (mut a App) validate_services() ! {
+	mut seen := map[string]int{}
+	for i in 0 .. a.service_list.len {
+		mut service := a.service_list[i]
+		name := service.name()
+		if name.trim_space() == '' {
+			return error('service #${i + 1} has an empty name')
+		}
+		if name in seen {
+			return error("service #${i + 1} duplicates the name '${name}' of service #${seen[name] + 1}")
+		}
+		seen[name] = i
+	}
 }
 
 // routes registers the routes of the application. The closure returns an error,
@@ -486,6 +530,7 @@ pub fn (mut a App) run(servers ...Server) ! {
 	if stdatomic.load_u64(&a.stopping) != 0 {
 		return
 	}
+	a.validate_services()!
 	a.servers = servers.clone()
 	stdatomic.store_u64(&a.signaled, 0)
 	a.install_signals()!
@@ -543,6 +588,24 @@ pub fn (mut a App) run(servers ...Server) ! {
 			run(handle) or { eprintln('${err_prefix}hub: ${err.msg()}') }
 			stdatomic.store_u64(&app.hub_running, 0)
 		}()
+	}
+	// Start the background services before any adapter accepts, so a handler
+	// never sees a service that is not running yet. A failure leaves the defer
+	// above to stop the services that already started and the hub.
+	for i in 0 .. a.service_list.len {
+		a.service_mu.lock()
+		if a.shutting_down() {
+			a.service_mu.unlock()
+			return
+		}
+		mut service := a.service_list[i]
+		name := service.name()
+		call_service_start(mut service) or {
+			a.service_mu.unlock()
+			return error("service '${name}' start: ${err.msg()}")
+		}
+		a.started_services = i + 1
+		a.service_mu.unlock()
 	}
 	done := chan string{cap: a.servers.len}
 	for i in 0 .. a.servers.len {
@@ -623,7 +686,8 @@ pub fn (mut a App) request_stop() {
 // the hub is closed by the loop's close handshake, bounded by the hub's
 // `close_timeout`; the whole wait is bounded by `shutdown_timeout`, and a second
 // call only waits. A call before `run` has no adapter to stop and returns after
-// the detached handlers and the worker pool finish.
+// the detached handlers and the worker pool finish; services whose `start` never
+// ran are not stopped.
 //
 // `serve`/`serve_into` called directly in process are owned by the caller and are
 // not tracked by `stop`; a transport adapter drains its own requests.
@@ -698,9 +762,11 @@ fn (a &App) await_stopped() {
 
 // settle finishes the work a shutdown leaves behind inside the same deadline:
 // it closes every detached connection first, so a handler blocked in a read
-// returns, then stops the hub, waits for the detached handlers and closes the
-// worker pool. The transport has already drained its own requests before settle
-// runs. A handler that outlives the deadline is reported, not waited for.
+// returns, then stops the hub, waits for the detached handlers, stops the
+// background services and closes the worker pool. The transport has already
+// drained its own requests before settle runs. A handler that outlives the
+// deadline is reported, not waited for; a service's `stop` must return when its
+// timeout expires and reports its own failure.
 fn (mut a App) settle(deadline u64) ! {
 	mut failure := ?IError(none)
 	a.close_detached()
@@ -710,9 +776,46 @@ fn (mut a App) settle(deadline u64) ! {
 			failure = err
 		}
 	}
+	a.stop_services(deadline) or {
+		if failure == none {
+			failure = err
+		}
+	}
 	a.stop_pool(deadline)
 	if err := failure {
 		return err
+	}
+}
+
+// stop_services stops the started services in reverse registration order inside
+// the shared deadline, so a service registered after another can rely on the
+// earlier one still running while it stops. Every service is stopped even when
+// one fails or panics, a service that outlives the deadline is reported and not
+// waited for, and every failure is collected with the service's name.
+fn (mut a App) stop_services(deadline u64) ! {
+	a.service_mu.lock()
+	defer {
+		a.service_mu.unlock()
+	}
+	mut failures := []string{}
+	for a.started_services > 0 {
+		a.started_services--
+		mut service := a.service_list[a.started_services]
+		name := service.name()
+		timeout := a.remaining(deadline)
+		done := chan ServiceStopResult{cap: 1}
+		spawn run_service_stop(service, timeout, done)
+		finished, result := await_service_stop(done, deadline)
+		if !finished {
+			failures << "service '${name}' stop: timed out after ${timeout}"
+			continue
+		}
+		if result.failed {
+			failures << "service '${name}' stop: ${result.msg}"
+		}
+	}
+	if failures.len > 0 {
+		return error(failures.join('; '))
 	}
 }
 
