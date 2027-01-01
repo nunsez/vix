@@ -132,9 +132,9 @@ fn docs(_ imp.Flow) ! {
 	page := os.read_file('bin/docs/vix.md') or {
 		return error('bin/docs/vix.md was not generated: ${err}')
 	}
-	for anchor in ['## Ctx', '## Request', '## Response', '## path_for'] {
+	for anchor in ['## Ctx', '## Request', '## Response', '## App.path_for'] {
 		if !page.contains(anchor) {
-			return error('bin/docs/vix.md has no `${anchor}`; the alias overwrote the root module')
+			return error('bin/docs/vix.md has no `${anchor}`; the root module page is missing or its heading changed')
 		}
 	}
 }
