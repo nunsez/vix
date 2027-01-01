@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  V_VERSION: af32530305a7be7c1faae774b1c8d418e140f438
+  V_VERSION: 4063ec1b9b34dc4c809c0cca956b763a65dd6550
 
 jobs:
   gate:

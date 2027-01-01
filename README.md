@@ -26,7 +26,7 @@ channel recipe, and a job queue is a separate library over `vix.pool`. The place
 
 ## Install
 
-V 0.5.3 (`b95e3f08f` or newer), and nothing else: the core, `vix.http1` and `vix.http2` import
+V 0.5.3 (`40583ec9e` or newer), and nothing else: the core, `vix.http1` and `vix.http2` import
 only the V standard library.
 
 ```sh

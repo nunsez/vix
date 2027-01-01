@@ -14,7 +14,7 @@ added it.
 
 | Fact | Value |
 | --- | --- |
-| Language | V 0.5.3, commit `b95e3f08f` or newer |
+| Language | V 0.5.3, commit `40583ec9e` or newer |
 | Layout | sources at the repository root (`module vix`), subdirectories are submodules, `vix/alias.v` pins the import path (D9, D75, E78, E103) |
 | Dependencies | none: `v.mod dependencies: []` |
 | Gate | `v make.vsh check` plus the example build (see `CONTRIBUTING.md`) |

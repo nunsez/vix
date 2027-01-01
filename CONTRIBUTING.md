@@ -10,7 +10,7 @@ This file is the process.
 
 ## Requirements
 
-- V 0.5.3, commit `b95e3f08f` or newer (`v version`). vix builds and runs on the ordinary
+- V 0.5.3, commit `40583ec9e` or newer (`v version`). vix builds and runs on the ordinary
   heap; a `-prealloc` build fails at compile time (D234).
 - No dependencies. Every module imports only the V standard library. A new dependency needs
   a decision in `SPECIFICATION.md` first.
