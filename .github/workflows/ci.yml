@@ -41,6 +41,14 @@ jobs:
           cache: true
       - run: v run make.vsh check
       - run: for e in examples/*; do v -o bin/$(basename $e) build $e; done
+      # The optional OpenSSL backend needs system headers; Ubuntu provides them through
+      # libssl-dev, while macOS has no default OpenSSL installation.
+      - name: OpenSSL TLS backend
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+          v run make.vsh openssl
       # The 60 s soak is a local gate; CI runs a shorter run of the same gate, because a
       # ten-second run is moved by a single collection.
       - run: v -prod run benchmarks/soak.v -- --seconds 20
