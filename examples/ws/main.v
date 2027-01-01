@@ -79,9 +79,11 @@ fn ws_handler(state &State) vix.Handler {
 	)
 }
 
-fn main() {
+// build returns the application and its state, so a test drives the same routes
+// and WebSocket handler the binary serves.
+fn build() !(&vix.App, &State) {
 	mut state := &State{}
-	mut app := vix.new(state)
+	app := vix.new(state)
 	state.loop = app.hub()!
 	app.routes(fn [state] (mut r vix.Router) ! {
 		r.get('/ws', ws_handler(state))!
@@ -95,5 +97,10 @@ fn main() {
 			c.resp.text('online: ${online}, hits: ${hits}')
 		})!
 	})!
+	return app, state
+}
+
+fn main() {
+	app, _ := build()!
 	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }

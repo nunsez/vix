@@ -12,10 +12,16 @@ fn hello(mut c vix.Ctx) ! {
 	c.resp.text('hello from vix')
 }
 
-fn main() {
+// build returns the application the binary serves, so a test drives the same route.
+fn build() !&vix.App {
 	app := vix.new(&State{})
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/', hello)!
 	})!
+	return app
+}
+
+fn main() {
+	app := build()!
 	app.run(http1.new(listen: [socket_server.tcp('127.0.0.1', 8080)]))!
 }
