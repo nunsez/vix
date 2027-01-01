@@ -149,6 +149,7 @@ fn (mut s Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 					return
 				}
 				if s.chunk.stage != .done {
+					s.compact_chunked(mut c)
 					break
 				}
 				body_end = s.chunk.write
@@ -189,9 +190,9 @@ fn (mut s Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 			}
 			// The client is told the connection ends here, so a proxy in front of it
 			// does not keep a socket the transport is about to close.
-			close_after := s.scan.close
-			if close_after && !kit.has_header(s.ctx.resp.headers, 'connection') {
-				s.ctx.resp.headers << 'Connection: close\r\n'.bytes()
+			close_after := s.scan.close || s.ctx.resp.closes_connection()
+			if close_after {
+				s.ctx.resp.close_connection()
 			}
 			match s.ctx.resp.body {
 				vix.Text, vix.Bytes, vix.BytesView {
@@ -258,6 +259,25 @@ fn (mut s Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 	}
 }
 
+// compact_chunked moves the still-encoded bytes of a partial chunk down to the
+// end of the decoded body, so a chunked body whose framing is much larger than
+// its payload does not fill the read buffer with consumed chunk headers.
+fn (mut s Conn) compact_chunked(mut c socket_server.Connection) {
+	old_read := s.chunk.read
+	if c.filled <= old_read || s.chunk.write >= old_read {
+		return
+	}
+	remaining := c.filled - old_read
+	unsafe {
+		vmemmove(&u8(c.read.data) + s.chunk.write, &u8(c.read.data) + old_read, remaining)
+	}
+	delta := s.chunk.write - old_read
+	s.chunk.line += delta
+	s.chunk.scanned += delta
+	s.chunk.read = s.chunk.write
+	c.filled = s.chunk.write + remaining
+}
+
 fn (mut s Conn) on_write(mut c socket_server.Connection, mut h hub.Hub) ! {
 	if c.closing {
 		c.finish(mut h)
@@ -271,7 +291,11 @@ fn (mut s Conn) on_write(mut c socket_server.Connection, mut h hub.Hub) ! {
 fn (mut s Conn) on_full(mut c socket_server.Connection, mut h hub.Hub) bool {
 	limits := c.limits()
 	ceiling := if s.head_done {
-		s.scan.body_at + int(limits.max_body_size)
+		if s.scan.chunked {
+			s.scan.body_at + int(limits.max_body_size) + int(limits.max_header_size) + 16
+		} else {
+			s.scan.body_at + int(limits.max_body_size)
+		}
 	} else {
 		int(limits.max_header_size) + max_request_line_size + 2
 	}

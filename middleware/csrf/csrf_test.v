@@ -11,7 +11,7 @@ struct CsrfState {}
 // globally. `/form` renders the token, `/change` answers a POST and `/read` answers a
 // GET, so a safe method can be checked without a token.
 fn csrf_app() !&vix.App {
-	store := session.MemoryStore.new()
+	store := session.MemoryStore.new()!
 	app := vix.new(&CsrfState{})
 	app.use(session.new(store, secure: false))
 	app.use(new())

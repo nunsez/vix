@@ -613,7 +613,7 @@ pub fn (c &Request) client_ip() ?string {
 	if client := forwarded_client(c.raw_header('x-forwarded-for'), app.trusted) {
 		return client
 	}
-	real := trim_ows(c.raw_header('x-real-ip'))
+	real := vbytes.trim_ows(c.raw_header('x-real-ip')).bytestr()
 	if real != '' {
 		parse_ip(real) or { return peer }
 		return real
@@ -632,7 +632,7 @@ fn forwarded_client(chain []u8, trusted []TrustedNet) ?string {
 		for start > 0 && chain[start - 1] != `,` {
 			start--
 		}
-		value := trim_ows(chain[start..end])
+		value := vbytes.trim_ows(chain[start..end]).bytestr()
 		end = if start > 0 { start - 1 } else { 0 }
 		addr := parse_ip(value) or { return none }
 		if !is_trusted(addr, trusted) {
@@ -652,10 +652,4 @@ fn is_trusted(addr NetAddr, trusted []TrustedNet) bool {
 		}
 	}
 	return false
-}
-
-// trim_ows copies a header value without the optional whitespace around it, which
-// a comma-separated list carries after every comma.
-fn trim_ows(raw []u8) string {
-	return vbytes.trim_ows(raw).bytestr()
 }

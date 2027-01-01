@@ -23,7 +23,7 @@ fn base64url_value(c u8) int {
 
 // decode_base64url decodes the unpadded base64url payload of HTTP2-Settings.
 fn decode_base64url(value string) ![]u8 {
-	if value.len == 0 {
+	if value == '' {
 		return []u8{}
 	}
 	if value.len % 4 == 1 {

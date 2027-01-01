@@ -21,10 +21,12 @@ pub enum HeaderName {
 	access_control_max_age
 	access_control_request_headers
 	access_control_request_method
+	age
 	allow
 	authorization
 	cache_control
 	connection
+	content_disposition
 	content_encoding
 	content_length
 	content_range
@@ -33,7 +35,9 @@ pub enum HeaderName {
 	cookie
 	date
 	etag
+	expect
 	host
+	if_match
 	if_modified_since
 	if_none_match
 	if_range
@@ -41,6 +45,7 @@ pub enum HeaderName {
 	location
 	origin
 	permissions_policy
+	pragma
 	range
 	referer
 	referrer_policy
@@ -51,6 +56,8 @@ pub enum HeaderName {
 	sec_websocket_version
 	set_cookie
 	strict_transport_security
+	te
+	trailer
 	transfer_encoding
 	upgrade
 	user_agent
@@ -75,10 +82,12 @@ pub fn (h HeaderName) str() string {
 		.access_control_max_age { 'Access-Control-Max-Age' }
 		.access_control_request_headers { 'Access-Control-Request-Headers' }
 		.access_control_request_method { 'Access-Control-Request-Method' }
+		.age { 'Age' }
 		.allow { 'Allow' }
 		.authorization { 'Authorization' }
 		.cache_control { 'Cache-Control' }
 		.connection { 'Connection' }
+		.content_disposition { 'Content-Disposition' }
 		.content_encoding { 'Content-Encoding' }
 		.content_length { 'Content-Length' }
 		.content_range { 'Content-Range' }
@@ -87,7 +96,9 @@ pub fn (h HeaderName) str() string {
 		.cookie { 'Cookie' }
 		.date { 'Date' }
 		.etag { 'ETag' }
+		.expect { 'Expect' }
 		.host { 'Host' }
+		.if_match { 'If-Match' }
 		.if_modified_since { 'If-Modified-Since' }
 		.if_none_match { 'If-None-Match' }
 		.if_range { 'If-Range' }
@@ -95,6 +106,7 @@ pub fn (h HeaderName) str() string {
 		.location { 'Location' }
 		.origin { 'Origin' }
 		.permissions_policy { 'Permissions-Policy' }
+		.pragma { 'Pragma' }
 		.range { 'Range' }
 		.referer { 'Referer' }
 		.referrer_policy { 'Referrer-Policy' }
@@ -105,6 +117,8 @@ pub fn (h HeaderName) str() string {
 		.sec_websocket_version { 'Sec-WebSocket-Version' }
 		.set_cookie { 'Set-Cookie' }
 		.strict_transport_security { 'Strict-Transport-Security' }
+		.te { 'TE' }
+		.trailer { 'Trailer' }
 		.transfer_encoding { 'Transfer-Encoding' }
 		.upgrade { 'Upgrade' }
 		.user_agent { 'User-Agent' }

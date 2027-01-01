@@ -197,7 +197,7 @@ fn route_distance(shape string, path string, limit int) int {
 // route_shape replaces every `{...}` placeholder with `*`, so a pattern and a
 // concrete path can be compared segment by segment.
 fn route_shape(path string) string {
-	if path.len == 0 || !path.contains('{') {
+	if path == '' || !path.contains('{') {
 		return path
 	}
 	mut out := strings.new_builder(path.len)

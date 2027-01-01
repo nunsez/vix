@@ -1,6 +1,7 @@
 module openapi
 
 import vix
+import vix.internal.http as ihttp
 import vix.plugin.validate
 
 // Doc is an OpenAPI 3.1 document builder bound to one application. Routes stay
@@ -867,34 +868,11 @@ fn valid_content_type(value string) bool {
 }
 
 fn valid_header_name(value string) bool {
-	if value == '' {
-		return false
-	}
-	for ch in value {
-		if !is_token_char(ch) {
-			return false
-		}
-	}
-	return true
+	return ihttp.is_token(value)
 }
 
 fn valid_cookie_name(value string) bool {
-	if value == '' {
-		return false
-	}
-	for ch in value {
-		if ch <= 0x20 || ch >= 0x7f || ch == `;` || ch == `,` || ch == `=` {
-			return false
-		}
-	}
-	return true
-}
-
-fn is_token_char(ch u8) bool {
-	if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) || (ch >= `0` && ch <= `9`) {
-		return true
-	}
-	return ch in [`!`, `#`, `$`, `%`, `&`, `'`, `*`, `+`, `-`, `.`, `^`, `_`, `|`, `~`] || ch == 96
+	return ihttp.is_token(value)
 }
 
 fn normalize_path(path string) string {

@@ -9,6 +9,7 @@ import sync
 import time
 import vix
 import vix.adapter.kit
+import vix.internal.bytes as vbytes
 import vix.socket_server
 
 const file_chunk_size = 64 * 1024
@@ -1070,7 +1071,7 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 }
 
 fn validate_header_name(name string) bool {
-	if name.len == 0 {
+	if name == '' {
 		return false
 	}
 	for i in 0 .. name.len {
@@ -1344,14 +1345,21 @@ fn parse_response_headers(block []u8) []HeaderField {
 			line_end--
 		}
 		if line_end > at {
-			line := block[at..line_end].bytestr()
-			if colon := line.index(':') {
-				if colon > 0 {
-					name := line[..colon].trim_space().to_lower()
-					value := line[colon + 1..].trim_space()
-					if name != '' && name != 'connection' && name != 'keep-alive'
-						&& name != 'proxy-connection' && name != 'transfer-encoding'
-						&& name != 'upgrade' && name != 'date' && name != 'content-length' {
+			mut colon := -1
+			for i in at .. line_end {
+				if block[i] == `:` {
+					colon = i
+					break
+				}
+			}
+			if colon > at {
+				raw_name := vbytes.trim_space(block[at..colon])
+				if raw_name.len > 0 {
+					name := unsafe { tos(raw_name.data, raw_name.len) }.to_lower()
+					value := vbytes.trim_space(block[colon + 1..line_end]).bytestr()
+					if name != 'connection' && name != 'keep-alive' && name != 'proxy-connection'
+						&& name != 'transfer-encoding' && name != 'upgrade' && name != 'date'
+						&& name != 'content-length' {
 						out << HeaderField{
 							name:  name
 							value: value
@@ -1380,8 +1388,14 @@ fn (mut st H2Stream) send_headers(headers []HeaderField, end_stream bool) ! {
 		return error('http2: stream is closed')
 	}
 	mut block := []u8{}
-	s.encoder.encode(headers, mut block)!
-	append_headers_frames(mut s.out_pending, st.id, block, end_stream, s.peer_max_frame_size)!
+	s.encoder.encode(headers, mut block) or {
+		s.mu.unlock()
+		return err
+	}
+	append_headers_frames(mut s.out_pending, st.id, block, end_stream, s.peer_max_frame_size) or {
+		s.mu.unlock()
+		return err
+	}
 	st.headers_sent = true
 	if end_stream {
 		st.send_done = true
@@ -1565,6 +1579,13 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx, mut scratch &kit.Worker) {
 		}
 	}
 	mut final_status := ctx.resp.status
+	if is_stream && isnil(produce) {
+		// Match HTTP/1: a Stream without a producer is a 500 before any header is
+		// sent, not a 200 followed by a nil call or a reset stream.
+		is_stream = false
+		final_status = 500
+		payload = 'a stream response carries no producer'.bytes()
+	}
 	mut content_type := ''
 	if is_file {
 		content_type = kit.resolve_content_type(ctx.resp.headers,

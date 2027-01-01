@@ -30,12 +30,13 @@ pub fn login(mut c vix.Ctx, user_id string) ! {
 	csrf.rotate(c)
 }
 
-// logout drops the user id and rotates the identity, so the session a client holds
-// after a logout is not the one it held before.
+// logout drops the user id, rotates the identity and drops the CSRF token, so the
+// session and token a client holds after a logout are not the ones it held before.
 pub fn logout(mut c vix.Ctx) ! {
 	mut s := session.current(c)!
 	s.delete(session_key)
 	s.rotate()
+	csrf.rotate(c)
 }
 
 // id returns the user id the session carries, or `none` for an anonymous request. It

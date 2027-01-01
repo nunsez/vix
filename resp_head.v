@@ -24,8 +24,9 @@ pub fn (mut c Response) append_header(name HeaderName, value string) ! {
 }
 
 // append_header_custom is `append_header` for a name `HeaderName` does not
-// spell. A name or value with a line break is rejected, because it would let a
-// value split the response; a transport header is ignored, as in `append_header`.
+// spell. The name must be a non-empty HTTP token and the value must not carry a
+// line break, because either would split or corrupt the response; a transport
+// header is ignored before its value is validated, as in `append_header`.
 pub fn (mut c Response) append_header_custom(name string, value string) ! {
 	c.append_header_raw(name, value, false)!
 }
@@ -196,11 +197,14 @@ fn (mut c Response) append_header_raw(name string, value string, replace bool) !
 	if name == '' {
 		return error('response header name is empty')
 	}
-	if vbytes.has_line_break(name) || vbytes.has_line_break(value) {
-		return error('response header "${name}" contains a line break')
+	if !ihttp.is_token(name) {
+		return error('response header name "${name}" is not an HTTP token')
 	}
 	if transport_header(name) {
 		return
+	}
+	if vbytes.has_line_break(value) {
+		return error('response header "${name}" contains a line break')
 	}
 	content_type := HeaderName.content_type.str()
 	if name.len == content_type.len && strings.equal_fold(name, content_type) {
@@ -312,10 +316,7 @@ fn write_header_line(mut out []u8, name string, value string) {
 // connection lifetime is `ResponseControl.should_close`, not a header, and
 // `Date` is the transport clock, which the adapter writes once per response.
 fn transport_header_name(name HeaderName) bool {
-	return match name {
-		.content_length, .transfer_encoding, .connection, .date { true }
-		else { false }
-	}
+	return transport_header(name.str())
 }
 
 // transport_header is `transport_header_name` for a name the enum does not

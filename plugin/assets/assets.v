@@ -5,6 +5,7 @@ import strconv
 import time
 import vix
 import vix.internal.bytes as vbytes
+import vix.internal.heap as vheap
 import vix.url
 
 // compress_min_size is the smallest file worth compressing. Below it the framing of a
@@ -301,9 +302,7 @@ pub fn serve_file(mut c vix.Ctx, path string, opts FileOpts) ! {
 		c.resp.set_header(.cache_control, 'public, max-age=${opts.max_age}')!
 	}
 	if static_not_modified(mut c, etag, info.mtime) {
-		c.resp.status(304)
-		c.resp.body = vix.Text{}
-		c.resp.content_type = ''
+		c.resp.not_modified()
 		return
 	}
 	c.resp.set_header(.content_type, vix.mime_for(path))!
@@ -339,6 +338,18 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 		c.resp.append_header(.location, c.req.path() + '/')!
 		return true
 	}
+	has_range := c.req.header(.range) != ''
+	mut served_path := file.path
+	mut encoding := ''
+	if !has_range && cfg.precompressed.len > 0 {
+		if variant := static_pick_variant(cfg, key, file.path, c.req.header(.accept_encoding)) {
+			info := os.stat(variant.path) or { os.Stat{} }
+			if info.get_filetype() == .regular {
+				served_path = variant.path
+				encoding = variant.encoding
+			}
+		}
+	}
 	etag := static_etag(file.size, file.mtime)
 	c.resp.set_header(.etag, etag)!
 	c.resp.set_header(.last_modified, time.unix(file.mtime).http_header_string())!
@@ -351,9 +362,7 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 		c.resp.append_header(.vary, 'Accept-Encoding')!
 	}
 	if static_not_modified(mut c, etag, file.mtime) {
-		c.resp.status(304)
-		c.resp.body = vix.Text{}
-		c.resp.content_type = ''
+		c.resp.not_modified()
 		return true
 	}
 	mime := vix.mime_for(file.path)
@@ -362,26 +371,34 @@ fn static_serve(mut c vix.Ctx, cfg StaticConfig) !bool {
 	// a satisfiable range with a `206` and an unsatisfiable one with a `416`, and
 	// writes a `HEAD` head without reading the slice. The mount only decides that the
 	// answer is the file itself, so a range request is never compressed.
-	if c.req.header(.range) != '' {
+	if has_range {
 		c.resp.file(file.path)
 		return true
 	}
 	// A pre-compressed file is the cheapest coded answer: the bytes are already encoded,
 	// so nothing is read and nothing is deflated, and the body stays a `File`.
-	if cfg.precompressed.len > 0 {
-		if variant := static_pick_variant(cfg, key, file.path, c.req.header(.accept_encoding)) {
-			c.resp.append_header(.content_encoding, variant.encoding)!
-			c.resp.file(variant.path)
-			return true
-		}
+	if encoding != '' {
+		c.resp.append_header(.content_encoding, encoding)!
+		c.resp.file(served_path)
+		return true
 	}
-	if cfg.encoders.len > 0 && file.size >= compress_min_size && file.size <= compress_max_size
-		&& static_compressible(mime) {
+	if method == .get && cfg.encoders.len > 0 && file.size >= compress_min_size
+		&& file.size <= compress_max_size && static_compressible(mime) {
 		if encoder := static_select_encoder(cfg.encoders, c.req.header(.accept_encoding)) {
-			packed := encoder.encode(os.read_bytes(file.path)!)!
+			raw := os.read_bytes(file.path)!
+			packed := encoder.encode(raw) or {
+				vheap.release(raw)
+				return err
+			}
+			vheap.release(raw)
 			c.resp.append_header(.content_encoding, encoder.name)!
-			c.resp.body_buf = packed
-			c.resp.body = vix.Bytes{}
+			c.resp.bytes(fn [packed] (mut out []u8) ! {
+				out << packed
+			}) or {
+				vheap.release(packed)
+				return err
+			}
+			vheap.release(packed)
 			return true
 		}
 	}

@@ -159,17 +159,20 @@ pub:
 	// `WsHandler.capture_request` is true.
 	request WsRequest
 mut:
-	handler            WsHandler
-	decoder            FrameDecoder
-	pending            []u8
-	out_limit          int
-	last_active        i64
-	closed             bool
-	released           bool
-	close_reason_owned bool
-	budget             &WsBudget     = unsafe { nil }
-	owner              &WsShardQueue = unsafe { nil }
-	fragment_held      int
+	handler     WsHandler
+	decoder     FrameDecoder
+	pending     []u8
+	out_limit   int
+	last_active i64
+	closed      bool
+	released    bool
+	// close_reason_storage owns the close reason bytes independently of the
+	// public `close_reason` field, so a handler that overwrites the field cannot
+	// free a literal or leak the allocation.
+	close_reason_storage string
+	budget               &WsBudget     = unsafe { nil }
+	owner                &WsShardQueue = unsafe { nil }
+	fragment_held        int
 	// attaching is true while `hub.attach` runs; `close_called` records that
 	// `on_close` already ran. Together they let a failed attach free the object
 	// once instead of leaking it or reading a freed pointer.
@@ -247,13 +250,24 @@ fn (mut ws Ws) send_close(code int, reason string) {
 // reason is copied by the plugin and released with the connection, while a
 // reason passed by the application stays the caller's.
 fn (mut ws Ws) send_close_parts(code int, reason string, owned bool) {
-	if ws.close_reason_owned {
-		vheap.release_string(ws.close_reason)
+	// The public `close_reason` is writable by a handler, so ownership lives in
+	// `close_reason_storage`; an application-supplied reason is copied before the
+	// previous storage is released, which also keeps `ws.close(code, ws.close_reason)`
+	// from freeing the string it is about to reuse.
+	new_storage := if reason == '' {
+		''
+	} else if owned {
+		reason
+	} else {
+		reason.clone()
 	}
+	if ws.close_reason_storage != '' {
+		vheap.release_string(ws.close_reason_storage)
+	}
+	ws.close_reason_storage = new_storage
 	ws.closed = true
 	ws.close_code = code
-	ws.close_reason = reason
-	ws.close_reason_owned = owned
+	ws.close_reason = new_storage
 	if isnil(ws.client) {
 		return
 	}
@@ -274,13 +288,13 @@ fn (mut ws Ws) send_close_parts(code int, reason string, owned bool) {
 // has no code for that case (1005 is reserved for the local API), so the reply
 // carries no payload either and the code stays 1005.
 fn (mut ws Ws) send_close_empty() {
-	if ws.close_reason_owned {
-		vheap.release_string(ws.close_reason)
+	if ws.close_reason_storage != '' {
+		vheap.release_string(ws.close_reason_storage)
+		ws.close_reason_storage = ''
 	}
 	ws.closed = true
 	ws.close_code = 1005
 	ws.close_reason = ''
-	ws.close_reason_owned = false
 	if isnil(ws.client) {
 		return
 	}
@@ -485,9 +499,9 @@ fn (mut ws Ws) release_buffers() {
 	ws.pending = []u8{}
 	vheap.release(ws.decoder.fragment)
 	ws.decoder = FrameDecoder{}
-	if ws.close_reason_owned {
-		vheap.release_string(ws.close_reason)
-		ws.close_reason_owned = false
+	if ws.close_reason_storage != '' {
+		vheap.release_string(ws.close_reason_storage)
+		ws.close_reason_storage = ''
 	}
 	ws.close_reason = ''
 	vheap.release_string(ws.request.path)
@@ -1087,7 +1101,10 @@ fn (mut sq WsShardQueue) attach(mut h hub.Hub, item WsAttach) {
 	w.client = unsafe { nil }
 	w.close_code = 0
 	w.close_reason = ''
-	w.close_reason_owned = false
+	if w.close_reason_storage != '' {
+		vheap.release_string(w.close_reason_storage)
+		w.close_reason_storage = ''
+	}
 	unsafe {
 		w.request = item.request
 	}

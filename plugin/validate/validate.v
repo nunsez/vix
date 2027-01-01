@@ -1397,6 +1397,13 @@ fn check_string(value string, rules FieldRules, path string, dto string, custom 
 	run_custom(value, .string, rules.custom, path, dto, custom, mut errs)
 }
 
+fn check_numeric_common(text string, kind FieldKind, rules FieldRules, path string, dto string, custom map[string]CustomValidator, mut errs []Issue) {
+	if rules.one_of.len > 0 {
+		check_one_of(text, rules, path, mut errs)
+	}
+	run_custom(text, kind, rules.custom, path, dto, custom, mut errs)
+}
+
 fn check_signed(value i64, rules FieldRules, path string, dto string, custom map[string]CustomValidator, mut errs []Issue) {
 	if rules.has_min && value < rules.min {
 		errs << min_error(path, rules.min)
@@ -1404,10 +1411,7 @@ fn check_signed(value i64, rules FieldRules, path string, dto string, custom map
 	if rules.has_max && value > rules.max {
 		errs << max_error(path, rules.max)
 	}
-	if rules.one_of.len > 0 {
-		check_one_of(value.str(), rules, path, mut errs)
-	}
-	run_custom(value.str(), .int, rules.custom, path, dto, custom, mut errs)
+	check_numeric_common(value.str(), .int, rules, path, dto, custom, mut errs)
 }
 
 fn check_unsigned(value u64, rules FieldRules, path string, dto string, custom map[string]CustomValidator, mut errs []Issue) {
@@ -1417,10 +1421,7 @@ fn check_unsigned(value u64, rules FieldRules, path string, dto string, custom m
 	if rules.has_max && (rules.max < 0 || value > u64(rules.max)) {
 		errs << max_error(path, rules.max)
 	}
-	if rules.one_of.len > 0 {
-		check_one_of(value.str(), rules, path, mut errs)
-	}
-	run_custom(value.str(), .uint, rules.custom, path, dto, custom, mut errs)
+	check_numeric_common(value.str(), .uint, rules, path, dto, custom, mut errs)
 }
 
 fn check_float(value f64, rules FieldRules, path string, dto string, custom map[string]CustomValidator, mut errs []Issue) {
@@ -1430,18 +1431,11 @@ fn check_float(value f64, rules FieldRules, path string, dto string, custom map[
 	if rules.has_max && value > f64(rules.max) {
 		errs << max_error(path, rules.max)
 	}
-	if rules.one_of.len > 0 {
-		check_one_of(value.str(), rules, path, mut errs)
-	}
-	run_custom(value.str(), .float, rules.custom, path, dto, custom, mut errs)
+	check_numeric_common(value.str(), .float, rules, path, dto, custom, mut errs)
 }
 
 fn check_bool(value bool, rules FieldRules, path string, dto string, custom map[string]CustomValidator, mut errs []Issue) {
-	text := value.str()
-	if rules.one_of.len > 0 {
-		check_one_of(text, rules, path, mut errs)
-	}
-	run_custom(text, .bool, rules.custom, path, dto, custom, mut errs)
+	check_numeric_common(value.str(), .bool, rules, path, dto, custom, mut errs)
 }
 
 fn check_one_of(value string, rules FieldRules, path string, mut errs []Issue) {

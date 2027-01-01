@@ -3,6 +3,7 @@ module vix
 import io
 import json2
 import strings
+import vix.internal.http as ihttp
 
 // Response is the output half of a `Ctx`: the status, the default content type,
 // the body and the raw response header block. A handler writes it through
@@ -235,25 +236,21 @@ pub fn (mut c Response) html_bytes(produce BytesProducer) ! {
 }
 
 // text sets a plain-text body from a value with `str() string` and its content
-// type; its `str()` is called. The content type is the builder default; a
-// `Content-Type` header written with `append_header` or `set_header` wins over
-// it.
+// type; a string is stored as it is, any other value is converted with `str()`.
+// The content type is the builder default; a `Content-Type` header written with
+// `append_header` or `set_header` wins over it.
 pub fn (mut c Response) text[T](s T) {
-	$if T is string {
-		c.body = Text{
-			value: s
-		}
-	} $else {
-		c.body = Text{
-			value: s.str()
-		}
-	}
-	c.content_type = content_type_text
+	c.set_text_body(s, content_type_text)
 }
 
 // html sets an HTML body from a value with `str() string` and its content type;
-// its `str()` is called.
+// a string is stored as it is, any other value is converted with `str()`. An
+// explicit `Content-Type` header wins over it.
 pub fn (mut c Response) html[T](s T) {
+	c.set_text_body(s, content_type_html)
+}
+
+fn (mut c Response) set_text_body[T](s T, content_type string) {
 	$if T is string {
 		c.body = Text{
 			value: s
@@ -263,7 +260,7 @@ pub fn (mut c Response) html[T](s T) {
 			value: s.str()
 		}
 	}
-	c.content_type = content_type_html
+	c.content_type = content_type
 }
 
 // no_content answers with a 204 and no body.
@@ -271,6 +268,30 @@ pub fn (mut c Response) no_content() {
 	c.status = 204
 	c.body = Text{}
 	c.content_type = ''
+}
+
+// not_modified answers with a 304 and no body, keeping the headers already set
+// (for example ETag and Cache-Control). The content type is cleared because a 304
+// carries no representation body.
+pub fn (mut c Response) not_modified() {
+	c.status = 304
+	c.body = Text{}
+	c.content_type = ''
+}
+
+// close_connection asks the transport to close the connection after this
+// response by writing `Connection: close` into the response headers. It is the
+// response-side form of the transport's own `Connection: close` decision and is
+// ignored by protocols that do not have that header.
+pub fn (mut c Response) close_connection() {
+	if !ihttp.has_header(c.headers, 'connection') {
+		c.headers << 'Connection: close\r\n'.bytes()
+	}
+}
+
+// closes_connection reports whether the response carries `Connection: close`.
+pub fn (c &Response) closes_connection() bool {
+	return ihttp.has_header(c.headers, 'connection')
 }
 
 // file sets a body the adapter sends from disk. The content type is guessed from
@@ -471,19 +492,7 @@ pub fn (mut c Response) set_cookie(name string, value string, opts CookieOpts) !
 // valid_cookie_name reports whether `name` is an HTTP token, which is what a
 // cookie name has to be.
 fn valid_cookie_name(name string) bool {
-	if name == '' {
-		return false
-	}
-	for b in name.bytes() {
-		if (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`) {
-			continue
-		}
-		if "!#$%&'*+-.^_`|~".contains_u8(b) {
-			continue
-		}
-		return false
-	}
-	return true
+	return ihttp.is_token(name)
 }
 
 // valid_cookie_value reports whether `value` is made of cookie-octet bytes: no

@@ -33,6 +33,9 @@ mut:
 	// body_buf is the reusable byte buffer of a `Bytes` body, kept for the same
 	// reason and in the same way as the header block.
 	body_buf []u8
+	// dropped_body_buf holds an oversized body buffer until the response that still
+	// borrows it has been serialized; seed and free release it.
+	dropped_body_buf []u8
 	// file_buf is the reusable read buffer of an adapter that streams a file
 	// body itself instead of handing the descriptor to the kernel.
 	file_buf []u8
@@ -64,6 +67,10 @@ pub fn (mut w Worker) configure(opts WorkerOpts) {
 // own. `store` must follow the request on every path, or the worker loses the
 // capacity it grew.
 pub fn (mut w Worker) seed(mut c vix.Ctx) {
+	if w.dropped_body_buf.len > 0 || w.dropped_body_buf.cap > 0 {
+		vheap.release(w.dropped_body_buf)
+		w.dropped_body_buf = []u8{}
+	}
 	c.resp.headers = w.headers
 	c.resp.body_buf = w.body_buf
 	c.req.headers = w.header_kvs
@@ -77,12 +84,14 @@ pub fn (mut w Worker) seed(mut c vix.Ctx) {
 pub fn (mut w Worker) free() {
 	vheap.release(w.headers)
 	vheap.release(w.body_buf)
+	vheap.release(w.dropped_body_buf)
 	vheap.release(w.file_buf)
 	vheap.release(w.header_kvs)
 	vheap.release(w.param_kvs)
 	vheap.release(w.state_kvs)
 	w.headers = []u8{}
 	w.body_buf = []u8{}
+	w.dropped_body_buf = []u8{}
 	w.file_buf = []u8{}
 	w.header_kvs = []vix.HeaderKV{}
 	w.param_kvs = []vix.ParamKV{}
@@ -106,8 +115,10 @@ pub fn (mut w Worker) store(c &vix.Ctx) {
 	w.headers = c.resp.headers
 	if w.body_buffer_max > 0 && c.resp.body_buf.cap > w.body_buffer_max {
 		// The response is still serialized from the context's slice; the
-		// worker just does not keep the oversized capacity for the next request.
-		w.body_buf = []
+		// worker keeps it in `dropped_body_buf` until the next seed or free, then
+		// returns it to the allocator in a no-GC build.
+		w.dropped_body_buf = c.resp.body_buf
+		w.body_buf = []u8{}
 	} else {
 		w.body_buf = c.resp.body_buf
 	}

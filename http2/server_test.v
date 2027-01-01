@@ -65,6 +65,9 @@ fn h2_app() !&vix.App {
 				}
 			}
 		})!
+		r.get('/no-stream', fn (mut c vix.Ctx) ! {
+			c.resp.body = vix.Stream{}
+		})!
 		r.get('/flow', fn (mut c vix.Ctx) ! {
 			c.resp.text('abcdefgh')
 		})!
@@ -523,6 +526,18 @@ fn test_h2c_streaming_response() {
 	resp := c.read_response(1)!
 	assert resp.status == 200
 	assert resp.body.bytestr() == 'onetwothree'
+	c.close()
+	t.stop()!
+}
+
+fn test_h2c_stream_without_a_producer_is_a_500() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/no-stream'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 500, 'expected 500, got ${resp.status}'
+	assert resp.body.bytestr().contains('stream response carries no producer'), resp.body.bytestr()
 	c.close()
 	t.stop()!
 }

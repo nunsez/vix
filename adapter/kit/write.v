@@ -15,8 +15,9 @@ const accept_ranges_header = '${vix.HeaderName.accept_ranges.str()}: ${accept_ra
 // Head is the part of a response that is serialized before any body: the status,
 // the header block the serializer keeps and the framing. `chunked` replaces
 // `Content-Length` with `Transfer-Encoding: chunked`, which is what a stream
-// needs; a bodyless status carries neither, and `close` tells the client the
-// connection ends after the body. `content_range` is the value of a
+// needs; a bodyless status carries neither, `omit_length` suppresses the framing
+// header for a HEAD response whose length is unknown, and `close` tells the client
+// the connection ends after the body. `content_range` is the value of a
 // `Content-Range` line and is omitted when empty. `date` is the complete
 // `Date: ...\r\n` line the transport owns; an empty value omits the header.
 pub struct Head {
@@ -29,6 +30,7 @@ pub mut:
 	date          string
 	length        i64
 	chunked       bool
+	omit_length   bool
 	close         bool
 }
 
@@ -293,7 +295,7 @@ pub fn head_size(head Head) int {
 		size += content_range_prefix.len + head.content_range.len + 2
 	}
 	size += head.date.len
-	if !bodyless(head.status) {
+	if !bodyless(head.status) && !head.omit_length {
 		if head.chunked {
 			size += chunked_header.len
 		} else {
@@ -335,7 +337,7 @@ pub fn put_head(out []u8, at int, head Head) int {
 			pos = put_bytes(out, pos, '\r\n')
 		}
 		pos = put_bytes(out, pos, head.date)
-		if !bodyless(head.status) {
+		if !bodyless(head.status) && !head.omit_length {
 			if head.chunked {
 				pos = put_bytes(out, pos, chunked_header)
 			} else {
@@ -428,8 +430,9 @@ pub fn bodyless(status int) bool {
 
 // is_get reports whether the request method is GET without allocating a string
 // for every response. Like the router's method mapping it ignores ASCII case.
+// is_get reports whether the raw method bytes are `GET`.
 @[inline]
-fn is_get(method []u8) bool {
+pub fn is_get(method []u8) bool {
 	return method.len == 3 && (method[0] | 32) == `g` && (method[1] | 32) == `e`
 		&& (method[2] | 32) == `t`
 }

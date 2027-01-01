@@ -376,6 +376,21 @@ fn test_header_with_a_line_break_is_rejected() {
 	assert c.resp.headers.len == 0
 }
 
+fn test_header_name_must_be_an_http_token() {
+	mut c := Ctx{}
+	if _ := c.resp.append_header_custom('X Bad', '1') {
+		assert false, 'a header name with a space must be rejected'
+	} else {
+		assert err.msg().contains('not an HTTP token'), err.msg()
+	}
+	if _ := c.resp.append_header_custom('X:Bad', '1') {
+		assert false, 'a header name with a colon must be rejected'
+	} else {
+		assert err.msg().contains('not an HTTP token'), err.msg()
+	}
+	assert c.resp.headers.len == 0
+}
+
 fn test_header_with_a_line_break_in_the_value_is_rejected_by_enum() {
 	mut c := Ctx{}
 	if _ := c.resp.append_header(.etag, 'a\r\nInjected: 1') {

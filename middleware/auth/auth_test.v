@@ -29,7 +29,7 @@ fn load_user(id string) !&AuthUser {
 // auth_app builds an application with the session and the auth middleware installed
 // globally and the routes the tests drive.
 fn auth_app() !&vix.App {
-	store := session.MemoryStore.new()
+	store := session.MemoryStore.new()!
 	app := vix.new(&AuthState{})
 	app.use(session.new(store, secure: false))
 	app.use(csrf.new())
@@ -150,7 +150,7 @@ fn test_login_without_a_session_middleware_is_an_error() {
 
 fn test_login_rejects_an_empty_id() {
 	app := vix.new(&AuthState{})
-	store := session.MemoryStore.new()
+	store := session.MemoryStore.new()!
 	app.use(session.new(store, secure: false))
 	app.routes(fn (mut r vix.Router) ! {
 		r.get('/login', fn (mut c vix.Ctx) ! {
@@ -174,4 +174,17 @@ fn test_login_rotates_the_csrf_token() {
 	after := client.get('/form').text()
 	assert after.len == 22, 'expected a token, got "${after}"'
 	assert after != before, 'a login must not keep the token handed out before it'
+}
+
+fn test_logout_rotates_the_csrf_token() {
+	app := auth_app()!
+	mut client := test.new(app)
+	client.cookie_jar(true)
+	client.get('/login')
+	before := client.get('/form').text()
+	assert before.len == 22, 'expected a token, got "${before}"'
+	client.get('/logout')
+	after := client.get('/form').text()
+	assert after.len == 22, 'expected a token, got "${after}"'
+	assert after != before, 'a logout must not keep the token handed out before it'
 }

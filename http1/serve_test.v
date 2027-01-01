@@ -554,6 +554,28 @@ fn test_a_chunked_body_reaches_the_handler() {
 	t.stop()!
 }
 
+fn test_many_small_chunks_do_not_hit_the_body_ceiling() {
+	app := socket_app()!
+	limits := vix.Limits{
+		max_body_size:    1024
+		max_header_count: 100
+		max_header_size:  64 * 1024
+	}
+	t := start_server(app, limits, 0)!
+	mut c := open(t.server.bound_addr())!
+	mut req := 'POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n'
+	for _ in 0 .. 1024 {
+		req += '1\r\na\r\n'
+	}
+	req += '0\r\n\r\n'
+	c.write(req)!
+	served := c.response(false)!
+	assert served.status() == 'HTTP/1.1 200 OK', served.head
+	assert served.body.len == 1024, 'expected the decoded body, got ${served.body.len} bytes'
+	c.close()
+	t.stop()!
+}
+
 fn test_a_request_split_across_two_writes_is_served_once() {
 	app := socket_app()!
 	t := start_server(app, vix.Limits{}.resolved(), 0)!
@@ -1145,6 +1167,7 @@ fn test_a_head_stream_does_not_leave_the_request_in_the_buffer() {
 	head := c.response(true)!
 	assert head.status() == 'HTTP/1.1 200 OK', head.head
 	assert !head.head.contains('Transfer-Encoding'), head.head
+	assert !head.head.contains('Content-Length'), head.head
 	ok_hello(c.response(false)!)!
 	c.close()
 	t.stop()!

@@ -74,7 +74,7 @@ fn test_add_mode_appends_a_trailing_slash() {
 fn test_a_path_that_is_not_origin_form_is_not_redirected() {
 	app := trailing_slash_app(TrailingSlashOpts{})!
 	mut client := test.new(app)
-	for path in ['//evil.com/', '/\\evil.com/'] {
+	for path in ['//evil.com/', '/\\evil.com/', '/%5cevil.com/', '/%2fevil.com/'] {
 		r := client.get(path)
 		assert r.status() == 404, '${path}: expected the router to answer 404, got ${r.status()}'
 		assert r.header(.location) == '', '${path}: expected no Location, got "${r.header(.location)}"'

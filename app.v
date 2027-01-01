@@ -884,7 +884,13 @@ fn (mut a App) install_signals() ! {
 			os.fd_write(app.signal_pipe.write_fd, 's')
 		}
 	}
-	prev_term := os.signal_opt(.term, handler)!
+	prev_term := os.signal_opt(.term, handler) or {
+		os.fd_close(a.signal_pipe.read_fd)
+		os.fd_close(a.signal_pipe.write_fd)
+		a.signal_pipe.read_fd = -1
+		a.signal_pipe.write_fd = -1
+		return err
+	}
 	prev_int := os.signal_opt(.int, handler) or {
 		os.signal_opt(.term, prev_term) or {}
 		os.fd_close(a.signal_pipe.read_fd)

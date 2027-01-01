@@ -34,10 +34,10 @@ pub:
 // On a group it would run only after a route has already matched, too late to
 // normalize the path. The middleware normalizes every origin-form path it covers,
 // including one no route handles, so an application that registers a route ending
-// in a slash should use `mode: .add` or leave the middleware out. A path that is
-// not origin-form — it does not start with a single `/`, or it contains a
-// backslash — is left to the router, so a redirect never emits a network-path
-// `Location`.
+// in a slash should use `mode: .add` or leave the middleware out. The path is
+// percent-decoded before the origin-form guard, so an encoded backslash or an
+// encoded leading slash cannot turn `Location` into a network-path reference; a
+// path that is not origin-form after decoding is left to the router.
 //
 //	app := vix.new(&State{})
 //	app.use(trailing_slash.new())
@@ -50,7 +50,11 @@ pub fn new(opts TrailingSlashOpts) vix.Middleware {
 	return vix.middleware(fn [mode, status] (next vix.Handler) vix.Handler {
 		return fn [mode, status, next] (mut c vix.Ctx) ! {
 			path := c.req.path()
-			if path.len > 1 && url.local_path(path) != none {
+			decoded := url.percent_decode_path(path) or {
+				next(mut c)!
+				return
+			}
+			if path.len > 1 && url.local_path(decoded) != none {
 				match mode {
 					.remove {
 						mut end := path.len

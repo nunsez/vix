@@ -117,7 +117,7 @@ fn test_a_forged_memory_cookie_starts_a_new_session_with_a_fresh_id() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := session_app(store, Opts{})!
 	mut client := test.new(app)
 	client.cookie_jar(true)
@@ -158,7 +158,7 @@ fn test_the_memory_store_sends_only_an_id() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := session_app(store, Opts{})!
 	mut client := test.new(app)
 	client.cookie_jar(true)
@@ -240,7 +240,7 @@ fn test_the_memory_store_rotates_to_a_new_id() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := session_app(store, Opts{})!
 	mut client := test.new(app)
 	client.cookie_jar(true)
@@ -255,7 +255,7 @@ fn test_the_memory_store_expires_an_entry() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := session_app(store, Opts{})!
 	mut client := test.new(app)
 	client.cookie_jar(true)
@@ -283,7 +283,7 @@ fn test_a_missing_key_and_an_empty_value_are_different_answers() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := vix.new(&SessionState{})
 	app.use(new(store, Opts{}))
 	app.routes(fn (mut r vix.Router) ! {
@@ -318,7 +318,7 @@ fn test_delete_of_an_absent_key_writes_no_cookie() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := vix.new(&SessionState{})
 	app.use(new(store, Opts{}))
 	app.routes(fn (mut r vix.Router) ! {
@@ -353,7 +353,7 @@ fn test_set_of_the_same_value_writes_no_cookie() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := vix.new(&SessionState{})
 	app.use(new(store, Opts{}))
 	app.routes(fn (mut r vix.Router) ! {
@@ -394,7 +394,7 @@ fn test_a_rotated_memory_id_no_longer_loads() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := session_app(store, Opts{})!
 	mut client := test.new(app)
 	client.cookie_jar(true)
@@ -412,7 +412,7 @@ fn test_a_memory_id_is_random() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := session_app(store, Opts{})!
 	mut client := test.new(app)
 	client.cookie_jar(true)
@@ -427,7 +427,7 @@ fn test_a_session_response_carries_vary_cookie() {
 	store := MemoryStore.new(
 		ttl: time.hour
 		now: clock_fn(clock)
-	)
+	)!
 	app := session_app(store, Opts{})!
 	mut client := test.new(app)
 	client.cookie_jar(true)
@@ -499,4 +499,38 @@ fn test_the_sweep_drops_only_the_expired_entries() {
 	state.drop_expired(500)
 	assert !('old' in state.items), 'the expired entry must be dropped'
 	assert 'fresh' in state.items, 'the live entry must stay'
+}
+
+fn test_the_cookie_store_rejects_a_sub_second_ttl() {
+	CookieStore.new(
+		secret: 'k'
+		ttl:    999 * time.millisecond
+	) or {
+		assert err.msg().contains('at least one second'), err.msg()
+		return
+	}
+	assert false, 'a sub-second cookie ttl must be an error'
+}
+
+fn test_the_memory_store_rejects_a_sub_second_ttl() {
+	MemoryStore.new(
+		ttl: 999 * time.millisecond
+	) or {
+		assert err.msg().contains('at least one second'), err.msg()
+		return
+	}
+	assert false, 'a sub-second memory ttl must be an error'
+}
+
+fn test_the_revoked_signature_map_is_bounded() ! {
+	mut clock := &Clock{}
+	store := cookie_store(clock, time.hour)!
+	mut previous := ''
+	for i in 0 .. 300 {
+		previous = store.save(previous, [Entry{
+			key:   'user_id'
+			value: '${i}'
+		}], true)!
+	}
+	assert store.state.revoked.len <= max_revoked, 'revoked map grew to ${store.state.revoked.len}'
 }

@@ -2,6 +2,7 @@ module gzip
 
 import vix
 import vix.internal.bytes as vbytes
+import vix.internal.heap as vheap
 import vix.internal.http as ihttp
 
 // min_size is the smallest body the middleware compresses. Gzip framing and the
@@ -37,6 +38,7 @@ mut:
 
 fn (mut s CompressorScratch) reset() {
 	if s.scratch_buffer_max > 0 && s.out.cap > s.scratch_buffer_max {
+		vheap.release(s.out)
 		s.out = []u8{}
 	} else {
 		s.out.clear()

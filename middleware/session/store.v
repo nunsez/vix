@@ -48,8 +48,9 @@ pub:
 	// rotates by moving the old value here, so a cookie issued before the rotation
 	// keeps working until it expires instead of logging every client out at once.
 	previous_secrets []string
-	ttl              time.Duration = 24 * time.hour
-	now              fn () i64     = unsafe { nil }
+	// ttl is the lifetime of a session; it must be at least one second.
+	ttl time.Duration = 24 * time.hour
+	now fn () i64     = unsafe { nil }
 }
 
 // CookieStore keeps the whole session in the cookie, signed with HMAC-SHA256. The
@@ -93,6 +94,11 @@ const cookie_parts = 3
 // size.
 const max_cookie_value = 4096
 
+// max_revoked is the hard bound on retired signatures kept in memory. Expired
+// entries are dropped first; when every entry is still live the one closest to
+// expiry is evicted, so a long-lived session store cannot grow without bound.
+const max_revoked = 256
+
 // CookieStore.new returns a signed-cookie store. An empty `secret` is an error, because a
 // session signed with no key is a session any client can write.
 //
@@ -102,8 +108,8 @@ pub fn CookieStore.new(opts CookieStoreOpts) !CookieStore {
 	if opts.secret.len == 0 {
 		return error('session: CookieStoreOpts.secret must not be empty')
 	}
-	if opts.ttl <= 0 {
-		return error('session: CookieStoreOpts.ttl must be positive, got ${opts.ttl}')
+	if opts.ttl < time.second {
+		return error('session: CookieStoreOpts.ttl must be at least one second, got ${opts.ttl}')
 	}
 	mut previous := [][]u8{cap: opts.previous_secrets.len}
 	for key in opts.previous_secrets {
@@ -281,7 +287,7 @@ fn (s &CookieStore) revoke(previous string) {
 		state.mu.unlock()
 	}
 	state.revoked[key] = expiry
-	if state.revoked.len > 256 {
+	if state.revoked.len > max_revoked {
 		now := s.now()
 		keys := state.revoked.keys()
 		for revoked_key in keys {
@@ -289,6 +295,20 @@ fn (s &CookieStore) revoke(previous string) {
 				state.revoked.delete(revoked_key)
 			}
 		}
+	}
+	for state.revoked.len > max_revoked {
+		mut oldest_key := ''
+		mut oldest_expiry := i64(0)
+		for revoked_key, revoked_expiry in state.revoked {
+			if oldest_key == '' || revoked_expiry < oldest_expiry {
+				oldest_key = revoked_key
+				oldest_expiry = revoked_expiry
+			}
+		}
+		if oldest_key == '' {
+			break
+		}
+		state.revoked.delete(oldest_key)
 	}
 }
 
@@ -306,6 +326,7 @@ pub:
 @[params]
 pub struct MemoryStoreOpts {
 pub:
+	// ttl is the lifetime of a session; it must be at least one second.
 	ttl time.Duration = 24 * time.hour
 	now fn () i64     = unsafe { nil }
 }
@@ -365,15 +386,18 @@ mut:
 	issued i64
 }
 
-// MemoryStore.new returns a server-side store.
-pub fn MemoryStore.new(opts MemoryStoreOpts) &MemoryStore {
+// MemoryStore.new returns a server-side store. A TTL below one second is an
+// error, matching CookieStore.new, instead of silently becoming zero or a default.
+pub fn MemoryStore.new(opts MemoryStoreOpts) !&MemoryStore {
+	if opts.ttl < time.second {
+		return error('session: MemoryStoreOpts.ttl must be at least one second, got ${opts.ttl}')
+	}
 	now := if isnil(opts.now) { fn () i64 { return time.now().unix() } } else { opts.now }
-	ttl := if opts.ttl > 0 { opts.ttl / time.second } else { 24 * 60 * 60 }
 	return &MemoryStore{
 		state: &MemoryState{
 			items: map[string]MemoryEntry{}
 		}
-		ttl:   ttl
+		ttl:   opts.ttl / time.second
 		now:   now
 	}
 }

@@ -1116,3 +1116,11 @@ fn test_document_write_serves_json() ! {
 	assert r.header(.content_type).starts_with('application/json'), r.header(.content_type)
 	assert r.text().contains('"openapi": "3.1.0"'), r.text()
 }
+
+fn test_header_and_cookie_names_follow_the_http_token_rule() {
+	assert valid_header_name('X-Request-Id')
+	assert !valid_header_name('X Bad')
+	assert valid_cookie_name('session_id')
+	assert !valid_cookie_name('session:id')
+	assert !valid_cookie_name('session id')
+}

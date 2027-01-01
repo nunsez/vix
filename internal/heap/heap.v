@@ -32,9 +32,10 @@ pub fn release_ptr(ptr voidptr) {
 	}
 }
 
-// release_string frees a string allocated on the heap. A literal or an empty
-// string is left alone; GC builds leave it to the collector and a no-GC build
-// returns it to the allocator.
+// release_string frees a string the caller owns on the heap. The caller must
+// pass a clone, a `bytestr()` result or another owned allocation; a literal, a
+// borrowed view or an empty string is not owned and must not be passed. GC builds
+// leave it to the collector and a no-GC build returns it to the allocator.
 pub fn release_string(s string) {
 	if s == '' {
 		return

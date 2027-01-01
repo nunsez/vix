@@ -197,7 +197,7 @@ fn decode_int(src []u8, start int, prefix_bits int) !(u64, int) {
 }
 
 fn append_string(mut out []u8, s string) {
-	if s.len == 0 {
+	if s == '' {
 		out << u8(0)
 		return
 	}

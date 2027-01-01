@@ -67,7 +67,7 @@ pub fn percent_decode_path(raw string) ?string {
 //
 //	target := url.local_path(c.req.query('return_to')) or { '/dashboard' }
 pub fn local_path(raw string) ?string {
-	if raw.len == 0 || raw[0] != `/` {
+	if raw == '' || raw[0] != `/` {
 		return none
 	}
 	if raw.len > 1 && raw[1] == `/` {

@@ -221,7 +221,8 @@ fn (mut s Conn) stream(mut c socket_server.Connection, mut h hub.Hub) {
 			'application/octet-stream')
 		date:         s.worker.date.cached()
 		chunked:      with_body
-		close:        with_body
+		omit_length:  !with_body
+		close:        with_body && !s.ctx.resp.closes_connection()
 	}
 	mut head_bytes := []u8{cap: 512}
 	kit.write_head(mut head_bytes, head)

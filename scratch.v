@@ -1,5 +1,7 @@
 module vix
 
+import vix.internal.heap as vheap
+
 // scratch.v holds the per-middleware scratch: the key that names one
 // middleware's storage, the per-lane store that keeps the values between
 // requests, and the accessor a handler reads it through. A store belongs to one
@@ -56,6 +58,8 @@ fn (mut s ScratchStore) enter(count int) bool {
 			s.values[i] = old_values[i]
 			s.reset_ids[i] = old_reset_ids[i]
 		}
+		vheap.release(old_values)
+		vheap.release(old_reset_ids)
 	}
 	s.req_id++
 	s.active = true
