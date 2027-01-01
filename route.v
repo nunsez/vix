@@ -51,6 +51,25 @@ fn url_param(key string, params map[string]string, s Segment) !string {
 	}
 }
 
+// route_for returns the route-table row of the named route: method, full
+// pattern including any group prefix, name and parameter flag. It is the
+// startup lookup a document generator or a route listing uses; an unknown name
+// is an error.
+pub fn (r &Router) route_for[T](name T) !RouteInfo {
+	key := route_key[T](name)
+	idx := r.names[key] or { return error('route `${key}` is not registered') }
+	if idx >= r.routes.len {
+		return error('route `${key}` is not registered')
+	}
+	entry := r.routes[idx]
+	return RouteInfo{
+		method:     entry.method
+		path:       entry.path
+		name:       entry.name
+		has_params: entry.has_params
+	}
+}
+
 // path_for returns the path of the named route from inside a handler, so a named
 // function needs no captured `App`:
 //

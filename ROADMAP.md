@@ -78,6 +78,15 @@ the example build; a regression over 20% in a benchmark blocks the change.
   nested struct/array validation and binding including arrays of optional elements,
   escaped-key surrogate pairs, concurrency tests, example and benchmark.
 
+### Phase 28 — OpenAPI
+
+- [x] **28.1 `plugin/openapi`** — D273 (supersedes D272).
+  Schema-driven OpenAPI 3.1 JSON from `route_table()`, `route_for[T]`, `App.base_url()` and
+  the validation schemas; clean routers with generator functions, `Doc.generate`/
+  `generate_at`/`skip`/`skip_at`, strict `build` with rollback and coverage checks, full
+  document metadata/security/parameters/requests/responses, schema metadata overrides,
+  `Document.write`, `-prod` example serving the document, tests and docs.
+
 ### Phase 2 — deferred
 
 - [~] **2.6 `tools/gen_routes.v` — only for large apps** — deferred indefinitely.
@@ -110,7 +119,6 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 | item | source |
 | --- | --- |
 | `nethttp` adapter (in-process TLS, HTTP/2) | D24, D54 |
-| OpenAPI — read-API on `Router` plus `plugin/openapi/` | D35 |
 | partial hijack: the adapter writes the head, the handler the body | D133 |
 | named routes: template helpers, `path_for` in HTML | D36 |
 | job queue — retries, scheduling and a durable store, as a library over `vix.pool` | D146, phase 19 |
@@ -175,6 +183,26 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 - `validate.Set.validate/json/query/form/bind_json/bind_query/bind_form`, the
   no-custom package functions, and `validate.schema[T]`, `validate.validation_error`.
 
+## Public API added by D273 (OpenAPI)
+
+- `vix.Router.route_for[T]`, `vix.App.route_for[T]` and `vix.App.base_url()`: route-table
+  lookup by route name with group prefixes, and the configured base URL.
+- `validate.Schema.kind`, `validate.Schema.optional`, `validate.Schema.items`,
+  `validate.FieldSchema.type_name` and `validate.FieldSchema.optional` for top-level shapes,
+  nested components and nullable fields.
+- `vix.plugin.openapi`: `Doc`, `new`, `DocOpts`, `Generator`, `Doc.generate`, `Doc.generate_at`,
+  `Doc.skip`, `Doc.skip_at`, `Doc.operation`, `OperationOpts`, `Doc.schema`, `SchemaOpts`,
+  `FieldOpts`, `field`, `file`, `Contact`, `License`, `ExternalDocs`, `Server`,
+  `ServerVariable`, `Tag`, `SecurityScheme`, `SecuritySchemeKind`, `SecurityLocation`,
+  `SecuritySchemeRef`, `SecurityRequirement`, `security_requirement`, `security_all`,
+  `api_key`, `http_basic`, `http_bearer`, `http_scheme`, `oauth2`, `open_id_connect`,
+  `mutual_tls`, `OAuthScope`, `OAuthFlow`, `OAuthFlows`, `request[B]`, `form[B]`,
+  `multipart[B]`, `RequestSpec`, `RequestOpts`, `FormOpts`, `response[S]`, `ResponseSpec`,
+  `ResponseOpts`, `Empty`, `response_header[T]`, `ResponseHeaderSpec`,
+  `ResponseHeaderOpts`, `query[B]`, `QuerySpec`, `path[B]`, `PathSpec`, `header[B]`,
+  `HeaderSpec`, `cookie[B]`, `CookieSpec`,
+  `Doc.build`, `Document`, `Document.write`.
+
 ## Deferred design notes
 
 ### Ranged file body (after 0.2)
@@ -183,13 +211,3 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 `File{path string, offset i64, length i64}` (`length == -1` to the end). Cost: +16 B in
 `File`/`Body`/`Response`/`Ctx` (E133), which raises the pinned size budget; `viper` already
 has sendfile, `fasthttp` streams from 0. Open: two `i64` fields or `@[params] FileRange`.
-
-### OpenAPI (after 0.2)
-
-**Status: proposal.** The builder decision in D35 stands; its v0.2 date is superseded by D200.
-The document is a startup artefact served by an ordinary route, built from `route_table()` plus
-`Router.pattern_for[T]`, with the rest in `plugin/openapi/` (`Doc`, `operation`, `request[B]`,
-`response[S]`, `check`, `build`). Field constraints come from the attributes shared with
-`plugin/validate` (D32). Open: keep the builder or supersede D35; schema location; strict
-default; status content types; JSON or YAML. Gate: `v test .`; `check` fails on missing or
-stale routes; `pattern_for` survives group prefixes; a `-prod` example serves the document.

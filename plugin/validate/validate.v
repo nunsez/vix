@@ -262,7 +262,9 @@ pub struct FieldSchema {
 pub:
 	name        string
 	json        string
+	type_name   string
 	kind        FieldKind
+	optional    bool
 	required    bool
 	min         i64
 	max         i64
@@ -284,21 +286,46 @@ pub:
 	items       &FieldSchema = unsafe { nil }
 }
 
-// Schema is the descriptor of one DTO type.
+// Schema is the descriptor of one DTO type, array or scalar. `fields` describes
+// an object, `items` the element of an array, and `kind` the top-level shape.
 pub struct Schema {
 pub:
-	name   string
-	fields []FieldSchema
+	name     string
+	kind     FieldKind
+	optional bool
+	fields   []FieldSchema
+	items    &FieldSchema = unsafe { nil }
 }
 
 // schema returns the descriptor of `T`. It checks rule shapes, bounds and
 // cross-field targets, so a malformed schema is an error at startup rather
 // than a silent ignore on the request path.
 pub fn schema[T]() !Schema {
-	fields := schema_fields[T]($zero(T))!
+	kind := field_kind[T]($zero(T))
+	mut optional := false
+	mut name := typeof[T]().name
+	mut fields := []FieldSchema{}
+	mut items := &FieldSchema(unsafe { nil })
+	$if T is $option {
+		optional = true
+		opt := optional_schema($zero(T))!
+		fields = opt.fields
+		items = opt.items
+		if opt.type_name != '' {
+			name = opt.type_name
+		}
+	} $else $if T is $struct {
+		fields = schema_fields[T]($zero(T))!
+	} $else $if T is $array {
+		elem := schema_element($zero(T))!
+		items = &elem
+	}
 	return Schema{
-		name:   typeof[T]().name
-		fields: fields
+		name:     name
+		kind:     kind
+		optional: optional
+		fields:   fields
+		items:    items
 	}
 }
 
@@ -659,12 +686,17 @@ fn schema_fields[T](value T) ![]FieldSchema {
 			}
 			mut nested_fields := []FieldSchema{}
 			mut nested_items := &FieldSchema(unsafe { nil })
+			mut type_name := ''
+			mut optional := false
 			$if field.typ is $option {
-				optional := optional_schema(value.$(field.name))!
-				nested_fields = optional.fields
-				nested_items = optional.items
+				optional = true
+				opt := optional_schema(value.$(field.name))!
+				nested_fields = opt.fields
+				nested_items = opt.items
+				type_name = opt.type_name
 			} $else $if field.typ is $struct {
 				nested_fields = schema_fields[field.typ](value.$(field.name))!
+				type_name = type_name_of(value.$(field.name))
 			} $else $if field.typ is $array {
 				elem := schema_element(value.$(field.name))!
 				nested_items = &elem
@@ -672,7 +704,9 @@ fn schema_fields[T](value T) ![]FieldSchema {
 			fs := FieldSchema{
 				name:        field.name
 				json:        field_json_name(field.attrs)
+				type_name:   type_name
 				kind:        kind
+				optional:    optional
 				required:    rules.required
 				min:         rules.min
 				max:         rules.max
@@ -699,8 +733,13 @@ fn schema_fields[T](value T) ![]FieldSchema {
 	return fields
 }
 
+fn type_name_of[T](_ T) string {
+	return typeof[T]().name
+}
+
 fn optional_schema[T](_ ?T) !FieldSchema {
 	mut fs := FieldSchema{}
+	fs.type_name = type_name_of($zero(T))
 	$if T is $struct {
 		fs.fields = schema_fields[T]($zero(T))!
 	} $else $if T is $array {
@@ -715,17 +754,26 @@ fn schema_element[E](items []E) !FieldSchema {
 	kind := field_kind[E]($zero(E))
 	mut nested_fields := []FieldSchema{}
 	mut nested_items := &FieldSchema(unsafe { nil })
+	mut type_name := ''
+	mut optional := false
 	$if E is $option {
-		optional := optional_schema($zero(E))!
-		nested_fields = optional.fields
-		nested_items = optional.items
+		optional = true
+		opt := optional_schema($zero(E))!
+		nested_fields = opt.fields
+		nested_items = opt.items
+		type_name = opt.type_name
 	} $else $if E is $struct {
 		nested_fields = schema_fields[E]($zero(E))!
+		type_name = type_name_of($zero(E))
+	} $else {
+		type_name = type_name_of($zero(E))
 	}
 	return FieldSchema{
-		kind:   kind
-		fields: nested_fields
-		items:  nested_items
+		type_name: type_name
+		kind:      kind
+		optional:  optional
+		fields:    nested_fields
+		items:     nested_items
 	}
 }
 

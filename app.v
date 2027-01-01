@@ -218,6 +218,18 @@ pub fn (a &App) path_for[T](name T, params map[string]string) !string {
 	return a.router.path_for(name, params)
 }
 
+// route_for returns the route-table row of the named route, including any
+// group prefix. It is the startup lookup a document generator uses.
+pub fn (a &App) route_for[T](name T) !RouteInfo {
+	return a.router.route_for(name)
+}
+
+// base_url returns the configured base URL of the application, or an empty
+// string when none was configured.
+pub fn (a &App) base_url() string {
+	return a.opts.base_url
+}
+
 // route_table returns every registered route in registration order: the method, the
 // pattern and the name. It is a read-only snapshot of the registration, so a
 // project's route listing is a loop over it:

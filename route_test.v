@@ -270,3 +270,48 @@ fn test_app_route_table_delegates_to_the_router() {
 	assert rows[0].path == '/health'
 	assert rows[0].name == 'health'
 }
+
+fn test_route_for_returns_the_mounted_row() {
+	mut r := new_router()
+	r.group('/api/v1', fn (mut g Group) ! {
+		g.get(LinkRoute.user, link_handler)!
+		g.get(LinkRoute.files, link_handler)!
+	})!
+	user := r.route_for(LinkRoute.user)!
+	assert user.method == .get
+	assert user.path == '/api/v1/users/{id}'
+	assert user.name == 'vix.LinkRoute.user'
+	assert user.has_params
+	files := r.route_for(LinkRoute.files)!
+	assert files.path == '/api/v1/files/{*rest}'
+	assert files.has_params
+}
+
+fn test_route_for_rejects_an_unknown_name() {
+	r := new_router()
+	if _ := r.route_for(LinkRoute.health) {
+		assert false, 'an unregistered route name must fail'
+	} else {
+		assert err.msg().contains('is not registered'), err.msg()
+	}
+}
+
+fn test_app_route_for_delegates_to_the_router() {
+	app := new(&RouteTableApp{})
+	app.routes(fn (mut r Router) ! {
+		r.group('/api', fn (mut g Group) ! {
+			g.get(LinkRoute.user, link_handler)!
+		})!
+	})!
+	row := app.route_for(LinkRoute.user)!
+	assert row.method == .get
+	assert row.path == '/api/users/{id}'
+	assert row.name == 'vix.LinkRoute.user'
+}
+
+fn test_app_base_url_is_readable() {
+	app := new(&RouteTableApp{})
+	assert app.base_url() == ''
+	app.configure(base_url: 'https://api.example.com/')
+	assert app.base_url() == 'https://api.example.com'
+}

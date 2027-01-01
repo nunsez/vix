@@ -751,6 +751,77 @@ GET     /users/{id}  users.Route.show
 The same table is what a dev-mode 404 hint and a document generator read; neither reaches into
 the router.
 
+## OpenAPI
+
+`vix.plugin.openapi` turns the validation schemas and the route table into one OpenAPI 3.1
+JSON document. Routes stay clean; each operation is described by a generator function in
+one place, bound to a route name, and the built `Document` is served from an ordinary route.
+[`examples/openapi`](examples/openapi/main.v) is the complete example.
+
+```v
+fn list_users_doc(mut doc openapi.Doc, route vix.RouteInfo) ! {
+	doc.operation(route,
+		summary:  'List users'
+		tags:     ['users']
+		query:    openapi.query[ListUsersQuery]()
+		responses: [
+			openapi.response[[]User](),
+			openapi.response[Problem](status: 400),
+		]
+	)!
+}
+
+fn create_user_doc(mut doc openapi.Doc, route vix.RouteInfo) ! {
+	doc.operation(route,
+		summary:  'Create a user'
+		requests: [
+			openapi.request[CreateUser](),
+			openapi.form[CreateUser](),
+		]
+		responses: [
+			openapi.response[User](status: 201),
+			openapi.response[Problem](status: 422),
+		]
+	)!
+}
+
+mut doc := openapi.new(app, title: 'Users API', version: '1.0.0')
+doc.schema[CreateUser](
+	description: 'New user payload'
+	fields:      [
+		openapi.field('username', description: 'Display name', example: 'ada'),
+		openapi.field('email', description: 'Primary email', example: 'ada@example.com'),
+	]
+)!
+doc.generate(Route.list_users, list_users_doc)!
+doc.generate(Route.create_user, create_user_doc)!
+doc.generate(Route.show_user, show_user_doc)!
+state.document = doc.build()!
+// inside a route handler:
+state.document.write(mut c)!
+```
+
+`generate` resolves enum members and non-empty string route names through `route_for`, so
+grouped routes keep their full prefix; `generate_at(method, path, generator)` does the same
+for anonymous routes using the exact full method and pattern. `skip`/`skip_at` exclude
+intentionally undocumented routes, and `DocOpts.allow_undocumented` relaxes coverage. A
+generator must add exactly one operation for its route; a failing generator is rolled back
+and `build` fails at boot on missing or stale routes, duplicate operation ids or conflicting
+request/response variants.
+
+The document supports info/contact/license, servers with variables (defaulting to the app's
+`base_url` when no servers are passed), tags, external docs, security schemes (apiKey, HTTP,
+OAuth2 flows, OpenID Connect, mutualTLS) and requirements, query/path/header/cookie
+parameters, multiple request media types with `request[B]`/`form[B]`/`multipart[B]`, response
+variants with integer, `default` and `2XX`-style status keys, response headers, and
+`response[Empty]` for bodyless responses. Validation attributes (`Required`, `Min`/`Max`,
+`MinLen`/`MaxLen`, `Email`, `UUID`, `URL`, `Pattern`, `OneOf`) become JSON Schema keywords;
+optional non-required fields are nullable, nested DTOs are hoisted into
+`components.schemas`, `RequiredIf` becomes standard `if`/`then` `allOf`, and `Custom`/`SameAs`
+stay `x-vix-*` extensions. `doc.schema[T]` adds or overrides documentation metadata
+(`description`, `example`, `format`, binary files and more) without duplicating validation
+constraints. Output is JSON only; callbacks, webhooks and links are out of scope.
+
 ## Status
 
 `0.5.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request

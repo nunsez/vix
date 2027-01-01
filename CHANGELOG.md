@@ -20,6 +20,14 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   headers, a bounded key map and a 429 `rate_limited` response (D260).
 - **`vix.middleware.trailing_slash`.** Opt-in canonical-path redirects with remove/add modes,
   configurable 3xx status and query preservation (D261).
+- **`vix.plugin.openapi`.** Schema-driven OpenAPI 3.1 JSON documents built from
+  `route_table()`, `Router.route_for[T]`/`App.route_for[T]`, `App.base_url()` and the
+  validation schemas; clean routers with per-route generator functions,
+  `Doc.generate`/`generate_at`/`skip`/`skip_at`, strict `build` with rollback and coverage
+  checks, full document metadata/security/parameters/requests/responses, reusable
+  `doc.schema[T]` field metadata, nested `components.schemas` refs, nullable optional fields,
+  standard `RequiredIf` conditionals, `Document.write` serving the JSON, with
+  `examples/openapi` (D273, supersedes D272).
 - **Standard headers in `HeaderName`.** Adds `retry_after` and the standard security headers
   `content_security_policy`, `permissions_policy`, `referrer_policy`,
   `strict_transport_security`, `x_content_type_options` and `x_frame_options`.
