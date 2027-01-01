@@ -16,6 +16,14 @@ vix is designed around a few ideas:
 - **Measured, not guessed.** Performance claims live in `SPECIFICATION.md` as measured facts,
   each with the command that produced it.
 
+## Scope
+
+vix is a thin HTTP framework: the core, transports and optional plugins cover request handling,
+routing, middleware and long-lived protocols. It does not include an ORM, route generators,
+templates, a job queue or an application channel/presence layer. `examples/chat` shows the
+channel recipe, and a job queue is a separate library over `vix.pool`. The placement rule is in
+`SPECIFICATION.md` (D280).
+
 ## Install
 
 V 0.5.3 (`b95e3f08f` or newer), and nothing else: the core, `vix.http1` and `vix.http2` import
@@ -828,12 +836,11 @@ responses), eight middleware packages (logger, request ids, CORS, timeout, sessi
 auth, gzip), the `vix.jsondoc` document module, the `assets` plugin for static files, the worker
 pool and the long-lived-connection runtimes (`vix.rt`, `vix.hub` with its multi-loop pool and
 the `ws` and `sse` plugins) are implemented, and every example builds. `CHANGELOG.md` records
-the release; the constraints that matter are in *Things that bite*, and the deferred work is in
-the backlog of `ROADMAP.md`.
+the release; the constraints that matter are in *Things that bite*, and the scope and known
+gaps are in `SPECIFICATION.md` (D280, D281).
 
 ## Documentation
 
 - [`SPECIFICATION.md`](SPECIFICATION.md) — normative architecture decisions and measured facts.
-- [`ROADMAP.md`](ROADMAP.md) — phase-by-phase plan and gates.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — the gate, the style, the tests and the commits.
 - [`CHANGELOG.md`](CHANGELOG.md) — what each release contains.

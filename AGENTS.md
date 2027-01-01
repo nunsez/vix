@@ -10,10 +10,10 @@ wrong.
 - `vix` is a dependency-free V web framework. Keep changes minimal and reviewable.
 - The author makes product decisions. If a requirement, an API shape or a file location is
   ambiguous, ask instead of inventing one.
-- Work one task at a time from `ROADMAP.md`, in order. Do not reorder the plan, merge phases,
-  or add a backlog of your own.
-- When a task is finished, tick its checkbox in `ROADMAP.md` in the same change. A box ticked
-  without a green gate is a lie.
+- Work one task at a time. New capabilities follow the placement rule in `SPECIFICATION.md`
+  (D280); do not add a backlog of your own.
+- Do not put domain layers (channels, presence, rooms, jobs) into core or `plugin/`; keep them
+  in `examples/` or a separate library.
 
 ## Where to look
 
@@ -21,7 +21,7 @@ wrong.
 | --- | --- |
 | `README.md` | public behaviour, quickstart, limitations |
 | `SPECIFICATION.md` | normative decisions (`D*`) and measured facts (`E*`) |
-| `ROADMAP.md` | the plan, task order, gates |
+| `CHANGELOG.md` | release history |
 | `CONTRIBUTING.md` | gate commands, formatting, tests, commit style |
 | source and doc comments | the API contract; `v doc` renders it |
 
@@ -120,8 +120,8 @@ The hot path is measured, not guessed.
   evidence live in `SPECIFICATION.md`. Commit messages do not cite ids either.
 - Write documentation short and substantive: the contract, not the implementation. Use an
   example where it explains more than prose would, and nowhere else.
-- `README.md`, `SPECIFICATION.md`, `ROADMAP.md` and `CONTRIBUTING.md` have distinct roles; do
-  not copy a section between them.
+- `README.md`, `SPECIFICATION.md`, `CHANGELOG.md` and `CONTRIBUTING.md` have distinct roles;
+  do not copy a section between them.
 
 ## Debugging
 
