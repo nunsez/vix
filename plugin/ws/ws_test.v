@@ -3,8 +3,9 @@ module ws
 import net
 import time
 import vix
-import vix.adapter.fast
 import vix.hub
+import vix.http1
+import vix.socket_server
 
 // WsState is the application state of these tests. The plugin does not read it;
 // the app needs a pointer so the routes have the same shape as a real one.
@@ -67,7 +68,7 @@ fn free_addr() !string {
 
 fn run_server(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(fast.new(addr: addr)) or { message = err.msg() }
+	app.run(http1.new(listen: socket_server.listen_for_test(addr))) or { message = err.msg() }
 	done <- message
 }
 

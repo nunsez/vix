@@ -2,15 +2,12 @@ module main
 
 import time
 import vix
-import vix.adapter.fast
 import vix.http1
 import wire
 
 // End-to-end benchmark: a real socket between the client and the server, so one row
 // is the whole request path — the transport parser, the request mapping, the
-// dispatch, the handler and the serializer. Both servers are measured on the same
-// routes and the same client, one after the other, so the table is a comparison and
-// not two runs on different days. The in-process numbers
+// dispatch, the handler and the serializer. The in-process numbers
 // (`benchmarks/dispatch.v`) are the core cost; these rows are what a deployment
 // pays.
 //
@@ -142,7 +139,6 @@ fn main() {
 }
 
 fn execute() ! {
-	run_transport('fasthttp')!
 	run_transport('http1')!
 }
 
@@ -151,7 +147,7 @@ fn run_transport(name string) ! {
 	mut app := build()!
 	addr := wire.free_addr()!
 	mut done := chan string{}
-	spawn run_server(mut app, name, addr, done)
+	spawn run_server(mut app, addr, done)
 	wire.wait_listening(addr, 5 * time.second)!
 	mut conn := wire.dial(addr, 5 * time.second)!
 	// The first pass is discarded: it pays for the CPU frequency ramp and for the
@@ -176,12 +172,8 @@ fn run_transport(name string) ! {
 	}
 }
 
-fn run_server(mut app vix.App, name string, addr string, done chan string) {
+fn run_server(mut app vix.App, addr string, done chan string) {
 	mut message := ''
-	if name == 'http1' {
-		app.run(http1.new(listen: wire.listen(addr))) or { message = err.msg() }
-	} else {
-		app.run(fast.new(addr: addr)) or { message = err.msg() }
-	}
+	app.run(http1.new(listen: wire.listen(addr))) or { message = err.msg() }
 	done <- message
 }

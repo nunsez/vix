@@ -5,7 +5,7 @@ import strconv
 import strings
 import time
 import vix
-import vix.adapter.fast
+import vix.http1
 import wire
 
 // A fixed-rate soak over a real socket. It sends one request every `1/rps` second
@@ -357,6 +357,6 @@ fn execute() ! {
 
 fn run_server(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(fast.new(addr: addr)) or { message = err.msg() }
+	app.run(http1.new(listen: wire.listen(addr))) or { message = err.msg() }
 	done <- message
 }

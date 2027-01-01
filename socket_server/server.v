@@ -38,7 +38,7 @@ pub mut:
 	// read_buffer is the read buffer each connection is accepted with, in bytes.
 	// It is the one buffer a connection pays for before it has sent anything, so
 	// it is also the floor of the transport's per-connection memory: the 4 KiB
-	// default is what `fasthttp` and Go's `net/http` reserve, and a request that
+	// default is what Go's `net/http` reserves, and a request that
 	// does not fit grows the buffer instead of being refused.
 	read_buffer int
 	// write_buffer is how much unsent response a connection may hold before the

@@ -28,9 +28,8 @@ const hub_free_bufs = 4096
 // that interface is all-or-error and a reactor needs the partial count.
 //
 // An adapter bridges its takeover connection to this contract, which is how the
-// close keeps the adapter's semantics (`fast.ConnWrap` shuts the socket down
-// before it closes it). `test.MemoryConn` has no descriptor and does not
-// implement it; the hub is a transport, not an in-memory stream.
+// close keeps the adapter's semantics. `test.MemoryConn` has no descriptor and
+// does not implement it; the hub is a transport, not an in-memory stream.
 pub interface Conn {
 	// fd returns the descriptor the loop watches.
 	fd() int

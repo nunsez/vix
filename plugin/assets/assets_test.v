@@ -138,8 +138,8 @@ fn test_a_range_is_left_to_the_adapter() {
 	mut client := test.new(app)
 	r := client.header(.range, 'bytes=1-3').get('/hello.txt')
 	// The mount answers with the file itself and no status of its own; the adapter
-	// owns the framing and turns this into a 206, so the wire half lives in
-	// adapter/fast/fast_test.v where `write_file` is tested.
+	// owns the framing and turns this into a 206, so the wire half lives in the
+	// transport tests.
 	assert r.status() == 200, 'the mount must not answer the range itself, got ${r.status()}'
 	assert body_path(r).ends_with('hello.txt'), 'the body must stay a File, got "${body_path(r)}"'
 }

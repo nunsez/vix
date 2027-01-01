@@ -442,7 +442,6 @@ pub fn (mut a App) scratch[T](opts ScratchOpts) ScratchKey {
 // written in code, and handed to the adapters; an adapter owns its transport, so
 // its own configuration is the constructor's job:
 //
-//	app.run(fast.new(addr: ':8080'))!
 //	app.run(http1.new(listen: [socket_server.tcp('', 8080)]),
 //		http1.new(listen: [socket_server.tcp('', 8443)],
 //			tls: socket_server.TlsConfig{cert: cert, key: key}))!

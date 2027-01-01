@@ -12,9 +12,8 @@ non-obvious choice has a decision id (`D*`) and every measured fact has a fact i
 
 - V 0.5.3, commit `b95e3f08f` or newer (`v version`). vix builds and runs on the ordinary
   heap; a `-prealloc` build fails at compile time (D234).
-- No dependencies. The root module imports only the V standard library; `adapter/fast`
-  imports `fasthttp` and nothing else. A new dependency needs a decision in
-  `SPECIFICATION.md` first.
+- No dependencies. Every module imports only the V standard library. A new dependency needs
+  a decision in `SPECIFICATION.md` first.
 
 ## Before you send a change
 
@@ -165,8 +164,8 @@ The hot path is measured, not guessed. Before touching it:
 A benchmark lives in one of three places, and which one is decided by what it needs to reach:
 
 - **Private internals** — a `*_bench_test.v` in the module that owns the private symbol (the
-  root module for core internals, `adapter/fast/` for the adapter, `middleware/` for a middleware),
-  gated by `VIX_BENCH`, so that `v test .` compiles it and returns without measuring:
+  root module for core internals, `middleware/` for a middleware), gated by `VIX_BENCH`, so that
+  `v test .` compiles it and returns without measuring:
   `env VIX_BENCH=1 v -prod -stats test router_bench_test.v`. A benchmark is never a reason to
   make a symbol `pub`.
 - **Public API only** — a program under `benchmarks/` (`module main`), run with

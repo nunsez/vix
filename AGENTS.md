@@ -44,7 +44,7 @@ it instead of copying it here.
 ## Module layout
 
 Sources live at the repository root (`module vix`); subdirectories are submodules
-(`adapter/fast/` → `module fast`, imported as `vix.adapter.fast`). `vix/` holds exactly one
+(`adapter/kit/` → `module kit`, imported as `vix.adapter.kit`). `vix/` holds exactly one
 file, `alias.v`, which aliases the import path `vix` to `@VMODROOT` (D75). It carries no code:
 adding a `.v` file to it makes the module import itself.
 
@@ -61,7 +61,6 @@ do not restate the commands or their caveats here.
 | `ctx.v`, `resp_head.v`, `response.v`, `chain.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
 | `tree.v`, `router.v`, `route.v` | `v test .`, plus `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` |
 | `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/middleware.v` |
-| `adapter/fast/` | `v test .`, socket tests, plus `benchmarks/e2e.v` and a short `benchmarks/soak.v` |
 | `middleware/` | `v test .` |
 | anything touching the hot path | a benchmark run, with the number recorded as `E*` |
 

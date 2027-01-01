@@ -37,10 +37,9 @@ const max_workers = 4096
 // `base_url` is the origin `url_for` puts in front of a path; it has no default,
 // so `url_for` is an error until it is set, while `path_for` never needs it.
 //
-// `workers` is resolved and passed to the adapter, but the `fasthttp` adapter
-// ignores it: its pool size is fixed by the transport. It is still resolved so an
-// adapter with a configurable pool, and the test client, see the same value. A
-// negative value, or one above `max_workers`, fails `from_env` and `App.run`.
+// `workers` is resolved and passed to the adapter and the test client, so every
+// transport and test sees the same value. A negative value, or one above
+// `max_workers`, fails `from_env` and `App.run`.
 //
 // `trusted_proxy` names the networks a request may arrive through, as CIDRs:
 //

@@ -93,8 +93,7 @@ the example build; a regression over 20% in a benchmark blocks the change.
   D276, which superseded D275 and D274), E279, E280, E281, E282, E283.
   `FileRange`, `File.range`, `Response.file_range`, HTTP/1 sendfile slices, HTTP/2
   `Range`/`If-Range`/`Accept-Ranges`/`Content-Range`/`HEAD`/`416` parity, validation and
-  size budget; `adapter/fast` serves handler slices through the shared plan and validates
-  through it. Done when the adapter tests, benchmarks and size pins are green.
+  size budget. Done when the transport tests, benchmarks and size pins are green.
 
 ### Phase 2 — deferred
 
@@ -139,7 +138,6 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 ## Public API added by D227 (native TLS)
 
 - `viper.Options`: `addr` (required), `tls_cert`, `tls_key`.
-- `fast.Options`: `addr` (required); `fast.new(opts)` returns `vix.Server`.
 - `App.run(servers ...Server) !` (one or more adapters).
 - `hub.Codec`, `hub.CodecProvider`, `hub.CodecStatus`, `hub.CodecResult`.
 - `vix.ConnReleaser`.

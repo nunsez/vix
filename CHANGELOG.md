@@ -32,6 +32,11 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   `content_security_policy`, `permissions_policy`, `referrer_policy`,
   `strict_transport_security`, `x_content_type_options` and `x_frame_options`.
 
+### Removed
+
+- **`vix.adapter.fast` and the `fasthttp` transport.** The legacy adapter, its tests and
+  benchmarks are removed; `http1` and `http2` are the supported transports (D278).
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

@@ -1,6 +1,5 @@
 module http1
 
-import fasthttp
 import os
 import time
 import vix
@@ -8,11 +7,9 @@ import vix
 // Micro-benchmark for the request parser. It measures `parse_request` alone — no
 // connection, no dispatch — over three shapes: the smallest request a client sends,
 // a browser request of about 500 bytes with ten headers, and the 22-header request
-// the `fasthttp` mapping benchmark uses, which is the worst case of the per-line
-// work. The parse fills one reused `RawRequest`, so the number is the parser and not
-// the allocator. `bench_fasthttp` measures the parser http1 replaces on the same
-// bytes; it goes away with `adapter/fast` (13.4). Both are gated behind VIX_BENCH so
-// that `v test .` stays fast:
+// the mapping benchmark uses, which is the worst case of the per-line work. The parse
+// fills one reused `RawRequest`, so the number is the parser and not the allocator.
+// It is gated behind VIX_BENCH so that `v test .` stays fast:
 //
 //	env VIX_BENCH=1 v -prod -stats test http1/parse_bench_test.v
 const bench_iters = 1_000_000
@@ -84,21 +81,6 @@ fn bench_parse(name string, text string) {
 	}
 }
 
-// bench_fasthttp measures the `fasthttp` parser on the same bytes.
-fn bench_fasthttp(name string, text string) {
-	buf := text.bytes()
-	for pass in 1 .. 5 {
-		mut sink := 0
-		sw := time.new_stopwatch()
-		for _ in 0 .. bench_iters {
-			req := fasthttp.decode_http_request(buf) or { continue }
-			sink += req.path.len + req.header_fields.len
-		}
-		ns := sw.elapsed().nanoseconds() / bench_iters
-		println('${name} fasthttp pass ${pass}: ${ns:3d} ns/op (${buf.len} B, checksum ${sink})')
-	}
-}
-
 fn test_parse_bench() {
 	if os.getenv('VIX_BENCH') == '' {
 		return
@@ -106,7 +88,4 @@ fn test_parse_bench() {
 	bench_parse('minimal     ', bench_minimal)
 	bench_parse('browser     ', bench_browser)
 	bench_parse('22 headers  ', bench_many_headers)
-	bench_fasthttp('minimal     ', bench_minimal)
-	bench_fasthttp('browser     ', bench_browser)
-	bench_fasthttp('22 headers  ', bench_many_headers)
 }

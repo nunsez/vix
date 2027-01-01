@@ -18,8 +18,8 @@ vix is designed around a few ideas:
 
 ## Install
 
-V 0.5.3 (`b95e3f08f` or newer), and nothing else: the core and `vix.http1` import only the V
-standard library, and the optional `fasthttp` adapter imports `fasthttp` and no other module.
+V 0.5.3 (`b95e3f08f` or newer), and nothing else: the core, `vix.http1` and `vix.http2` import
+only the V standard library.
 
 ```sh
 v install nunsez.vix
@@ -73,9 +73,7 @@ fn main() {
 }
 ```
 
-`vix.http1` is the framework's own HTTP/1.1 server; `vix.adapter.fast` remains available as the
-`fasthttp`-backed adapter and takes the same `app.run(...)` call with its own address:
-`app.run(fast.new(addr: ':8080'))!`.
+`vix.http1` is the framework's own HTTP/1.1 server; `vix.http2` adds HTTP/2 over TLS or h2c.
 
 `main` only adds the transport, so the first test you write exercises the same routes:
 
@@ -129,9 +127,8 @@ r.get('/users', fn [users] (mut c vix.Ctx) ! {
 })!
 ```
 
-**3. TLS is in `http1`, not in `fasthttp`.** `http1` terminates TLS 1.2/1.3 with AEAD suites
-when given a certificate and key; the `fasthttp` adapter speaks plain HTTP/1.1 only. See
-*Deployment* for the options and the proxy path.
+**3. TLS is configured on the transport.** `http1` and `http2` terminate TLS 1.2/1.3 with AEAD
+suites when given a certificate and key. See *Deployment* for the options and the proxy path.
 
 ## Reading a body
 
@@ -318,8 +315,8 @@ available CPU by default and resizes it to the configured worker count when the 
 `app.hub(hub.HubOpts{workers: 1})` to keep a single loop. With `http1` the pool's loops are the
 HTTP workers too, so WebSockets share the same event loops as requests instead of adding a
 second set of threads. `ws.new(on_message: ...)` keeps a connection on the worker that served
-its upgrade; `ws.new_on(loop, on_message: ...)` is the explicit form for `adapter/fast`, which
-has no event loop of its own. Both take the fields of `ws.WsHandler` as named arguments.
+its upgrade; `ws.new_on(loop, on_message: ...)` attaches to a pool the application owns
+instead. Both take the fields of `ws.WsHandler` as named arguments.
 `ws.broadcast(loop, topic, text)` fans out to every loop in the pool.
 `plugin/ws` bounds each message by the handler's `max_message` and bounds the fragments held by
 one route on a loop to 64 MiB, closing a connection with 1013 when the shared budget is exceeded.
@@ -563,7 +560,7 @@ The environment fills what the code leaves unset, a value written in code wins o
 environment, and a required secret is read with an error that names it, so a missing one stops the
 process at startup instead of at the first request that needs it. The listener address is not an
 application setting: it is passed to the transport constructor (`listen: [...]` for `http1` and
-`http2`, `fast.new(addr: ...)` for the `fasthttp` adapter). A test calls the same function through
+`http2`). A test calls the same function through
 the `build` it already uses, so a broken deployment fails the same way in both. See
 [`examples/config`](examples/config/main.v).
 
@@ -599,8 +596,8 @@ tls := http1.new(
 app.run(plain, tls)!
 ```
 
-A reverse proxy is still an option, and is the only way to add HTTP/2 or compression in front of
-`fasthttp`. Caddy is the shortest path — three lines get a certificate, HTTP/2 and WebSocket
+A reverse proxy is still an option for adding compression or terminating TLS in front of
+`http1`. Caddy is the shortest path — three lines get a certificate, HTTP/2 and WebSocket
 passthrough:
 
 ```
@@ -826,8 +823,8 @@ constraints. Output is JSON only; callbacks, webhooks and links are out of scope
 
 `0.5.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
 body, limits, shutdown and the in-process test client), the framework's own `http1` HTTP/1.1
-server with native TLS and the `fasthttp` adapter (serializer, file and stream responses), eight
-middleware packages (logger, request ids, CORS, timeout, session, CSRF,
+server with native TLS, HTTP/2, and the `http1`/`http2` transports (serializer, file and stream
+responses), eight middleware packages (logger, request ids, CORS, timeout, session, CSRF,
 auth, gzip), the `vix.jsondoc` document module, the `assets` plugin for static files, the worker
 pool and the long-lived-connection runtimes (`vix.rt`, `vix.hub` with its multi-loop pool and
 the `ws` and `sse` plugins) are implemented, and every example builds. `CHANGELOG.md` records

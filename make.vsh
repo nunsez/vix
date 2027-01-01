@@ -96,7 +96,6 @@ const bench_tests = [
 	'extract_bench_test.v',
 	'json_bench_test.v',
 	'multipart_bench_test.v',
-	'adapter/fast/map_bench_test.v',
 	'hub/conn_bench_test.v',
 	'adapter/kit/write_bench_test.v',
 	'http1/parse_bench_test.v',

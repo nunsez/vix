@@ -9,7 +9,7 @@ import vix.internal.heap as vheap
 // that builds a fresh context per request still allocates none of these slices.
 //
 // How long an instance lives is the adapter's choice. An adapter whose execution
-// lane serves one request at a time — `fast` per thread and `http1` per loop —
+// lane serves one request at a time — `http1` per loop, for example —
 // keeps one per lane: the context is dead once the request is answered, the
 // adapter clears the borrowed slices before the next request, and the lane takes
 // the arrays back. An adapter whose context can outlive its request keeps one per
@@ -54,7 +54,7 @@ pub fn new_worker(opts WorkerOpts) &Worker {
 }
 
 // configure sets the body-buffer policy of a worker an adapter creates before
-// the application options are known, such as `fasthttp`'s per-thread scratch.
+// the application options are known.
 pub fn (mut w Worker) configure(opts WorkerOpts) {
 	w.body_buffer_max = opts.body_buffer_max
 }

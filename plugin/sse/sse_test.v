@@ -3,8 +3,9 @@ module sse
 import net
 import time
 import vix
-import vix.adapter.fast
 import vix.hub
+import vix.http1
+import vix.socket_server
 import vix.test
 
 // TestConn is a connected socket with both contracts a stream needs: the byte
@@ -539,7 +540,7 @@ fn free_addr() !string {
 
 fn run_server(app &vix.App, addr string, done chan string) {
 	mut message := ''
-	app.run(fast.new(addr: addr)) or { message = err.msg() }
+	app.run(http1.new(listen: socket_server.listen_for_test(addr))) or { message = err.msg() }
 	done <- message
 }
 
