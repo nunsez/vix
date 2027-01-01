@@ -1072,11 +1072,25 @@ fn test_h2_ping_ack() {
 }
 
 fn test_h2_shutdown_waits_for_slow_handler() {
-	app := h2_app()!
+	mut started := &H2TestFlag{}
+	app := vix.new(&H2State{})
+	app.routes(fn [started] (mut r vix.Router) ! {
+		r.get('/slow', fn [started] (mut c vix.Ctx) ! {
+			stdatomic.store_u64(&started.set, 1)
+			time.sleep(120 * time.millisecond)
+			c.resp.text('slow')
+		})!
+	})!
 	mut t := h2_start(app, Options{})!
 	mut c := h2_open(t.addr)!
 	c.write_headers(1, request_headers('GET', '/slow'), true)!
-	time.sleep(20 * time.millisecond)
+	for _ in 0 .. 5000 {
+		if stdatomic.load_u64(&started.set) != 0 {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	assert stdatomic.load_u64(&started.set) != 0
 	start := time.sys_mono_now()
 	t.server.shutdown(2 * time.second)!
 	elapsed := time.sys_mono_now() - start
