@@ -768,6 +768,16 @@ fn test_cookie() {
 	assert c.req.cookie('missing') == ''
 }
 
+fn test_cookie_opt_distinguishes_absent_and_empty() {
+	mut c := fixture(path: '/x', headers: 'Cookie: a=1; empty=; spaced = v ; tab\t=\t x \t\r\n')
+	assert c.req.cookie_opt('a') or { panic('a is present') } == '1'
+	assert c.req.cookie_opt('empty') or { panic('empty is present') } == ''
+	assert c.req.cookie_opt('spaced') or { panic('spaced is present') } == 'v'
+	assert c.req.cookie_opt('tab') or { panic('tab is present') } == 'x'
+	assert c.req.cookie_opt('missing') == none
+	assert c.req.cookie('missing') == ''
+}
+
 fn test_path_and_body_cached() {
 	mut c := fixture(path: '/a/b', body: 'hello')
 	assert c.req.path() == '/a/b'

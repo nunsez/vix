@@ -86,26 +86,19 @@ pub fn (mut c Client) clear_cookies() {
 fn (mut c Client) add_jar_cookies(path string) {
 	now := time.now()
 	c.jar = c.jar.filter(it.expires.is_zero() || it.expires >= now)
+	mut explicit := []string{cap: c.cookies.len}
+	for entry in c.cookies {
+		explicit << entry.all_before('=').trim_space()
+	}
 	for cookie in c.jar {
 		if !cookie_path_matches(path, cookie.path) {
 			continue
 		}
-		if c.has_explicit_cookie(cookie.name) {
+		if cookie.name in explicit {
 			continue
 		}
 		c.cookies << '${cookie.name}=${cookie.value}'
 	}
-}
-
-// has_explicit_cookie reports whether a one-request cookie already carries
-// `name`.
-fn (c &Client) has_explicit_cookie(name string) bool {
-	for entry in c.cookies {
-		if entry.all_before('=').trim_space() == name {
-			return true
-		}
-	}
-	return false
 }
 
 // store_response_cookies updates the jar from the response headers. A cookie with

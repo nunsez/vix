@@ -376,12 +376,19 @@ fn cookie_header(name string, value string, opts CookieOpts) string {
 	return sb.str()
 }
 
-// redirect answers with a 302 and a `Location` header, and no body.
-pub fn (mut c Response) redirect(url string) ! {
-	c.status = 302
+// redirect_with answers with `status` and a `Location` header, and no body. The
+// caller chooses the status, so a middleware can preserve the method with a 307
+// or 308 instead of using the 302 of `redirect`.
+pub fn (mut c Response) redirect_with(status int, url string) ! {
+	c.status = status
 	c.body = Text{}
 	c.content_type = ''
 	c.append_header(.location, url)!
+}
+
+// redirect answers with a 302 and a `Location` header, and no body.
+pub fn (mut c Response) redirect(url string) ! {
+	c.redirect_with(302, url)!
 }
 
 // sse answers with a server-sent-events stream: `text/event-stream` and
@@ -501,11 +508,19 @@ fn valid_cookie_attr(value string) bool {
 	return true
 }
 
-// delete_cookie expires a cookie the browser holds under `name` for the whole
-// host, by sending it with an empty value and a negative `Max-Age`. The browser
-// matches a deletion on name, domain and path, so the path is `/`: a cookie set
-// with a `Path` of its own is not covered and needs a `set_cookie` call with the
-// same path.
-pub fn (mut c Response) delete_cookie(name string) ! {
-	c.set_cookie(name, '', path: '/', max_age: -1)!
+// delete_cookie expires a cookie the browser holds under `name`, by sending it
+// with an empty value and a negative `Max-Age`. The browser matches a deletion
+// on name, domain and path, so pass the same `path`, `domain` and `secure`
+// attributes the cookie was set with; the defaults are `path: '/'`, no domain
+// and the other `CookieOpts` defaults. `max_age` is always `-1`, whatever the
+// caller passes.
+pub fn (mut c Response) delete_cookie(name string, opts CookieOpts) ! {
+	c.set_cookie(name, '', CookieOpts{
+		path:      opts.path
+		domain:    opts.domain
+		max_age:   -1
+		secure:    opts.secure
+		http_only: opts.http_only
+		same_site: opts.same_site
+	})!
 }

@@ -9,18 +9,18 @@ import vix.url
 // bytes through a pointer, so they stay private; the pure helpers a caller can
 // share live in `vix.url`.
 
-// key_eq compares a raw, still percent-encoded key against a plain name,
-// decoding %XX on the fly. It allocates nothing. A malformed escape is compared
-// literally, so such a key stays reachable.
+// key_eq_ptr compares `len` raw, still percent-encoded key bytes against a plain
+// name, decoding %XX on the fly. It allocates nothing. A malformed escape is
+// compared literally, so such a key stays reachable.
 @[direct_array_access]
-fn key_eq(raw []u8, name string, plus_is_space bool) bool {
+fn key_eq_ptr(data &u8, len int, name string, plus_is_space bool) bool {
 	mut i := 0
 	mut j := 0
-	for i < raw.len {
-		mut b := raw[i]
-		if b == `%` && i + 2 < raw.len {
-			h := url.hex_val(raw[i + 1])
-			l := url.hex_val(raw[i + 2])
+	for i < len {
+		mut b := unsafe { data[i] }
+		if b == `%` && i + 2 < len {
+			h := url.hex_val(unsafe { data[i + 1] })
+			l := url.hex_val(unsafe { data[i + 2] })
 			if h != 255 && l != 255 {
 				b = h << 4 | l
 				i += 3
@@ -39,6 +39,11 @@ fn key_eq(raw []u8, name string, plus_is_space bool) bool {
 		j++
 	}
 	return j == name.len
+}
+
+// key_eq is the slice form of `key_eq_ptr`.
+fn key_eq(raw []u8, name string, plus_is_space bool) bool {
+	return key_eq_ptr(raw.data, raw.len, name, plus_is_space)
 }
 
 // percent_decode decodes percent escapes and, when `plus_is_space` is set, `+`

@@ -85,8 +85,9 @@ pub fn (mut c Response) delete_header_custom(name string) {
 	mut committed := 0
 	for at < c.headers.len {
 		end := ihttp.header_line_end(c.headers, at)
+		next := if end < c.headers.len { end + 2 } else { c.headers.len }
 		if !ihttp.header_name_matches(c.headers, at, end, name) {
-			line_len := end + 2 - at
+			line_len := next - at
 			if write != at {
 				unsafe {
 					vmemmove(&u8(c.headers.data) + write, &u8(c.headers.data) + at, line_len)
@@ -95,7 +96,7 @@ pub fn (mut c Response) delete_header_custom(name string) {
 			write += line_len
 			committed = carry_mark(write, at, c.committed, committed)
 		}
-		at = end + 2
+		at = next
 	}
 	unsafe {
 		c.headers.len = write
@@ -135,6 +136,12 @@ pub fn (c &Response) header_values(name HeaderName) []string {
 	return header_values(c.headers, name.str())
 }
 
+// header_values_custom is `header_values` for a name `HeaderName` does not
+// spell.
+pub fn (c &Response) header_values_custom(name string) []string {
+	return header_values(c.headers, name)
+}
+
 // header_value returns the first value of `name` in a raw response header block,
 // the bytes `Response.headers` holds, or `''`. A test reads a finished response
 // through this or through `TestResponse.header`.
@@ -153,7 +160,7 @@ pub fn header_values(block []u8, name string) []string {
 		if ihttp.header_name_matches(block, at, end, name) {
 			out << vbytes.trim_space(block[at + name.len + 1..end]).bytestr()
 		}
-		at = end + 2
+		at = if end < block.len { end + 2 } else { block.len }
 	}
 	return out
 }
@@ -224,6 +231,7 @@ fn (mut c Response) replace_header(name string, value string) {
 	mut replace_committed := false
 	for at < c.headers.len {
 		end := ihttp.header_line_end(c.headers, at)
+		next := if end < c.headers.len { end + 2 } else { c.headers.len }
 		if ihttp.header_name_matches(c.headers, at, end, name) {
 			if !found {
 				found = true
@@ -231,7 +239,7 @@ fn (mut c Response) replace_header(name string, value string) {
 				replace_committed = at < c.committed
 			}
 		} else {
-			line_len := end + 2 - at
+			line_len := next - at
 			if write != at {
 				unsafe {
 					vmemmove(&u8(c.headers.data) + write, &u8(c.headers.data) + at, line_len)
@@ -240,7 +248,7 @@ fn (mut c Response) replace_header(name string, value string) {
 			write += line_len
 			committed = carry_mark(write, at, c.committed, committed)
 		}
-		at = end + 2
+		at = next
 	}
 	if !found {
 		write_header_line(mut c.headers, name, value)

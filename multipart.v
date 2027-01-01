@@ -227,6 +227,99 @@ fn multipart_error(message string) IError {
 	return fail(status: 400, code: 'invalid_multipart', message: message)
 }
 
+// MultipartParam is one `; name=value` entry scanned from a media type or a
+// `Content-Disposition` value. The ranges index the scanned bytes, so the caller
+// copies only the values it keeps.
+struct MultipartParam {
+	found       bool
+	name_start  int
+	name_end    int
+	value_start int
+	value_end   int
+	quoted      bool
+	escaped     bool
+}
+
+// MultipartScanner walks the `; name=value` entries of a media type or a
+// `Content-Disposition` value without allocating.
+struct MultipartScanner {
+	value []u8
+mut:
+	pos int
+}
+
+// next scans one parameter. It skips separators and optional whitespace, follows
+// quoted values (including escaped quotes) and advances `pos` past the parameter.
+// The caller keeps its own allocation-free loop over the returned ranges.
+fn (mut s MultipartScanner) next() !MultipartParam {
+	mut i := s.pos
+	for i < s.value.len {
+		for i < s.value.len && (vbytes.is_ows(s.value[i]) || s.value[i] == `;`) {
+			i++
+		}
+		if i >= s.value.len {
+			break
+		}
+		name_start := i
+		for i < s.value.len && s.value[i] != `=` && s.value[i] != `;` {
+			i++
+		}
+		mut name_end := i
+		for name_end > name_start && vbytes.is_ows(s.value[name_end - 1]) {
+			name_end--
+		}
+		if i >= s.value.len || s.value[i] != `=` {
+			continue
+		}
+		i++
+		for i < s.value.len && vbytes.is_ows(s.value[i]) {
+			i++
+		}
+		mut value_start := i
+		mut value_end := i
+		mut quoted := false
+		mut escaped := false
+		if i < s.value.len && s.value[i] == `"` {
+			quoted = true
+			i++
+			value_start = i
+			for i < s.value.len && s.value[i] != `"` {
+				if s.value[i] == `\\` && i + 1 < s.value.len {
+					escaped = true
+					i += 2
+					continue
+				}
+				i++
+			}
+			if i >= s.value.len {
+				return multipart_error('a multipart parameter has an unterminated quote')
+			}
+			value_end = i
+			i++
+		} else {
+			for i < s.value.len && s.value[i] != `;` {
+				i++
+			}
+			value_end = i
+			for value_end > value_start && vbytes.is_ows(s.value[value_end - 1]) {
+				value_end--
+			}
+		}
+		s.pos = i
+		return MultipartParam{
+			found:       true
+			name_start:  name_start
+			name_end:    name_end
+			value_start: value_start
+			value_end:   value_end
+			quoted:      quoted
+			escaped:     escaped
+		}
+	}
+	s.pos = s.value.len
+	return MultipartParam{}
+}
+
 // multipart_boundary extracts the boundary from a `Content-Type` value. The
 // media type must be `multipart/form-data` and the boundary must be present,
 // non-empty, at most 70 bytes and free of control bytes, so a header cannot
@@ -252,52 +345,19 @@ fn multipart_boundary(content_type []u8) !string {
 	if !fold_eq(unsafe { content_type[media_start..media_end] }, 'multipart/form-data') {
 		return multipart_error('the request is not multipart/form-data')
 	}
-	for i < content_type.len {
-		i++ // the ';' that ends the previous entry
-		for i < content_type.len && vbytes.is_ows(content_type[i]) {
-			i++
+	mut scanner := MultipartScanner{
+		value: content_type
+		pos:   i
+	}
+	for scanner.pos < content_type.len {
+		param := scanner.next()!
+		if !param.found {
+			break
 		}
-		name_start := i
-		for i < content_type.len && content_type[i] != `=` && content_type[i] != `;` {
-			i++
-		}
-		mut name_end := i
-		for name_end > name_start && vbytes.is_ows(content_type[name_end - 1]) {
-			name_end--
-		}
-		if i >= content_type.len || content_type[i] != `=` {
+		if !fold_eq(unsafe { content_type[param.name_start..param.name_end] }, 'boundary') {
 			continue
 		}
-		i++
-		for i < content_type.len && vbytes.is_ows(content_type[i]) {
-			i++
-		}
-		mut value_start := i
-		mut value_end := i
-		if i < content_type.len && content_type[i] == `"` {
-			i++
-			value_start = i
-			for i < content_type.len && content_type[i] != `"` {
-				i++
-			}
-			if i >= content_type.len {
-				return multipart_error('the multipart boundary has an unterminated quote')
-			}
-			value_end = i
-			i++
-		} else {
-			for i < content_type.len && content_type[i] != `;` {
-				i++
-			}
-			value_end = i
-			for value_end > value_start && vbytes.is_ows(content_type[value_end - 1]) {
-				value_end--
-			}
-		}
-		if !fold_eq(unsafe { content_type[name_start..name_end] }, 'boundary') {
-			continue
-		}
-		boundary := unsafe { content_type[value_start..value_end] }.bytestr()
+		boundary := unsafe { content_type[param.value_start..param.value_end] }.bytestr()
 		if boundary.len == 0 || boundary.len > 70 {
 			return multipart_error('the multipart boundary has an invalid length')
 		}
@@ -319,7 +379,7 @@ fn multipart_boundary(content_type []u8) !string {
 // closing delimiter or a malformed delimiter line is the same `400`.
 struct MultipartParser {
 mut:
-	reader    BodyReader // unused when `buffered` is set
+	reader    BodyReader // read only when `buffered` is false
 	buf       []u8
 	buffered  bool
 	eof       bool
@@ -334,11 +394,9 @@ mut:
 // views into `data`, so nothing is copied and no temp file is created.
 fn parse_multipart_buffered(data []u8, boundary string, raw &RawRequest) ![]Part {
 	mut p := MultipartParser{
-		// A buffered body never reads, so the reader only needs its required
-		// fields initialized.
 		reader:    BodyReader{
 			stream: io.Reader(unsafe { nil })
-			raw:    unsafe { nil }
+			raw:    raw
 		}
 		buf:       data
 		buffered:  true
@@ -794,64 +852,31 @@ fn multipart_disposition(value []u8) !Disposition {
 		return multipart_error('a multipart part is not form-data')
 	}
 	mut disposition := Disposition{}
-	for i < value.len {
-		i++ // the ';' that ends the previous entry
-		for i < value.len && vbytes.is_ows(value[i]) {
-			i++
+	mut scanner := MultipartScanner{
+		value: value
+		pos:   i
+	}
+	for scanner.pos < value.len {
+		param := scanner.next()!
+		if !param.found {
+			break
 		}
-		name_start := i
-		for i < value.len && value[i] != `=` && value[i] != `;` {
-			i++
-		}
-		mut name_end := i
-		for name_end > name_start && vbytes.is_ows(value[name_end - 1]) {
-			name_end--
-		}
-		if i >= value.len || value[i] != `=` {
+		name := unsafe { value[param.name_start..param.name_end] }
+		is_name := fold_eq(name, 'name')
+		is_file := !is_name && fold_eq(name, 'filename')
+		if !is_name && !is_file {
 			continue
 		}
-		i++
-		for i < value.len && vbytes.is_ows(value[i]) {
-			i++
-		}
-		mut param := ''
-		if i < value.len && value[i] == `"` {
-			i++
-			param_start := i
-			mut escaped := false
-			for i < value.len && value[i] != `"` {
-				if value[i] == `\\` && i + 1 < value.len {
-					escaped = true
-					i += 2
-					continue
-				}
-				i++
-			}
-			if i >= value.len {
-				return multipart_error('a Content-Disposition value has an unterminated quote')
-			}
-			param_end := i
-			i++ // the closing quote
-			param = if escaped {
-				multipart_unescape(unsafe { value[param_start..param_end] })
-			} else {
-				unsafe { value[param_start..param_end] }.bytestr()
-			}
+		mut text := ''
+		if param.quoted && param.escaped {
+			text = multipart_unescape(unsafe { value[param.value_start..param.value_end] })
 		} else {
-			param_start := i
-			for i < value.len && value[i] != `;` {
-				i++
-			}
-			mut param_end := i
-			for param_end > param_start && vbytes.is_ows(value[param_end - 1]) {
-				param_end--
-			}
-			param = unsafe { value[param_start..param_end] }.bytestr()
+			text = unsafe { value[param.value_start..param.value_end] }.bytestr()
 		}
-		if fold_eq(unsafe { value[name_start..name_end] }, 'name') {
-			disposition.name = param
-		} else if fold_eq(unsafe { value[name_start..name_end] }, 'filename') {
-			disposition.file_name = param
+		if is_name {
+			disposition.name = text
+		} else {
+			disposition.file_name = text
 		}
 	}
 	return disposition

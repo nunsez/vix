@@ -199,6 +199,18 @@ fn test_client_ip_without_a_peer_is_none() {
 	assert c.req.client_ip() == none, 'a request that never crossed a socket has no peer'
 }
 
+fn test_an_empty_trusted_proxy_list_clears_the_previous_one() {
+	mut app := new(&IpState{})
+	app.configure(trusted_proxy: ['10.0.0.0/8'])
+	assert app.trusts('10.0.0.5')
+	app.configure(trusted_proxy: []string{})
+	assert !app.trusts('10.0.0.5')
+	app.configure(trusted_proxy: ['not-a-cidr'])
+	assert app.trusted_err != ''
+	app.configure(trusted_proxy: []string{})
+	assert app.trusted_err == '', 'an explicit empty list must clear the previous error'
+}
+
 fn test_a_malformed_trusted_proxy_fails_run() {
 	mut app := new(&IpState{})
 	app.configure(trusted_proxy: ['10.0.0.0/8', 'not-a-cidr'])

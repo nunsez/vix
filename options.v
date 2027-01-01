@@ -52,7 +52,8 @@ const max_workers = 4096
 // a decision about the deployment, not a per-host setting, and a typo in an
 // environment variable would silently trust the wrong network. A malformed entry
 // fails `App.run`, and a later `configure` replaces the list instead of adding to
-// it.
+// it. The field is optional: leaving it `none` preserves the current list, while
+// an explicit empty slice clears it.
 //
 // `body_buffer_max` caps a GC-retained `Bytes` body buffer: after the response is
 // serialized, a worker drops the buffer when its capacity is above the limit, so
@@ -73,7 +74,7 @@ pub mut:
 	shutdown_timeout time.Duration
 	limits           Limits
 	multipart        MultipartOpts
-	trusted_proxy    []string
+	trusted_proxy    ?[]string
 	body_buffer_max  int
 }
 
@@ -121,6 +122,9 @@ fn (o Options) from_lookup(lookup fn (key string) string) !Options {
 	}
 	if out.workers > max_workers {
 		return vix_error('Options.workers must not exceed ${max_workers}, got ${out.workers}')
+	}
+	if out.shutdown_timeout < 0 {
+		return vix_error('Options.shutdown_timeout must not be negative, got ${out.shutdown_timeout}')
 	}
 	if out.body_buffer_max < 0 {
 		return vix_error('Options.body_buffer_max must not be negative, got ${out.body_buffer_max}')

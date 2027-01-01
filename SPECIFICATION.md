@@ -308,7 +308,6 @@ Historical ids referenced by older notes: `D33/D35 → D270/D273`, `D54 → D227
 | D152 | The serializer lives in `adapter/kit` and is shared by every transport. |
 | D153 | `url.local_path` is the redirect guard, re-exported as `vix.safe_return_to`. |
 | D154 | `Request.target()` returns the raw origin-form target: the path and, when non-empty, `?` plus the query. |
-| D155 | `Response.delete_cookie(name)` expires a host-wide cookie under `path: '/'`. |
 | D156 | The test client can seed the cookie jar (`Client.set_cookie`), which turns the jar on. |
 | D158 | The route table is a read-only snapshot of the registration and carries the method. |
 | D159 | A dev error page shows the request identity and the near patterns of a 404, and says there is no stack trace. |
@@ -322,7 +321,6 @@ Historical ids referenced by older notes: `D33/D35 → D270/D273`, `D54 → D227
 | D169 | `Request.form_value` is the single-field fast path: a urlencoded body is scanned in place and only the matched value is copied; `FormValue{value ?string}` keeps absent (`none`) and empty (`some('')`) apart. |
 | D170 | `plugin/` holds optional features that are neither a `vix.Middleware` nor a `vix.Server`: hub protocols and the static mount. `middleware/` and `adapter/` stay interface-specific; a root submodule is a standalone library. |
 | D171 | A typed accessor answers a missing, empty or malformed client value with a 400 (`invalid_query`, `invalid_path`, `invalid_form`), not a 500. |
-| D172 | `Options.trusted_proxy` is a CIDR list compiled once by `configure`; a peer outside it is the client and its forwarding headers are ignored. A malformed entry fails `run` and leaves the list empty until then. |
 | D173 | `Request.client_ip()` answers the peer, the first untrusted hop of the forwarded chain, `X-Real-IP`, or `none` when the request has no peer at all. |
 | D175 | Both event-stream helpers write `X-Accel-Buffering: no`, and a caller that supplies the header itself is refused. |
 | D177 | A transport fills `RawRequest.remote_addr` whenever the peer is cheap to obtain — once per connection — and asks the kernel per request only on demand (`Options.trusted_proxy`). |
@@ -405,6 +403,10 @@ Historical ids referenced by older notes: `D33/D35 → D270/D273`, `D54 → D227
 | D280 | vix is a thin HTTP framework. The core holds generic request/response, routing, middleware, errors and lifecycle; transports live in `socket_server`, `http1` and `http2`; `plugin/` holds optional protocols and schema-driven features without application policy; `middleware/` holds request/response layers; a root submodule is a standalone library over vix; `examples/` holds application recipes. A new capability enters core or `plugin/` only with a named consumer, no domain policy and a fit with the existing seams; otherwise it stays an example or a separate library. Channels, presence and rooms are application recipes shown in `examples/chat`; jobs is a separate library over `vix.pool`. |
 | D281 | `ROADMAP.md` is retired. Release history lives in `CHANGELOG.md`, decisions and measured facts in `SPECIFICATION.md`, and the gate and process in `CONTRIBUTING.md`. Deferred roadmap items are not planned: route generators, template helpers, partial hijack, a job queue in vix, channels/presence, `Pool.pending`, the `nethttp` adapter, per-route body limits and router-memory work; R9 remains the known M:N risk. |
 | D282 | Superseded decisions and obsolete measurements are pruned from this document instead of keeping marker rows; retained ids stay stable and are never reused. Removed rows remain in git history, and historical ids cited by older notes are mapped at the top of sections 1.2 and 2. A new decision is a new row. |
+| D283 | `Response.delete_cookie(name, opts CookieOpts)` expires a cookie with an empty value and `Max-Age=-1`, taking `path`, `domain`, `secure`, `http_only` and `same_site` from the options so a deletion matches the cookie's attributes; `Request.cookie_opt(name) ?string` keeps an absent cookie (`none`) apart from an empty value (`some('')`), and `Response.header_values_custom(name)` is the string-name form of `header_values`. |
+| D284 | `Options.trusted_proxy` is `?[]string`: `none` preserves the configured list, an explicit empty slice clears it and a malformed entry still fails `run`; `Options.from_lookup` also rejects a negative `shutdown_timeout` written in code, not only one read from the environment. |
+| D285 | `Response.redirect_with(status, url)` builds a redirect with a caller-chosen status and no body, with `redirect` delegating to it; `App.use` returns `&App` and `App.routes` returns `!&App`, so application setup chains like the other builders. |
+| D286 | Correctness fixes: signed session cookie fields are validated as base64url before decoding, response header rewrites stay inside a malformed `headers` block without CRLF, `find_cookie` trims spaces and tabs around names, the multipart and urlencoded key scans share one scanner, and `http1` reuses `vix.header_values` and `vix.url.local_path` instead of private copies. |
 
 ---
 

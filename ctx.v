@@ -295,11 +295,18 @@ fn (c &Request) query_raw(name string) ?[]u8 {
 	return raw
 }
 
+// query_parse_raw returns the raw query value, or the error a missing or empty
+// parameter is answered with.
+fn (c &Request) query_parse_raw(name string) ![]u8 {
+	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	return raw
+}
+
 // query_i32 parses a query parameter strictly as a 32-bit integer without
 // decoding or copying the value first. A missing, empty or malformed value is a
 // `400 invalid_query`; it is never a silent zero.
 pub fn (c &Request) query_i32(name string) !i32 {
-	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	raw := c.query_parse_raw(name)!
 	return i32(parse_int_bytes(raw.data, raw.len, 32, true, true) or {
 		return invalid_param('query', name, 'an integer')
 	})
@@ -309,7 +316,7 @@ pub fn (c &Request) query_i32(name string) !i32 {
 // decoding or copying the value first. A missing, empty or malformed value is a
 // `400 invalid_query`.
 pub fn (c &Request) query_i64(name string) !i64 {
-	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	raw := c.query_parse_raw(name)!
 	return parse_int_bytes(raw.data, raw.len, 64, true, true) or {
 		return invalid_param('query', name, 'a 64-bit integer')
 	}
@@ -371,7 +378,7 @@ pub fn (c &Request) param(name string) string {
 // without decoding or copying the value first. A missing, empty or malformed
 // value is a `400 invalid_query`.
 pub fn (c &Request) query_u32(name string) !u32 {
-	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	raw := c.query_parse_raw(name)!
 	return u32(parse_uint_bytes(raw.data, raw.len, 32, true, true) or {
 		return invalid_param('query', name, 'an unsigned integer')
 	})
@@ -381,7 +388,7 @@ pub fn (c &Request) query_u32(name string) !u32 {
 // without decoding or copying the value first. A missing, empty or malformed
 // value is a `400 invalid_query`.
 pub fn (c &Request) query_u64(name string) !u64 {
-	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	raw := c.query_parse_raw(name)!
 	return parse_uint_bytes(raw.data, raw.len, 64, true, true) or {
 		return invalid_param('query', name, 'a 64-bit unsigned integer')
 	}
@@ -391,7 +398,7 @@ pub fn (c &Request) query_u64(name string) !u64 {
 // decoding or copying the value first. A missing, empty or malformed value is a
 // `400 invalid_query`.
 pub fn (c &Request) query_f32(name string) !f32 {
-	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	raw := c.query_parse_raw(name)!
 	return f32(parse_float_bytes(raw.data, raw.len, 32, true, true) or {
 		return invalid_param('query', name, 'a number')
 	})
@@ -401,7 +408,7 @@ pub fn (c &Request) query_f32(name string) !f32 {
 // decoding or copying the value first. A missing, empty or malformed value is a
 // `400 invalid_query`.
 pub fn (c &Request) query_f64(name string) !f64 {
-	raw := c.query_raw(name) or { return missing_param_error('query', name) }
+	raw := c.query_parse_raw(name)!
 	return parse_float_bytes(raw.data, raw.len, 64, true, true) or {
 		return invalid_param('query', name, 'a number')
 	}
@@ -418,14 +425,21 @@ fn (c &Request) param_raw(name string) ?string {
 	return none
 }
 
-// param_i32 parses a path parameter strictly as a 32-bit integer without
-// decoding or copying the value first. A missing, empty or malformed value is a
-// `400 invalid_path`; it is never a silent zero.
-pub fn (c &Request) param_i32(name string) !i32 {
+// param_value returns the raw path value, or the error a missing or empty
+// parameter is answered with.
+fn (c &Request) param_value(name string) !string {
 	raw := c.param_raw(name) or { return missing_param_error('path', name) }
 	if raw.len == 0 {
 		return missing_param_error('path', name)
 	}
+	return raw
+}
+
+// param_i32 parses a path parameter strictly as a 32-bit integer without
+// decoding or copying the value first. A missing, empty or malformed value is a
+// `400 invalid_path`; it is never a silent zero.
+pub fn (c &Request) param_i32(name string) !i32 {
+	raw := c.param_value(name)!
 	return i32(parse_int_bytes(raw.str, raw.len, 32, true, false) or {
 		return invalid_param('path', name, 'an integer')
 	})
@@ -435,10 +449,7 @@ pub fn (c &Request) param_i32(name string) !i32 {
 // decoding or copying the value first. A missing, empty or malformed value is a
 // `400 invalid_path`.
 pub fn (c &Request) param_i64(name string) !i64 {
-	raw := c.param_raw(name) or { return missing_param_error('path', name) }
-	if raw.len == 0 {
-		return missing_param_error('path', name)
-	}
+	raw := c.param_value(name)!
 	return parse_int_bytes(raw.str, raw.len, 64, true, false) or {
 		return invalid_param('path', name, 'a 64-bit integer')
 	}
@@ -448,10 +459,7 @@ pub fn (c &Request) param_i64(name string) !i64 {
 // without decoding or copying the value first. A missing, empty or malformed
 // value is a `400 invalid_path`.
 pub fn (c &Request) param_u32(name string) !u32 {
-	raw := c.param_raw(name) or { return missing_param_error('path', name) }
-	if raw.len == 0 {
-		return missing_param_error('path', name)
-	}
+	raw := c.param_value(name)!
 	return u32(parse_uint_bytes(raw.str, raw.len, 32, true, false) or {
 		return invalid_param('path', name, 'an unsigned integer')
 	})
@@ -461,10 +469,7 @@ pub fn (c &Request) param_u32(name string) !u32 {
 // without decoding or copying the value first. A missing, empty or malformed
 // value is a `400 invalid_path`.
 pub fn (c &Request) param_u64(name string) !u64 {
-	raw := c.param_raw(name) or { return missing_param_error('path', name) }
-	if raw.len == 0 {
-		return missing_param_error('path', name)
-	}
+	raw := c.param_value(name)!
 	return parse_uint_bytes(raw.str, raw.len, 64, true, false) or {
 		return invalid_param('path', name, 'a 64-bit unsigned integer')
 	}
@@ -474,10 +479,7 @@ pub fn (c &Request) param_u64(name string) !u64 {
 // decoding or copying the value first. A missing, empty or malformed value is a
 // `400 invalid_path`.
 pub fn (c &Request) param_f32(name string) !f32 {
-	raw := c.param_raw(name) or { return missing_param_error('path', name) }
-	if raw.len == 0 {
-		return missing_param_error('path', name)
-	}
+	raw := c.param_value(name)!
 	return f32(parse_float_bytes(raw.str, raw.len, 32, true, false) or {
 		return invalid_param('path', name, 'a number')
 	})
@@ -487,10 +489,7 @@ pub fn (c &Request) param_f32(name string) !f32 {
 // decoding or copying the value first. A missing, empty or malformed value is a
 // `400 invalid_path`.
 pub fn (c &Request) param_f64(name string) !f64 {
-	raw := c.param_raw(name) or { return missing_param_error('path', name) }
-	if raw.len == 0 {
-		return missing_param_error('path', name)
-	}
+	raw := c.param_value(name)!
 	return parse_float_bytes(raw.str, raw.len, 64, true, false) or {
 		return invalid_param('path', name, 'a number')
 	}
@@ -528,16 +527,26 @@ pub fn (mut c Request) header_custom(name string) string {
 // headers returns the full request header list, materialized on the first call
 // and reused afterwards. It is the only accessor that fills the backing slice;
 // until it runs, `header_custom` borrows a single value from the raw block.
-// Keys and values are copied, so the result outlives the request buffer.
+// Keys and values are copied, so the result does not alias the raw request
+// buffer; `reset` clears the list before the next request.
 pub fn (mut c Request) headers() []HeaderKV {
 	c.materialize_headers()
 	return c.headers
 }
 
 // cookie returns the value of a request cookie, or `''` when the cookie is
-// absent. Cookie values are not percent-decoded.
+// absent. Cookie values are not percent-decoded. Use `cookie_opt` when an
+// absent cookie and a cookie with an empty value must be told apart.
 pub fn (mut c Request) cookie(name string) string {
-	return find_cookie(c.header(.cookie), name) or { '' }
+	return c.cookie_opt(name) or { '' }
+}
+
+// cookie_opt returns the value of a request cookie, or `none` when the cookie is
+// absent. A cookie with an empty value is `some('')`. Cookie values are not
+// percent-decoded.
+pub fn (mut c Request) cookie_opt(name string) ?string {
+	value := find_cookie(c.header(.cookie), name) or { return none }
+	return value
 }
 
 // path returns the request path, copied once per request and cached. A context

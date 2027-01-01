@@ -45,6 +45,9 @@ fn cookie_fixture() !&vix.App {
 		r.get('/admin/echo', fn (mut c vix.Ctx) ! {
 			c.resp.text('${c.req.cookie('sid')}|${c.req.cookie('admin')}')
 		})!
+		r.get('/admin/cookie-header', fn (mut c vix.Ctx) ! {
+			c.resp.text(c.req.header(.cookie))
+		})!
 		r.get('/sub/set-default-path', fn (mut c vix.Ctx) ! {
 			c.resp.append_header(.set_cookie, 'dp=1')!
 			c.resp.text('set')
@@ -126,6 +129,15 @@ fn test_the_cookie_jar_uses_the_default_path() {
 	c.get('/sub/set-default-path')
 	assert c.get('/sub/echo').text() == '1'
 	assert c.get('/echo').text() == '|||||'
+}
+
+fn test_the_cookie_jar_keeps_same_name_cookies_for_different_paths() {
+	mut c := new(cookie_fixture()!)
+	c.set_cookie('sid', 'root', path: '/')
+	c.set_cookie('sid', 'admin', path: '/admin')
+	header := c.get('/admin/cookie-header').text()
+	assert header.contains('sid=root'), header
+	assert header.contains('sid=admin'), header
 }
 
 fn test_an_explicit_cookie_overrides_the_jar_for_one_request() {

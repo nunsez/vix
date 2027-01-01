@@ -208,6 +208,21 @@ fn test_a_revoked_cookie_with_a_non_canonical_signature_does_not_load() {
 	assert client.get('/me').text() == 'anonymous', 'a rotation of a re-spelled cookie must retire the canonical signature'
 }
 
+fn test_a_cookie_part_with_bytes_outside_base64url_is_rejected() {
+	mut clock := &Clock{}
+	store := cookie_store(clock, time.hour)!
+	bad := ['v1.AAAA.!!!!', 'v1.AAAA.\xff', 'v1.AAAA.A===', 'v1.AAAA.A', 'v1.AAAA.']
+	for raw in bad {
+		store.load(raw) or {
+			assert err.msg().contains('cookie part') || err.msg().contains('base64url'), 'cookie "${raw}": ${err.msg()}'
+			continue
+		}
+		assert false, 'cookie "${raw}" must not load'
+	}
+	// Revoking a malformed cookie is ignored instead of indexing the decoder.
+	store.save('v1.AAAA.\xff', []Entry{}, true)!
+}
+
 fn test_a_logged_out_cookie_no_longer_loads() {
 	mut clock := &Clock{}
 	store := cookie_store(clock, time.hour)!

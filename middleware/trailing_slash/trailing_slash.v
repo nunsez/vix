@@ -1,6 +1,7 @@
 module trailing_slash
 
 import vix
+import vix.url
 
 // TrailingSlashMode selects the canonical form the middleware redirects to.
 pub enum TrailingSlashMode {
@@ -49,7 +50,7 @@ pub fn new(opts TrailingSlashOpts) vix.Middleware {
 	return vix.middleware(fn [mode, status] (next vix.Handler) vix.Handler {
 		return fn [mode, status, next] (mut c vix.Ctx) ! {
 			path := c.req.path()
-			if path.len > 1 && is_origin_form(path) {
+			if path.len > 1 && url.local_path(path) != none {
 				match mode {
 					.remove {
 						mut end := path.len
@@ -74,31 +75,10 @@ pub fn new(opts TrailingSlashOpts) vix.Middleware {
 	})
 }
 
-// is_origin_form reports whether `path` can be copied into a `Location` without
-// turning into a network-path reference or a backslash-normalized authority: it
-// starts with one `/`, not two, and contains no control byte or backslash.
-fn is_origin_form(path string) bool {
-	if path == '' || path[0] != `/` {
-		return false
-	}
-	if path.len > 1 && path[1] == `/` {
-		return false
-	}
-	for ch in path {
-		if ch < 0x20 || ch == 0x7f || ch == `\\` {
-			return false
-		}
-	}
-	return true
-}
-
 // redirect answers with the configured status and a `Location` carrying `target`
 // and the raw query string, and no body.
 fn redirect(mut c vix.Ctx, status int, target string) ! {
 	query := c.req.query_string()
 	location := if query != '' { '${target}?${query}' } else { target }
-	c.resp.status = status
-	c.resp.body = vix.Text{}
-	c.resp.content_type = ''
-	c.resp.append_header(.location, location)!
+	c.resp.redirect_with(status, location)!
 }

@@ -31,6 +31,24 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 - **Standard headers in `HeaderName`.** Adds `retry_after` and the standard security headers
   `content_security_policy`, `permissions_policy`, `referrer_policy`,
   `strict_transport_security`, `x_content_type_options` and `x_frame_options`.
+- **Cookie and header helpers.** `Response.delete_cookie` accepts `CookieOpts` so a deletion
+  carries the cookie's `path`, `domain`, `secure`, `http_only` and `same_site`; `Request.cookie_opt`
+  distinguishes an absent cookie from an empty one; `Response.header_values_custom` and
+  `Response.redirect_with` round out the response API; `App.use` and `App.routes` return the app
+  for chaining (D283, D285).
+
+### Changed
+
+- **`Options.trusted_proxy` is optional.** Leaving it unset preserves the configured list, while
+  an explicit empty slice clears it; `Options.from_lookup` now also rejects a negative
+  `shutdown_timeout` set in code (D284).
+
+### Fixed
+
+- **Malformed cookie and header inputs are rejected safely.** Signed session cookie fields are
+  checked as base64url before decoding, response header rewrites stay in bounds for a malformed
+  header block, `find_cookie` trims tabs as well as spaces, and the test client keeps same-name
+  cookies on different paths (D286).
 
 ### Removed
 

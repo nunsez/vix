@@ -13,9 +13,9 @@ const drain_poll_interval = 1 * time.millisecond
 
 // App is one application: the router, the pointer to the user's own struct, the
 // closure that keeps that struct reachable, the deployment settings, the request
-// limits and the error hooks. It must be created with `new`; `listen` and
-// `configure` set the settings, `error_handler`, `on_status` and `on_panic` set
-// the hooks, and `run` serves the application through a server adapter.
+// limits and the error hooks. It must be created with `new`; `configure` sets
+// the settings, `error_handler`, `on_status` and `on_panic` set the hooks, and
+// `run` serves the application through a server adapter.
 @[heap]
 pub struct App {
 mut:
@@ -153,7 +153,8 @@ fn (a &App) check_open(what string) {
 //			workers.submit(fn [db, id] () ! {
 //				db.send_welcome(id)!
 //			}) or { return fail(status: 503, code: 'busy') }
-//			c.resp.status(202).text('queued')
+//			c.resp.status(202)
+//			c.resp.text('queued')
 //		})!
 //	})!
 //
@@ -215,9 +216,12 @@ fn (mut a App) validate_services() ! {
 //	app.routes(fn [users] (mut r vix.Router) ! {
 //		r.get('/users', users.index)!
 //	})!
-pub fn (mut a App) routes(f fn (mut r Router) !) ! {
+//
+// It returns the app, so registration can be chained.
+pub fn (mut a App) routes(f fn (mut r Router) !) !&App {
 	a.check_open('App.routes')
 	f(mut a.router)!
+	return a
 }
 
 // use adds `mw` to the global chain, which wraps the whole dispatch: every request
@@ -228,11 +232,12 @@ pub fn (mut a App) routes(f fn (mut r Router) !) ! {
 // order of the calls is the nesting order: the first is the outermost.
 //
 // A `Router` alone has no dispatcher, so global middleware is registered on the
-// `App` and not on a `Router`.
-pub fn (mut a App) use(mw Middleware) {
+// `App` and not on a `Router`. It returns the app, so calls can be chained.
+pub fn (mut a App) use(mw Middleware) &App {
 	a.check_open('App.use')
 	a.global << mw(a)
 	a.compose_chain()
+	return a
 }
 
 // compose_chain builds the global chain: the core recover frame, the per-request
@@ -306,8 +311,9 @@ pub fn (a &App) url_for[T](name T, params map[string]string) !string {
 // configure sets deployment settings in code and returns the app, so the
 // bootstrap reads top to bottom. A field left at its unset value — an empty
 // address, no base URL, no worker count, no timeout, `none` for `env`, a zero
-// limit — is ignored, so `configure` and `listen` can be called in either order
-// and several `configure` calls accumulate.
+// limit — is ignored, so `configure` can be called several times and the calls
+// accumulate. `trusted_proxy` is optional: leaving it unset preserves the list,
+// while an explicit empty slice clears it.
 // Whatever is still unset when `run` starts is taken from the environment, and a
 // value written here always wins over it.
 //
@@ -350,16 +356,16 @@ pub fn (mut a App) configure(opts Options) &App {
 		temp_dir:         temp_dir
 	}
 	a.multipart = a.opts.multipart.resolved()
-	if opts.trusted_proxy.len > 0 {
-		a.opts.trusted_proxy = opts.trusted_proxy.clone()
-		nets := parse_trusted(a.opts.trusted_proxy) or {
+	if proxy := opts.trusted_proxy {
+		a.opts.trusted_proxy = proxy.clone()
+		nets := parse_trusted(proxy) or {
 			a.trusted_err = err.msg()
 			[]TrustedNet{}
 		}
 		a.trusted = nets
 		// parse_trusted answers one network per entry, so a shorter list is the
 		// failure the or-block already recorded.
-		if nets.len == a.opts.trusted_proxy.len {
+		if nets.len == proxy.len {
 			a.trusted_err = ''
 		}
 	}

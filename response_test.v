@@ -145,6 +145,10 @@ fn test_ctx_redirect_sets_status_and_location() {
 	assert r.status == 302
 	assert header_value(c.resp.headers, 'Location') == '/login'
 	assert body_text(r) == ''
+	mut c2 := Ctx{}
+	c2.resp.redirect_with(308, '/docs')!
+	assert c2.resp.status == 308
+	assert header_value(c2.resp.headers, 'Location') == '/docs'
 }
 
 fn test_no_content_method() {
@@ -295,6 +299,7 @@ fn test_resp_header_values_returns_every_value_in_order() {
 	c.resp.append_header(.set_cookie, 'a=1')!
 	c.resp.append_header(.set_cookie, 'b=2')!
 	assert c.resp.header_values(.set_cookie) == ['a=1', 'b=2']
+	assert c.resp.header_values_custom('set-cookie') == ['a=1', 'b=2']
 	assert c.resp.header(.set_cookie) == 'a=1', 'the single-value reader returns the first'
 }
 
@@ -576,6 +581,34 @@ fn test_delete_cookie_appends_beside_a_set() {
 		'new=x; Path=/; SameSite=Lax; HttpOnly',
 		'old=; Path=/; Max-Age=-1; SameSite=Lax; HttpOnly',
 	]
+}
+
+fn test_delete_cookie_uses_the_cookie_attributes() {
+	mut c := Ctx{}
+	c.resp.delete_cookie('sid',
+		path:      '/admin'
+		domain:    'example.com'
+		secure:    true
+		same_site: .none
+		http_only: false
+		max_age:   60
+	)!
+	assert c.resp.header_values(.set_cookie) == [
+		'sid=; Path=/admin; Domain=example.com; Max-Age=-1; SameSite=None; Secure',
+	]
+}
+
+fn test_header_rewrites_handle_a_block_without_crlf() {
+	mut c := Ctx{}
+	c.resp.headers = 'X-A: 1\r\nX-B: 2'.bytes()
+	c.resp.delete_header_custom('X-B')
+	assert c.resp.headers == 'X-A: 1\r\n'.bytes()
+	c.resp.headers = 'X-A: 1\r\nX-B: 2'.bytes()
+	c.resp.set_header_custom('X-B', '3')!
+	assert c.resp.headers == 'X-A: 1\r\nX-B: 3\r\n'.bytes()
+	c.resp.headers = 'X-A: 1'.bytes()
+	c.resp.delete_header_custom('X-A')
+	assert c.resp.headers.len == 0
 }
 
 fn test_bytes_view_borrows_the_body_and_resets() {

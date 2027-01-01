@@ -120,6 +120,16 @@ fn test_a_malformed_variable_is_an_error() {
 	}
 }
 
+fn test_a_negative_shutdown_timeout_in_code_is_an_error() {
+	if got := Options{
+		shutdown_timeout: -time.second
+	}.from_lookup(vars_lookup({})) {
+		assert false, 'expected an error for a negative shutdown_timeout, got ${got}'
+	} else {
+		assert err.msg().contains('shutdown_timeout'), 'got "${err.msg()}"'
+	}
+}
+
 fn test_body_buffer_max_defaults_and_is_validated() {
 	assert Options{}.body_buffer_limit() == default_body_buffer_max
 	got := Options{

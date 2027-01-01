@@ -5,37 +5,10 @@ import hub
 import vix
 import vix.socket_server
 
-// header_values returns every value of the header `name` in a raw HTTP/1 header
-// block, in wire order. The parser has already validated the block shape.
-fn header_values(headers []u8, name string) []string {
-	mut out := []string{}
-	mut at := 0
-	for at < headers.len {
-		mut end := at
-		for end < headers.len && headers[end] != `\n` {
-			end++
-		}
-		mut line_end := end
-		if line_end > at && headers[line_end - 1] == `\r` {
-			line_end--
-		}
-		if line_end > at {
-			line := headers[at..line_end].bytestr()
-			if colon := line.index(':') {
-				if colon > 0 && strings.equal_fold(line[..colon].trim_space(), name) {
-					out << line[colon + 1..].trim_space()
-				}
-			}
-		}
-		at = if end < headers.len { end + 1 } else { headers.len }
-	}
-	return out
-}
-
 // header_tokens reports whether any value of `name` contains `token` as a
 // comma-separated, case-insensitive token.
 fn header_tokens(headers []u8, name string, token string) bool {
-	for value in header_values(headers, name) {
+	for value in vix.header_values(headers, name) {
 		for part in value.split(',') {
 			if strings.equal_fold(part.trim_space(), token) {
 				return true
@@ -69,7 +42,7 @@ fn (mut s Conn) try_h2c(mut c socket_server.Connection, mut h hub.Hub, consumed 
 		))
 		return true
 	}
-	settings_values := header_values(headers, 'http2-settings')
+	settings_values := vix.header_values(headers, 'http2-settings')
 	if settings_values.len != 1 {
 		s.error(mut c, mut h, vix.fail(
 			status:  400

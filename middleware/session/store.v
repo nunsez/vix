@@ -127,6 +127,46 @@ pub fn CookieStore.new(opts CookieStoreOpts) !CookieStore {
 	}
 }
 
+// decode_cookie_part validates one base64url field before decoding it. The
+// decoder indexes a fixed table by the input byte, so an unchecked byte above
+// 0x7f would read past it; rejecting anything outside the base64url alphabet
+// (and trailing padding) keeps the decoder on its table and makes malformed
+// cookies a plain error.
+fn decode_cookie_part(part string) ![]u8 {
+	if part == '' {
+		return error('session: cookie part is empty')
+	}
+	mut pad := 0
+	for b in part.bytes() {
+		if b == `=` {
+			pad++
+			if pad > 2 {
+				return error('session: cookie part has invalid base64url padding')
+			}
+			continue
+		}
+		if pad > 0 {
+			return error('session: cookie part has invalid base64url padding')
+		}
+		if !is_base64url_byte(b) {
+			return error('session: cookie part is not base64url')
+		}
+	}
+	if part.len % 4 == 1 {
+		return error('session: cookie part has invalid base64url length')
+	}
+	if pad > 0 && part.len % 4 != 0 {
+		return error('session: cookie part has invalid base64url padding')
+	}
+	return base64.url_decode(part)
+}
+
+// is_base64url_byte reports whether b is in the unpadded URL-safe base64 alphabet.
+fn is_base64url_byte(b u8) bool {
+	return (b >= `A` && b <= `Z`) || (b >= `a` && b <= `z`) || (b >= `0` && b <= `9`)
+		|| b == `-` || b == `_`
+}
+
 // load verifies the signature, decodes the payload and rejects an expired session.
 // Every failure is an error, and the middleware answers all of them the same way: a
 // new session.
@@ -136,14 +176,15 @@ fn (s &CookieStore) load(raw string) ![]Entry {
 		return error('session: not a v1 cookie')
 	}
 	body := '${parts[0]}.${parts[1]}'
-	signature := base64.url_decode(parts[2])
+	signature := decode_cookie_part(parts[2])!
 	if !s.verifies(signature, body) {
 		return error('session: cookie signature does not verify')
 	}
 	if s.is_revoked(signature) {
 		return error('session: cookie was rotated')
 	}
-	payload := json2.decode[CookiePayload](base64.url_decode_str(parts[1]))!
+	payload_bytes := decode_cookie_part(parts[1])!
+	payload := json2.decode[CookiePayload](payload_bytes.bytestr())!
 	if s.now() - payload.iat > s.ttl {
 		return error('session: cookie expired')
 	}
@@ -223,11 +264,12 @@ fn (s &CookieStore) revoke(previous string) {
 		return
 	}
 	body := '${parts[0]}.${parts[1]}'
-	signature := base64.url_decode(parts[2])
+	signature := decode_cookie_part(parts[2]) or { return }
 	if !s.verifies(signature, body) {
 		return
 	}
-	payload := json2.decode[CookiePayload](base64.url_decode_str(parts[1])) or { return }
+	payload_bytes := decode_cookie_part(parts[1]) or { return }
+	payload := json2.decode[CookiePayload](payload_bytes.bytestr()) or { return }
 	expiry := payload.iat + s.ttl
 	if expiry <= s.now() {
 		return

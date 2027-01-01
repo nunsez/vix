@@ -1,7 +1,6 @@
 module vix
 
 import vix.internal.http as ihttp
-import vix.url
 
 // FormField is one plain field of a parsed form: the name the client sent and its
 // decoded value. Fields keep wire order, so a form that repeats a name is read in
@@ -144,13 +143,20 @@ pub fn (mut c Request) form_str(name string) !string {
 	return value
 }
 
-// form_i32 parses one field strictly as a 32-bit integer. A missing, empty or
-// malformed value is a `400 invalid_form`; it is never a silent zero.
-pub fn (mut c Request) form_i32(name string) !i32 {
+// form_required returns a non-empty field value, or the error a missing or empty
+// field is answered with.
+fn (mut c Request) form_required(name string) !string {
 	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
 	if value == '' {
 		return missing_param_error('form', name)
 	}
+	return value
+}
+
+// form_i32 parses one field strictly as a 32-bit integer. A missing, empty or
+// malformed value is a `400 invalid_form`; it is never a silent zero.
+pub fn (mut c Request) form_i32(name string) !i32 {
+	value := c.form_required(name)!
 	return i32(parse_int_bytes(value.str, value.len, 32, false, false) or {
 		return invalid_param('form', name, 'an integer')
 	})
@@ -159,10 +165,7 @@ pub fn (mut c Request) form_i32(name string) !i32 {
 // form_i64 parses one field strictly as a 64-bit integer. A missing, empty or
 // malformed value is a `400 invalid_form`.
 pub fn (mut c Request) form_i64(name string) !i64 {
-	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
-	if value == '' {
-		return missing_param_error('form', name)
-	}
+	value := c.form_required(name)!
 	return parse_int_bytes(value.str, value.len, 64, false, false) or {
 		return invalid_param('form', name, 'a 64-bit integer')
 	}
@@ -171,10 +174,7 @@ pub fn (mut c Request) form_i64(name string) !i64 {
 // form_u32 parses one field strictly as a 32-bit unsigned integer. A missing,
 // empty or malformed value is a `400 invalid_form`.
 pub fn (mut c Request) form_u32(name string) !u32 {
-	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
-	if value == '' {
-		return missing_param_error('form', name)
-	}
+	value := c.form_required(name)!
 	return u32(parse_uint_bytes(value.str, value.len, 32, false, false) or {
 		return invalid_param('form', name, 'an unsigned integer')
 	})
@@ -183,10 +183,7 @@ pub fn (mut c Request) form_u32(name string) !u32 {
 // form_u64 parses one field strictly as a 64-bit unsigned integer. A missing,
 // empty or malformed value is a `400 invalid_form`.
 pub fn (mut c Request) form_u64(name string) !u64 {
-	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
-	if value == '' {
-		return missing_param_error('form', name)
-	}
+	value := c.form_required(name)!
 	return parse_uint_bytes(value.str, value.len, 64, false, false) or {
 		return invalid_param('form', name, 'a 64-bit unsigned integer')
 	}
@@ -195,10 +192,7 @@ pub fn (mut c Request) form_u64(name string) !u64 {
 // form_f32 parses one field strictly as a 32-bit float. A missing, empty or
 // malformed value is a `400 invalid_form`.
 pub fn (mut c Request) form_f32(name string) !f32 {
-	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
-	if value == '' {
-		return missing_param_error('form', name)
-	}
+	value := c.form_required(name)!
 	return f32(parse_float_bytes(value.str, value.len, 32, false, false) or {
 		return invalid_param('form', name, 'a number')
 	})
@@ -207,10 +201,7 @@ pub fn (mut c Request) form_f32(name string) !f32 {
 // form_f64 parses one field strictly as a 64-bit float. A missing, empty or
 // malformed value is a `400 invalid_form`.
 pub fn (mut c Request) form_f64(name string) !f64 {
-	value := c.form_value(name)!.value or { return missing_param_error('form', name) }
-	if value == '' {
-		return missing_param_error('form', name)
-	}
+	value := c.form_required(name)!
 	return parse_float_bytes(value.str, value.len, 64, false, false) or {
 		return invalid_param('form', name, 'a number')
 	}
@@ -246,33 +237,11 @@ fn find_form_value(body string, name string) ?string {
 // form_name_matches compares one still-encoded urlencoded key with a plain name,
 // decoding `%XX` and `+` on the fly. A malformed escape is compared literally, the
 // same rule percent_decode applies to a value.
-@[direct_array_access]
 fn form_name_matches(raw string, start int, end int, name string) bool {
-	mut j := 0
-	mut i := start
-	for i < end {
-		mut b := raw[i]
-		if b == `%` && i + 2 < end {
-			high := url.hex_val(raw[i + 1])
-			low := url.hex_val(raw[i + 2])
-			if high != 255 && low != 255 {
-				b = high << 4 | low
-				i += 3
-			} else {
-				i++
-			}
-		} else {
-			if b == `+` {
-				b = ` `
-			}
-			i++
-		}
-		if j >= name.len || b != name[j] {
-			return false
-		}
-		j++
+	if start >= end {
+		return name == ''
 	}
-	return j == name.len
+	return key_eq_ptr(unsafe { raw.str + start }, end - start, name, true)
 }
 
 // form parses the request body as a form and caches the result for the rest of the
