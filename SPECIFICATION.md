@@ -175,7 +175,7 @@ E286`.
 | E284 | Removal of the legacy `fasthttp` adapter: `adapter/fast/` is gone, `benchmarks/e2e.v` measures only `http1`, `benchmarks/soak.v` runs on `http1`; http1 hello 98 579 ns/op / 10 144 req/s; 5 s soak passes all four gates (5 000 req/s, p99 163 µs, heap flat at 2.11 MB, RSS 5.6 MB). | `v make.vsh check`; `v -prod run benchmarks/e2e.v`; `v -prod run benchmarks/soak.v -- --seconds 5` |
 | E285 | Background services: `service_test.v` covers order, names, empty/duplicate name validation, failed and panicking starts and stops, concurrent stop during start, aggregated stop errors, a hung stop timeout and stop before run. | `v make.vsh check`; `v -o bin/hello build examples/hello` |
 | E286 | Current hot-path layout on macOS arm64: `sizeof(Ctx) = 456 B`, `sizeof(Request) = 264 B`, `sizeof(Response) = 192 B`, `sizeof(Reply) = 80 B`; `&Ctx{}` 83 ns/op, `reset()` 5 ns/op, `param()` hit 8 ns/op (15 with `%20`), miss 6 ns/op, `set()+get` 3 ns/op, `app[T]()` 0 ns/op, header append 20/15 ns/op. | `v -prod run benchmarks/ctx.v` |
-| E287 | Hot-path layout after the response/header cleanup: `sizeof(Ctx) = 456 B`, `sizeof(Request) = 264 B`, `sizeof(Response) = 192 B`, `sizeof(Reply) = 80 B`; `&Ctx{}` 91 ns/op, `reset()` 5 ns/op, `param()` hit 9 ns/op (16 with `%20`), miss 7 ns/op, `set()+get` 3 ns/op, `app[T]()` 0 ns/op, header append 30/15 ns/op. | `v -prod run benchmarks/ctx.v` |
+| E287 | Hot-path layout after the response/header cleanup: `sizeof(Ctx) = 456 B`, `sizeof(Request) = 264 B`, `sizeof(Response) = 192 B`, `sizeof(Reply) = 80 B`; `&Ctx{}` 93 ns/op, `reset()` 5 ns/op, `param()` hit 8 ns/op (15 with `%20`), miss 6 ns/op, `set()+get` 3 ns/op, `app[T]()` 0 ns/op, header append 21/15 ns/op. | `v -prod run benchmarks/ctx.v` |
 
 ---
 

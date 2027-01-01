@@ -316,7 +316,10 @@ fn write_header_line(mut out []u8, name string, value string) {
 // connection lifetime is `ResponseControl.should_close`, not a header, and
 // `Date` is the transport clock, which the adapter writes once per response.
 fn transport_header_name(name HeaderName) bool {
-	return transport_header(name.str())
+	return match name {
+		.content_length, .transfer_encoding, .connection, .date { true }
+		else { false }
+	}
 }
 
 // transport_header is `transport_header_name` for a name the enum does not
