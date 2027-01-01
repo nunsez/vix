@@ -1,5 +1,6 @@
 module validate
 
+import sync
 import vix
 import vix.test
 
@@ -286,6 +287,39 @@ struct SameAsTypedDto {
 struct SameAsMixedDto {
 	a int
 	b string @[SameAs('a')]
+}
+
+struct OptionalProfile {
+	city string @[Required; MinLen(2)]
+	zip  ?string
+}
+
+struct OptionalNestedDto {
+	profile ?OptionalProfile
+	backup  ?OptionalProfile @[Required]
+	tags    ?[]Tag           @[MinLen(1)]
+	note    string
+}
+
+struct OptionalRuleInner {
+	kind string
+	code string @[RequiredIf(field: 'kind', value: 'strict')]
+}
+
+struct OptionalRuleDto {
+	inner ?OptionalRuleInner
+}
+
+struct OptionalItemsDto {
+	items []?Tag
+}
+
+struct OptionalScalarsDto {
+	values []?int
+}
+
+struct SurrogateKeyDto {
+	name string @[Required; json: '😀']
 }
 
 struct SmallQueryDto {
@@ -919,4 +953,298 @@ fn err_problem(err vix.HttpError) !string {
 	mut client := test.new(app)
 	r := client.header(.accept, 'application/problem+json').get('/fail')
 	return r.text()
+}
+
+fn test_optional_nested_struct_and_array_validation() {
+	set := new_set({})
+	app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.json[OptionalNestedDto](mut c.req)!
+		c.resp.json(value)
+	})!
+	mut client := test.new(app)
+	missing_backup := client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"note":"ok"}'.bytes()).post('/signup')
+	assert missing_backup.status() == 422, missing_backup.text()
+	assert missing_backup.text().contains('"field":"backup","code":"required"'), missing_backup.text()
+	missing_city := client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"backup":{"city":"Paris"},"profile":{}}'.bytes()).post('/signup')
+	assert missing_city.status() == 422, missing_city.text()
+	assert missing_city.text().contains('"field":"profile.city","code":"required"'), missing_city.text()
+	bad_tag := client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"backup":{"city":"Paris"},"tags":[{"name":"x"}]}'.bytes()).post('/signup')
+	assert bad_tag.status() == 422, bad_tag.text()
+	assert bad_tag.text().contains('"field":"tags[0].name"'), bad_tag.text()
+	missing_tag_name := client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"backup":{"city":"Paris"},"tags":[{}]}'.bytes()).post('/signup')
+	assert missing_tag_name.status() == 422, missing_tag_name.text()
+	assert missing_tag_name.text().contains('"field":"tags[0].name","code":"required"'), missing_tag_name.text()
+	empty_tags := client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"backup":{"city":"Paris"},"tags":[]}'.bytes()).post('/signup')
+	assert empty_tags.status() == 422, empty_tags.text()
+	assert empty_tags.text().contains('"field":"tags","code":"min_len"'), empty_tags.text()
+	valid := client.header(.content_type, 'application/json').body('{"profile":{"city":"London"},"backup":{"city":"Paris"},"tags":[{"name":"ok"}]}'.bytes()).post('/signup')
+	assert valid.status() == 200, valid.text()
+	nulls := client.header(.content_type, 'application/json').body('{"backup":{"city":"Paris"},"profile":null,"tags":null}'.bytes()).post('/signup')
+	assert nulls.status() == 200, nulls.text()
+	value := valid.json[OptionalNestedDto]()!
+	assert value.profile?.city == 'London'
+	assert value.tags?.len == 1
+}
+
+fn test_optional_nested_struct_and_array_schema_and_direct_validation() {
+	descriptor := schema[OptionalNestedDto]()!
+	mut profile := FieldSchema{}
+	mut backup := FieldSchema{}
+	mut tags := FieldSchema{}
+	for field in descriptor.fields {
+		if field.name == 'profile' {
+			profile = field
+		} else if field.name == 'backup' {
+			backup = field
+		} else if field.name == 'tags' {
+			tags = field
+		}
+	}
+	assert profile.kind == .object
+	assert profile.fields.len == 2
+	assert backup.kind == .object
+	assert backup.fields.len == 2
+	assert tags.kind == .array
+	assert !isnil(tags.items)
+	assert tags.items.fields.len == 1
+	new_set({}).validate(OptionalNestedDto{}) or {
+		if err is vix.HttpError {
+			assert err.fields.len == 1
+			assert err.fields[0].field == 'backup'
+			assert err.fields[0].code == 'required'
+		} else {
+			assert false
+		}
+		return
+	}
+	assert false, 'expected missing required optional struct to fail'
+	new_set({}).validate(OptionalNestedDto{
+		backup:  OptionalProfile{
+			city: 'Paris'
+		}
+		profile: OptionalProfile{
+			city: 'X'
+		}
+	}) or {
+		if err is vix.HttpError {
+			assert err.fields.len == 1
+			assert err.fields[0].field == 'profile.city'
+			assert err.fields[0].code == 'min_len'
+		} else {
+			assert false
+		}
+		return
+	}
+	assert false, 'expected nested optional struct error'
+	new_set({}).validate(OptionalNestedDto{
+		backup: OptionalProfile{
+			city: 'Paris'
+		}
+	})!
+}
+
+fn test_query_binds_optional_nested_struct_and_array() {
+	set := new_set({})
+	app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.bind_query[OptionalNestedDto](c)!
+		c.resp.json(value)
+	})!
+	mut client := test.new(app)
+	missing := client.header(.accept, 'application/problem+json').get('/search?note=ok')
+	assert missing.status() == 422, missing.text()
+	assert missing.text().contains('"field":"backup","code":"required"'), missing.text()
+	missing_city := client.header(.accept, 'application/problem+json').get('/search?backup.city=Paris&profile.city=X')
+	assert missing_city.status() == 422, missing_city.text()
+	assert missing_city.text().contains('"field":"profile.city"'), missing_city.text()
+	ok := client.get('/search?backup.city=Paris&profile.city=London&tags[0].name=ok')
+	assert ok.status() == 200, ok.text()
+	value := ok.json[OptionalNestedDto]()!
+	assert value.profile?.city == 'London'
+	assert value.tags?.len == 1
+}
+
+fn test_form_binds_optional_nested_struct() {
+	set := new_set({})
+	app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.bind_form[OptionalNestedDto](mut c)!
+		c.resp.json(value)
+	})!
+	mut client := test.new(app)
+	ok := client.form({
+		'backup.city':  'Paris'
+		'profile.city': 'London'
+	}).post('/signup')
+	assert ok.status() == 200, ok.text()
+	value := ok.json[OptionalNestedDto]()!
+	assert value.profile?.city == 'London'
+	assert value.backup?.city == 'Paris'
+}
+
+fn test_json_escaped_surrogate_pair_key_is_required() {
+	set := new_set({})
+	app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.json[SurrogateKeyDto](mut c.req)!
+		c.resp.json(value)
+	})!
+	mut client := test.new(app)
+	r := client.header(.content_type, 'application/json').body('{"\\ud83d\\ude00":"Ada"}'.bytes()).post('/signup')
+	assert r.status() == 200, r.text()
+	assert r.json[SurrogateKeyDto]()!.name == 'Ada'
+}
+
+fn test_pattern_cache_reuses_compiled_expression() {
+	cache := new_pattern_cache()
+	first := compile_pattern('^[A-Z]+$', cache)
+	second := compile_pattern('^[A-Z]+$', cache)
+	assert first.err == ''
+	assert second.err == ''
+	assert first == second
+	bad_first := compile_pattern('[', cache)
+	bad_second := compile_pattern('[', cache)
+	assert bad_first.err != ''
+	assert bad_second.err == bad_first.err
+	set := new_set({})
+	valid := BuiltinRulesDto{
+		status: 'draft'
+		id:     '550e8400-e29b-41d4-a716-446655440000'
+		site:   'https://example.com/path'
+		code:   'AB12'
+		count:  1
+	}
+	set.validate(valid)!
+	set.validate(valid)!
+}
+
+fn test_optional_nested_required_if() {
+	set := new_set({})
+	app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.json[OptionalRuleDto](mut c.req)!
+		c.resp.json(value)
+	})!
+	mut client := test.new(app)
+	missing := client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"inner":{"kind":"strict"}}'.bytes()).post('/signup')
+	assert missing.status() == 422, missing.text()
+	assert missing.text().contains('"field":"inner.code","code":"required"'), missing.text()
+	ok := client.header(.content_type, 'application/json').body('{"inner":{"kind":"strict","code":"x"}}'.bytes()).post('/signup')
+	assert ok.status() == 200, ok.text()
+	lax := client.header(.content_type, 'application/json').body('{"inner":{"kind":"lax"}}'.bytes()).post('/signup')
+	assert lax.status() == 200, lax.text()
+	absent := client.header(.content_type, 'application/json').body('{}'.bytes()).post('/signup')
+	assert absent.status() == 200, absent.text()
+	query_app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.bind_query[OptionalRuleDto](c)!
+		c.resp.json(value)
+	})!
+	mut query_client := test.new(query_app)
+	query_missing := query_client.header(.accept, 'application/problem+json').get('/search?inner.kind=strict')
+	assert query_missing.status() == 422, query_missing.text()
+	assert query_missing.text().contains('"field":"inner.code","code":"required"'), query_missing.text()
+}
+
+fn test_query_and_form_bind_array_of_optional_structs() {
+	set := new_set({})
+	query_app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.bind_query[OptionalItemsDto](c)!
+		c.resp.json(value)
+	})!
+	mut query_client := test.new(query_app)
+	query := query_client.get('/search?items[0].name=ok&items[1].name=yes')
+	assert query.status() == 200, query.text()
+	query_value := query.json[OptionalItemsDto]()!
+	assert query_value.items.len == 2
+	if first := query_value.items[0] {
+		assert first.name == 'ok'
+	} else {
+		assert false, 'expected first item'
+	}
+	if second := query_value.items[1] {
+		assert second.name == 'yes'
+	} else {
+		assert false, 'expected second item'
+	}
+	form_app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.bind_form[OptionalItemsDto](mut c)!
+		c.resp.json(value)
+	})!
+	mut form_client := test.new(form_app)
+	form := form_client.form({
+		'items[0].name': 'ok'
+	}).post('/signup')
+	assert form.status() == 200, form.text()
+	form_value := form.json[OptionalItemsDto]()!
+	assert form_value.items.len == 1
+	if first := form_value.items[0] {
+		assert first.name == 'ok'
+	} else {
+		assert false, 'expected form item'
+	}
+	json_app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.json[OptionalItemsDto](mut c.req)!
+		c.resp.json(value)
+	})!
+	mut json_client := test.new(json_app)
+	json := json_client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"items":[null,{"name":"ok"}]}'.bytes()).post('/signup')
+	assert json.status() == 200, json.text()
+	json_value := json.json[OptionalItemsDto]()!
+	assert json_value.items.len == 2
+	assert json_value.items[0] == none
+	if second := json_value.items[1] {
+		assert second.name == 'ok'
+	} else {
+		assert false, 'expected second JSON item'
+	}
+	json_bad := json_client.header(.accept, 'application/problem+json').header(.content_type, 'application/json').body('{"items":[{}]}'.bytes()).post('/signup')
+	assert json_bad.status() == 422, json_bad.text()
+	assert json_bad.text().contains('"field":"items[0].name","code":"required"'), json_bad.text()
+}
+
+fn cache_worker(set Set, value BuiltinRulesDto, wg &sync.WaitGroup) {
+	for _ in 0 .. 50 {
+		_ := set.required_tree[BuiltinRulesDto]()
+		set.validate(value) or { panic(err.msg()) }
+	}
+	wg.done()
+}
+
+fn test_caches_are_concurrency_safe() {
+	set := new_set({})
+	value := BuiltinRulesDto{
+		status: 'draft'
+		id:     '550e8400-e29b-41d4-a716-446655440000'
+		site:   'https://example.com/path'
+		code:   'AB12'
+		count:  1
+	}
+	wg := sync.new_waitgroup()
+	for _ in 0 .. 8 {
+		wg.add(1)
+		spawn cache_worker(set, value, wg)
+	}
+	wg.wait()
+}
+
+fn test_query_binds_array_of_optional_scalars() {
+	set := new_set({})
+	query_app := app_with(fn [set] (mut c vix.Ctx) ! {
+		value := set.bind_query[OptionalScalarsDto](c)!
+		c.resp.json(value)
+	})!
+	mut client := test.new(query_app)
+	valid := client.get('/search?values[]=1&values[]=2')
+	assert valid.status() == 200, valid.text()
+	value := valid.json[OptionalScalarsDto]()!
+	assert value.values.len == 2
+	if first := value.values[0] {
+		assert first == 1
+	} else {
+		assert false, 'expected first scalar'
+	}
+	if second := value.values[1] {
+		assert second == 2
+	} else {
+		assert false, 'expected second scalar'
+	}
+	invalid := client.header(.accept, 'application/problem+json').get('/search?values[]=1&values[]=bad')
+	assert invalid.status() == 422, invalid.text()
+	assert invalid.text().contains('"field":"values","code":"invalid"'), invalid.text()
 }

@@ -108,7 +108,8 @@ pub:
 
 // Issue is the language-neutral description of one field failure passed to a
 // MessageResolver. `message` is the built-in English text and serves as the
-// fallback when no translation exists.
+// fallback when no translation exists. The top-level problem summary is also
+// passed as an issue: empty `field`, code `validation_failed`, numeric `count`.
 pub struct Issue {
 pub:
 	field   string
@@ -119,6 +120,7 @@ pub:
 
 // MessageResolver translates a validation issue into the text returned in
 // `FieldError.message`. Returning an empty string keeps the built-in message.
+// It is called for field issues and for the `validation_failed` summary issue.
 pub type MessageResolver = fn (Issue) string
 
 // FieldContext describes the field a custom validator is checking.
@@ -142,6 +144,7 @@ pub:
 	custom map[string]CustomValidator
 mut:
 	cache    &RequiredCache = unsafe { nil }
+	patterns &PatternCache  = unsafe { nil }
 	messages ?MessageResolver
 }
 
@@ -159,18 +162,81 @@ fn new_required_cache() &RequiredCache {
 	return cache
 }
 
+@[heap]
+struct PatternEntry {
+mut:
+	mu  sync.Mutex
+	re  regex.RE
+	err string
+}
+
+@[heap]
+struct PatternCache {
+mut:
+	mu      sync.RwMutex
+	entries map[string]&PatternEntry
+}
+
+fn new_pattern_cache() &PatternCache {
+	mut cache := &PatternCache{
+		entries: map[string]&PatternEntry{}
+	}
+	cache.mu.init()
+	return cache
+}
+
+fn compile_pattern(pattern string, cache &PatternCache) &PatternEntry {
+	if !isnil(cache) {
+		return cache.compile_cached(pattern)
+	}
+	return compile_pattern_uncached(pattern)
+}
+
+fn compile_pattern_uncached(pattern string) &PatternEntry {
+	re := regex.regex_opt(pattern) or {
+		return &PatternEntry{
+			err: err.msg()
+		}
+	}
+	return &PatternEntry{
+		re: re
+	}
+}
+
+fn (mut cache PatternCache) compile_cached(pattern string) &PatternEntry {
+	cache.mu.rlock()
+	if pattern in cache.entries {
+		entry := cache.entries[pattern] or { &PatternEntry{} }
+		cache.mu.runlock()
+		return entry
+	}
+	cache.mu.runlock()
+	entry := compile_pattern_uncached(pattern)
+	cache.mu.lock()
+	if pattern in cache.entries {
+		existing := cache.entries[pattern] or { entry }
+		cache.mu.unlock()
+		return existing
+	}
+	cache.entries[pattern] = entry
+	cache.mu.unlock()
+	return entry
+}
+
 // new_set creates a Set with the given custom validators. Pass an empty map or
 // omit the argument for a Set with built-in rules only.
 pub fn new_set(custom map[string]CustomValidator) Set {
 	return Set{
-		custom: custom
-		cache:  new_required_cache()
+		custom:   custom
+		cache:    new_required_cache()
+		patterns: new_pattern_cache()
 	}
 }
 
 // with_messages returns a copy of the Set that translates validation issues
-// through resolver. The custom validators and the required-key cache are shared
-// with the original Set; the original Set keeps its own resolver.
+// through resolver. The custom validators, the required-key cache and the
+// compiled-pattern cache are shared with the original Set; the original Set
+// keeps its own resolver.
 pub fn (s Set) with_messages(resolver MessageResolver) Set {
 	mut out := s
 	out.messages = resolver
@@ -239,7 +305,7 @@ pub fn schema[T]() !Schema {
 // validate checks an already decoded or constructed value and returns a 422
 // validation_failed error with every invalid field.
 pub fn (s Set) validate[T](value T) ! {
-	validate_with[T](value, s.custom, s.messages)!
+	validate_with[T](value, s.custom, s.patterns, s.messages)!
 }
 
 // validate checks an already decoded or constructed value with no custom
@@ -277,7 +343,7 @@ pub fn (s Set) json[T](mut req vix.Request) !T {
 			}
 		}
 	}
-	validate_value[T](value, '', s.custom, mut errs)!
+	validate_value[T](value, '', s.custom, s.patterns, mut errs)!
 	if errs.len > 0 {
 		return resolved_validation_error(errs, s.messages)
 	}
@@ -295,8 +361,8 @@ pub fn json[T](mut req vix.Request) !T {
 pub fn (s Set) query[T](req &vix.Request) !T {
 	data := parse_query(req.query_string())
 	mut errs := []Issue{}
-	value := bind_fields[T]($zero(T), data, '', mut errs)!
-	validate_value[T](value, '', s.custom, mut errs)!
+	value := bind_fields[T]($zero(T), data, '', mut errs)
+	validate_value[T](value, '', s.custom, s.patterns, mut errs)!
 	if errs.len > 0 {
 		return resolved_validation_error(errs, s.messages)
 	}
@@ -319,8 +385,8 @@ pub fn (s Set) form[T](mut req vix.Request) !T {
 		data[field.name] = values
 	}
 	mut errs := []Issue{}
-	value := bind_fields[T]($zero(T), data, '', mut errs)!
-	validate_value[T](value, '', s.custom, mut errs)!
+	value := bind_fields[T]($zero(T), data, '', mut errs)
+	validate_value[T](value, '', s.custom, s.patterns, mut errs)!
 	if errs.len > 0 {
 		return resolved_validation_error(errs, s.messages)
 	}
@@ -516,13 +582,13 @@ fn schema_fields[T](value T) ![]FieldSchema {
 					rules.has_max = true
 					rules.max = attr.value
 				} $else $if attr is MinLen {
-					$if field.typ !is string && field.typ !is ?string && field.typ !is $array {
+					$if field.typ !is string && field.typ !is ?string && field.typ !is $array && field.typ !is $option {
 						$compile_error('validate: MinLen can only be used on string or array fields')
 					}
 					rules.has_min_len = true
 					rules.min_len = attr.value
 				} $else $if attr is MaxLen {
-					$if field.typ !is string && field.typ !is ?string && field.typ !is $array {
+					$if field.typ !is string && field.typ !is ?string && field.typ !is $array && field.typ !is $option {
 						$compile_error('validate: MaxLen can only be used on string or array fields')
 					}
 					rules.has_max_len = true
@@ -591,7 +657,19 @@ fn schema_fields[T](value T) ![]FieldSchema {
 					return error('validate: field `${field.name}` has invalid Pattern `${rules.pattern}`: ${err.msg()}')
 				}
 			}
-			mut fs := FieldSchema{
+			mut nested_fields := []FieldSchema{}
+			mut nested_items := &FieldSchema(unsafe { nil })
+			$if field.typ is $option {
+				optional := optional_schema(value.$(field.name))!
+				nested_fields = optional.fields
+				nested_items = optional.items
+			} $else $if field.typ is $struct {
+				nested_fields = schema_fields[field.typ](value.$(field.name))!
+			} $else $if field.typ is $array {
+				elem := schema_element(value.$(field.name))!
+				nested_items = &elem
+			}
+			fs := FieldSchema{
 				name:        field.name
 				json:        field_json_name(field.attrs)
 				kind:        kind
@@ -612,12 +690,8 @@ fn schema_fields[T](value T) ![]FieldSchema {
 				custom:      rules.custom
 				same_as:     rules.same_as
 				required_if: rules.required_if
-			}
-			$if field.typ is $struct {
-				fs.fields = schema_fields[field.typ](value.$(field.name))!
-			} $else $if field.typ is $array {
-				elem := schema_element(value.$(field.name))!
-				fs.items = &elem
+				fields:      nested_fields
+				items:       nested_items
 			}
 			fields << fs
 		}
@@ -625,16 +699,34 @@ fn schema_fields[T](value T) ![]FieldSchema {
 	return fields
 }
 
+fn optional_schema[T](_ ?T) !FieldSchema {
+	mut fs := FieldSchema{}
+	$if T is $struct {
+		fs.fields = schema_fields[T]($zero(T))!
+	} $else $if T is $array {
+		elem := schema_element($zero(T))!
+		fs.items = &elem
+	}
+	return fs
+}
+
 fn schema_element[E](items []E) !FieldSchema {
 	_ = items
 	kind := field_kind[E]($zero(E))
-	mut elem := FieldSchema{
-		kind: kind
+	mut nested_fields := []FieldSchema{}
+	mut nested_items := &FieldSchema(unsafe { nil })
+	$if E is $option {
+		optional := optional_schema($zero(E))!
+		nested_fields = optional.fields
+		nested_items = optional.items
+	} $else $if E is $struct {
+		nested_fields = schema_fields[E]($zero(E))!
 	}
-	$if E is $struct {
-		elem.fields = schema_fields[E]($zero(E))!
+	return FieldSchema{
+		kind:   kind
+		fields: nested_fields
+		items:  nested_items
 	}
-	return elem
 }
 
 fn check_rules_shape(name string, kind FieldKind, rules FieldRules) ! {
@@ -746,7 +838,9 @@ fn value_at_tokens[T](value T, tokens []PathToken, idx int) string {
 		$for field in T.fields {
 			if field.name == tokens[idx].name {
 				if tokens[idx].index >= 0 {
-					$if field.typ is $array {
+					$if field.typ is $option {
+						return value_at_tokens_option(value.$(field.name), tokens, idx)
+					} $else $if field.typ is $array {
 						return value_at_array_index(value.$(field.name), tokens, idx)
 					}
 					return ''
@@ -754,11 +848,24 @@ fn value_at_tokens[T](value T, tokens []PathToken, idx int) string {
 				if idx == tokens.len - 1 {
 					return value_as_string[field.typ](value.$(field.name))
 				}
-				$if field.typ is $struct {
+				$if field.typ is $option {
+					return value_at_tokens_option(value.$(field.name), tokens, idx)
+				} $else $if field.typ is $struct {
 					return value_at_tokens[field.typ](value.$(field.name), tokens, idx + 1)
 				}
 				return ''
 			}
+		}
+	}
+	return ''
+}
+
+fn value_at_tokens_option[T](value ?T, tokens []PathToken, idx int) string {
+	if v := value {
+		$if T is $struct {
+			return value_at_tokens[T](v, tokens, idx + 1)
+		} $else $if T is $array {
+			return value_at_array_index(v, tokens, idx)
 		}
 	}
 	return ''
@@ -867,27 +974,41 @@ fn value_as_string[F](value F) string {
 }
 
 fn is_empty_value[F](value F) bool {
-	$if F is string {
+	$if F is $option {
+		return is_empty_optional(value)
+	} $else $if F is string {
 		return value == ''
-	} $else $if F is ?string || F is ?bool || F is ?int || F is ?i8 || F is ?i16 || F is ?i32 || F is ?i64 || F is ?u8 || F is ?u16 || F is ?u32 || F is ?u64 || F is ?uint || F is ?f32 || F is ?f64 {
-		return value == none
 	} $else $if F is $array {
 		return value.len == 0
 	}
 	return false
 }
 
+fn is_empty_optional[T](value ?T) bool {
+	if v := value {
+		$if T is $array {
+			return v.len == 0
+		}
+		$if T is string {
+			return v == ''
+		}
+		return false
+	}
+	return true
+}
+
 fn field_kind[F](value F) FieldKind {
-	_ = value
-	$if F is string || F is ?string {
+	$if F is $option {
+		return field_kind_optional(value)
+	} $else $if F is string {
 		return .string
-	} $else $if F is bool || F is ?bool {
+	} $else $if F is bool {
 		return .bool
-	} $else $if F is i8 || F is i16 || F is int || F is i32 || F is i64 || F is ?i8 || F is ?i16 || F is ?int || F is ?i32 || F is ?i64 {
+	} $else $if F is i8 || F is i16 || F is int || F is i32 || F is i64 {
 		return .int
-	} $else $if F is u8 || F is u16 || F is u32 || F is u64 || F is uint || F is ?u8 || F is ?u16 || F is ?u32 || F is ?u64 || F is ?uint {
+	} $else $if F is u8 || F is u16 || F is u32 || F is u64 || F is uint {
 		return .uint
-	} $else $if F is f32 || F is f64 || F is ?f32 || F is ?f64 {
+	} $else $if F is f32 || F is f64 {
 		return .float
 	} $else $if F is $array {
 		return .array
@@ -896,6 +1017,25 @@ fn field_kind[F](value F) FieldKind {
 	} $else {
 		return .other
 	}
+}
+
+fn field_kind_optional[T](_ ?T) FieldKind {
+	$if T is string {
+		return .string
+	} $else $if T is bool {
+		return .bool
+	} $else $if T is i8 || T is i16 || T is int || T is i32 || T is i64 {
+		return .int
+	} $else $if T is u8 || T is u16 || T is u32 || T is u64 || T is uint {
+		return .uint
+	} $else $if T is f32 || T is f64 {
+		return .float
+	} $else $if T is $array {
+		return .array
+	} $else $if T is $struct {
+		return .object
+	}
+	return .other
 }
 
 fn field_json_name(attrs []string) string {
@@ -915,16 +1055,18 @@ fn field_json_name(attrs []string) string {
 	return ''
 }
 
-fn validate_with[T](value T, custom map[string]CustomValidator, messages ?MessageResolver) ! {
+fn validate_with[T](value T, custom map[string]CustomValidator, patterns &PatternCache, messages ?MessageResolver) ! {
 	mut errs := []Issue{}
-	validate_value[T](value, '', custom, mut errs)!
+	validate_value[T](value, '', custom, patterns, mut errs)!
 	if errs.len > 0 {
 		return resolved_validation_error(errs, messages)
 	}
 }
 
-fn validate_value[T](value T, path string, custom map[string]CustomValidator, mut errs []Issue) ! {
-	$if T is $struct {
+fn validate_value[T](value T, path string, custom map[string]CustomValidator, patterns &PatternCache, mut errs []Issue) ! {
+	$if T is $option {
+		validate_optional_value(value, path, custom, patterns, mut errs)!
+	} $else $if T is $struct {
 		$for field in T.fields {
 			field_path := if path == '' { field.name } else { '${path}.${field.name}' }
 			mut rules := FieldRules{}
@@ -944,13 +1086,13 @@ fn validate_value[T](value T, path string, custom map[string]CustomValidator, mu
 					rules.has_max = true
 					rules.max = attr.value
 				} $else $if attr is MinLen {
-					$if field.typ !is string && field.typ !is ?string && field.typ !is $array {
+					$if field.typ !is string && field.typ !is ?string && field.typ !is $array && field.typ !is $option {
 						$compile_error('validate: MinLen can only be used on string or array fields')
 					}
 					rules.has_min_len = true
 					rules.min_len = attr.value
 				} $else $if attr is MaxLen {
-					$if field.typ !is string && field.typ !is ?string && field.typ !is $array {
+					$if field.typ !is string && field.typ !is ?string && field.typ !is $array && field.typ !is $option {
 						$compile_error('validate: MaxLen can only be used on string or array fields')
 					}
 					rules.has_max_len = true
@@ -1031,31 +1173,43 @@ fn validate_value[T](value T, path string, custom map[string]CustomValidator, mu
 				}
 			}
 			check_field[field.typ](value.$(field.name), rules, field_path, typeof[T]().name,
-				custom, mut errs)!
-			$if field.typ is $struct {
-				validate_value[field.typ](value.$(field.name), field_path, custom, mut errs)!
+				custom, patterns, mut errs)!
+			$if field.typ is $option {
+				validate_optional_value(value.$(field.name), field_path, custom, patterns, mut errs)!
+			} $else $if field.typ is $struct {
+				validate_value[field.typ](value.$(field.name), field_path, custom, patterns, mut errs)!
 			} $else $if field.typ is $array {
-				validate_array(value.$(field.name), field_path, custom, mut errs)!
+				validate_array(value.$(field.name), field_path, custom, patterns, mut errs)!
 			}
 		}
 	}
 }
 
-fn validate_array[E](items []E, path string, custom map[string]CustomValidator, mut errs []Issue) ! {
+fn validate_array[E](items []E, path string, custom map[string]CustomValidator, patterns &PatternCache, mut errs []Issue) ! {
 	for i, item in items {
-		validate_value[E](item, '${path}[${i}]', custom, mut errs)!
+		validate_value[E](item, '${path}[${i}]', custom, patterns, mut errs)!
 	}
 }
 
-fn check_field[F](value F, rules FieldRules, path string, dto string, custom map[string]CustomValidator, mut errs []Issue) ! {
+fn validate_optional_value[T](value ?T, path string, custom map[string]CustomValidator, patterns &PatternCache, mut errs []Issue) ! {
+	if v := value {
+		$if T is $struct {
+			validate_value[T](v, path, custom, patterns, mut errs)!
+		} $else $if T is $array {
+			validate_array(v, path, custom, patterns, mut errs)!
+		}
+	}
+}
+
+fn check_field[F](value F, rules FieldRules, path string, dto string, custom map[string]CustomValidator, patterns &PatternCache, mut errs []Issue) ! {
 	$if F is ?string {
 		if v := value {
-			check_string(v, rules, path, dto, custom, mut errs)
+			check_string(v, rules, path, dto, custom, patterns, mut errs)
 		} else if rules.required {
 			errs << required_error(path)
 		}
 	} $else $if F is string {
-		check_string(value, rules, path, dto, custom, mut errs)
+		check_string(value, rules, path, dto, custom, patterns, mut errs)
 	} $else $if F is ?int || F is ?i8 || F is ?i16 || F is ?i32 || F is ?i64 {
 		if v := value {
 			check_signed(i64(v), rules, path, dto, custom, mut errs)
@@ -1098,10 +1252,34 @@ fn check_field[F](value F, rules FieldRules, path string, dto string, custom map
 		if rules.has_max_len && value.len > rules.max_len {
 			errs << max_len_error(path, rules.max_len, value.len, 'items')
 		}
+	} $else $if F is $option {
+		check_optional_field(value, rules, path, mut errs)
 	}
 }
 
-fn check_string(value string, rules FieldRules, path string, dto string, custom map[string]CustomValidator, mut errs []Issue) {
+fn check_optional_field[T](value ?T, rules FieldRules, path string, mut errs []Issue) {
+	$if T is $struct {
+		if value == none && rules.required {
+			errs << required_error(path)
+		}
+	} $else $if T is $array {
+		if v := value {
+			if rules.required && v.len == 0 {
+				errs << required_error(path)
+			}
+			if rules.has_min_len && v.len < rules.min_len {
+				errs << min_len_error(path, rules.min_len, v.len, 'items')
+			}
+			if rules.has_max_len && v.len > rules.max_len {
+				errs << max_len_error(path, rules.max_len, v.len, 'items')
+			}
+		} else if rules.required {
+			errs << required_error(path)
+		}
+	}
+}
+
+fn check_string(value string, rules FieldRules, path string, dto string, custom map[string]CustomValidator, patterns &PatternCache, mut errs []Issue) {
 	if rules.required && value == '' {
 		errs << required_error(path)
 		return
@@ -1137,11 +1315,12 @@ fn check_string(value string, rules FieldRules, path string, dto string, custom 
 		}
 	}
 	if rules.pattern != '' && value != '' {
-		mut re := regex.regex_opt(rules.pattern) or {
+		entry := compile_pattern(rules.pattern, patterns)
+		if entry.err != '' {
 			errs << Issue{
 				field:   path
 				code:    'invalid_schema'
-				message: 'invalid Pattern `${rules.pattern}`: ${err.msg()}'
+				message: 'invalid Pattern `${rules.pattern}`: ${entry.err}'
 				params:  [IssueParam{
 					name:  'pattern'
 					value: rules.pattern
@@ -1149,7 +1328,9 @@ fn check_string(value string, rules FieldRules, path string, dto string, custom 
 			}
 			return
 		}
-		start, end := re.match_string(value)
+		entry.mu.lock()
+		start, end := entry.re.match_string(value)
+		entry.mu.unlock()
 		if start != 0 || end != value.len {
 			errs << Issue{
 				field:   path
@@ -1446,7 +1627,13 @@ fn collect_required_tree[T](value T) []RequiredNode {
 					}
 				}
 			}
-			$if field.typ is $struct {
+			$if field.typ is $option {
+				is_array, children := optional_required_tree(value.$(field.name))
+				if is_array {
+					node.is_array = true
+				}
+				node.children = children
+			} $else $if field.typ is $struct {
 				node.children = collect_required_tree[field.typ](value.$(field.name))
 			} $else $if field.typ is $array {
 				is_struct, children := array_required_tree(value.$(field.name))
@@ -1465,8 +1652,22 @@ fn collect_required_tree[T](value T) []RequiredNode {
 
 fn array_required_tree[E](items []E) (bool, []RequiredNode) {
 	_ = items
-	$if E is $struct {
+	$if E is $option {
+		is_array, children := optional_required_tree($zero(E))
+		if !is_array && children.len > 0 {
+			return true, children
+		}
+	} $else $if E is $struct {
 		return true, collect_required_tree[E]($zero(E))
+	}
+	return false, []RequiredNode{}
+}
+
+fn optional_required_tree[T](_ ?T) (bool, []RequiredNode) {
+	$if T is $struct {
+		return false, collect_required_tree[T]($zero(T))
+	} $else $if T is $array {
+		return array_required_tree($zero(T))
 	}
 	return false, []RequiredNode{}
 }
@@ -1475,25 +1676,38 @@ fn (s Set) required_tree[T]() []RequiredNode {
 	name := typeof[T]().name
 	cache := s.cache
 	if !isnil(cache) {
-		mut c := cache
-		c.mu.rlock()
-		if name in c.trees {
-			tree := c.trees[name]
-			c.mu.runlock()
+		found, tree := cache.lookup(name)
+		if found {
 			return tree
 		}
-		c.mu.runlock()
 	}
-	mut tree := collect_required_tree[T]($zero(T))
+	tree := collect_required_tree[T]($zero(T))
 	if !isnil(cache) {
-		mut c := cache
-		c.mu.lock()
-		if name !in c.trees {
-			c.trees[name] = tree
-		}
-		tree = c.trees[name]
-		c.mu.unlock()
+		return cache.store(name, tree)
 	}
+	return tree
+}
+
+fn (mut cache RequiredCache) lookup(name string) (bool, []RequiredNode) {
+	cache.mu.rlock()
+	if name in cache.trees {
+		tree := cache.trees[name]
+		cache.mu.runlock()
+		return true, tree
+	}
+	cache.mu.runlock()
+	return false, []RequiredNode{}
+}
+
+fn (mut cache RequiredCache) store(name string, tree []RequiredNode) []RequiredNode {
+	cache.mu.lock()
+	if name in cache.trees {
+		existing := cache.trees[name]
+		cache.mu.unlock()
+		return existing
+	}
+	cache.trees[name] = tree
+	cache.mu.unlock()
 	return tree
 }
 
@@ -1736,12 +1950,22 @@ fn (mut s JsonTreeScanner) read_key() string {
 			}
 			`u` {
 				if i + 4 < end {
-					mut code := u32(0)
-					for j in 1 .. 5 {
-						code = code << 4 | u32(hex_val(s.body[i + j]))
+					code := parse_hex4(s.body, i + 1)
+					if code >= 0xD800 && code <= 0xDBFF && i + 10 < end
+						&& s.body[i + 5] == `\\` && s.body[i + 6] == `u` {
+						low := parse_hex4(s.body, i + 7)
+						if low >= 0xDC00 && low <= 0xDFFF {
+							combined := u32(0x10000) + ((code - 0xD800) << 10) + (low - 0xDC00)
+							append_utf8(mut out, combined)
+							i += 11
+						} else {
+							append_utf8(mut out, code)
+							i += 5
+						}
+					} else {
+						append_utf8(mut out, code)
+						i += 5
 					}
-					append_utf8(mut out, code)
-					i += 5
 				} else {
 					i++
 				}
@@ -1753,6 +1977,14 @@ fn (mut s JsonTreeScanner) read_key() string {
 		}
 	}
 	return out.bytestr()
+}
+
+fn parse_hex4(raw string, start int) u32 {
+	mut code := u32(0)
+	for j in 0 .. 4 {
+		code = code << 4 | u32(hex_val(raw[start + j]))
+	}
+	return code
 }
 
 fn append_utf8(mut out []u8, code u32) {
@@ -1895,7 +2127,7 @@ fn hex_val(c u8) u8 {
 	}
 }
 
-fn bind_fields[T](_ T, data map[string][]string, prefix string, mut errs []Issue) !T {
+fn bind_fields[T](_ T, data map[string][]string, prefix string, mut errs []Issue) T {
 	mut out := $zero(T)
 	$if T is $struct {
 		$for field in T.fields {
@@ -1903,15 +2135,8 @@ fn bind_fields[T](_ T, data map[string][]string, prefix string, mut errs []Issue
 			values := data[key] or { []string{} }
 			raw := values[0] or { '' }
 			mut present := key in data || '${key}[]' in data
-			$if field.typ is $array {
-				if !present {
-					for data_key, _ in data {
-						if data_key.starts_with('${key}[') {
-							present = true
-							break
-						}
-					}
-				}
+			if !present {
+				present = has_nested_data(data, key)
 			}
 			$if field.is_option {
 				$if field.typ is ?string {
@@ -1946,14 +2171,17 @@ fn bind_fields[T](_ T, data map[string][]string, prefix string, mut errs []Issue
 							$zero(field.typ)
 						}
 					}
+				} $else {
+					if present {
+						out.$(field.name) = bind_optional_field(out.$(field.name), data, key, mut errs)
+					}
 				}
 			} $else {
 				$if field.typ is $struct {
-					out.$(field.name) = bind_fields[field.typ]($zero(field.typ), data, key, mut errs)!
+					out.$(field.name) = bind_fields[field.typ]($zero(field.typ), data, key, mut errs)
 				} $else $if field.typ is $array {
 					if present {
-						out.$(field.name) = bind_array_field(out.$(field.name), data, key,
-							mut errs)!
+						out.$(field.name) = bind_array_field(out.$(field.name), data, key, mut errs)
 					}
 				} $else $if field.typ is string {
 					if present {
@@ -2013,23 +2241,68 @@ fn bind_fields[T](_ T, data map[string][]string, prefix string, mut errs []Issue
 	return out
 }
 
-fn bind_array_field[E](_ []E, data map[string][]string, key string, mut errs []Issue) ![]E {
-	mut items := []E{}
-	$if E is $struct {
+fn has_nested_data(data map[string][]string, key string) bool {
+	for data_key, _ in data {
+		if data_key.starts_with('${key}.') || data_key.starts_with('${key}[') {
+			return true
+		}
+	}
+	return false
+}
+
+fn bind_optional_field[T](_ ?T, data map[string][]string, key string, mut errs []Issue) ?T {
+	$if T is $struct {
+		if has_nested_data(data, key) {
+			return ?T(bind_fields[T]($zero(T), data, key, mut errs))
+		}
+		return none
+	} $else $if T is $array {
+		if has_nested_data(data, key) || key in data || '${key}[]' in data {
+			return ?T(bind_array_field($zero(T), data, key, mut errs))
+		}
+		return none
+	}
+	return none
+}
+
+fn bind_optional_items[T](_ ?T, data map[string][]string, key string, mut errs []Issue) []?T {
+	mut items := []?T{}
+	$if T is $struct {
 		mut i := 0
 		for {
 			idx_prefix := '${key}[${i}]'
-			mut has := false
-			for data_key, _ in data {
-				if data_key.starts_with(idx_prefix + '.') {
-					has = true
-					break
-				}
-			}
-			if !has {
+			if !has_nested_data(data, idx_prefix) {
 				break
 			}
-			item := bind_fields[E]($zero(E), data, idx_prefix, mut errs)!
+			item := bind_fields[T]($zero(T), data, idx_prefix, mut errs)
+			items << ?T(item)
+			i++
+		}
+	} $else {
+		raws := data['${key}[]'] or { data[key] or { []string{} } }
+		for raw in raws {
+			item := parse_scalar[T](raw) or {
+				errs << type_error(key, 'contains an invalid value')
+				continue
+			}
+			items << ?T(item)
+		}
+	}
+	return items
+}
+
+fn bind_array_field[E](_ []E, data map[string][]string, key string, mut errs []Issue) []E {
+	mut items := []E{}
+	$if E is $option {
+		return bind_optional_items($zero(E), data, key, mut errs)
+	} $else $if E is $struct {
+		mut i := 0
+		for {
+			idx_prefix := '${key}[${i}]'
+			if !has_nested_data(data, idx_prefix) {
+				break
+			}
+			item := bind_fields[E]($zero(E), data, idx_prefix, mut errs)
 			items << item
 			i++
 		}

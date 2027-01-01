@@ -68,13 +68,15 @@ the example build; a regression over 20% in a benchmark blocks the change.
 
 ### Phase 27 — DTO validation
 
-- [x] **27.1 `plugin/validate`** — D268, E275.
+- [x] **27.1 `plugin/validate`** — D270, E275.
   Attribute-per-rule schemas, `Set` with custom validators and `FieldContext`, compile-time
   rule/type checks (no manual `check[T]`), cross-field rules, nested array validation,
   query/form repeated and indexed arrays, cached required-tree JSON scan with array
   paths and escaped keys, typed `SameAs`, `OneOf`/`UUID`/`URL`/`Pattern`, split
   benchmark, typed issue params and per-request `MessageResolver`, exact narrow-integer
-  range checks, `Pattern` startup schema validation, tests, example and benchmark.
+  range checks, `Pattern` startup schema validation and thread-safe caching, optional
+  nested struct/array validation and binding including arrays of optional elements,
+  escaped-key surrogate pairs, concurrency tests, example and benchmark.
 
 ### Phase 2 — deferred
 
@@ -158,7 +160,7 @@ Deferred past 0.2.0; D24, D33, D35 and D50 named v0.2 before the release scope w
 - `vix.middleware.rate_limit`: `RateLimitOpts`, `new`.
 - `vix.middleware.trailing_slash`: `TrailingSlashMode`, `TrailingSlashOpts`, `new`.
 
-## Public API added by D268 (DTO validation)
+## Public API added by D270 (DTO validation)
 
 - `vix.FieldError` and the optional `fields` list on `vix.HttpError`/`vix.FailOpts`.
 - Field rule attributes: `validate.Required`, `Min`, `Max`, `MinLen`, `MaxLen`,
