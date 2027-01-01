@@ -412,7 +412,7 @@ fn map_request(mut raw vix.RawRequest, req fasthttp.HttpRequest, conn vix.Conn) 
 // ends with CRLF CRLF. It is the cheap pre-filter of the chunked path, so a body
 // that cannot be chunked skips the header scan — four byte comparisons instead of
 // a scan of the whole header block.
-@[inline]
+@[direct_array_access; inline]
 fn chunked_tail(body []u8) bool {
 	if body.len < 4 {
 		return false
@@ -426,6 +426,7 @@ fn chunked_tail(body []u8) bool {
 // The transport rejects a transfer-encoded request whose final coding is not
 // chunked, so the presence of the header is the whole test. It runs only for a
 // body that already passed the tail check, and it allocates nothing.
+@[direct_array_access]
 fn chunked_request(headers []u8) bool {
 	mut at := 0
 	for at < headers.len {
@@ -445,6 +446,7 @@ fn chunked_request(headers []u8) bool {
 // never overtakes the read position and no buffer is allocated. The body is the
 // transport's own read buffer, which nothing else reads for the rest of the
 // request.
+@[direct_array_access]
 fn dechunk(mut body []u8) !int {
 	mut read := 0
 	mut write := 0
@@ -473,6 +475,7 @@ fn dechunk(mut body []u8) !int {
 // the offset of its data. The line is hexadecimal digits, an optional chunk
 // extension and a CRLF; a size larger than the body itself is a malformed
 // request, not a length to allocate for.
+@[direct_array_access]
 fn chunk_size(body []u8, at int) !(int, int) {
 	mut size := u64(0)
 	limit := u64(body.len)
@@ -507,7 +510,7 @@ fn chunk_size(body []u8, at int) !(int, int) {
 
 // line_end returns the offset of the `\n` that ends the line starting at `from`,
 // or the length of `raw` when the last line has none.
-@[inline]
+@[direct_array_access; inline]
 fn line_end(raw []u8, from int) int {
 	for i in from .. raw.len {
 		if raw[i] == `\n` {
@@ -520,6 +523,7 @@ fn line_end(raw []u8, from int) int {
 // index_byte returns the offset of `b` in `raw`, or -1 when it is absent. The
 // loop is by index: an element-wise `for b in raw` over `[]u8` is an order of
 // magnitude slower on V 0.5.3.
+@[direct_array_access]
 fn index_byte(raw []u8, b u8) int {
 	for i in 0 .. raw.len {
 		if raw[i] == b {

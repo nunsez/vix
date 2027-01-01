@@ -5,6 +5,7 @@ import vix.internal.bytes
 
 // header_line_end returns the offset of the CR of the CRLF line that starts at
 // `at`. A line without CRLF is read to the end of `buf`.
+@[direct_array_access]
 pub fn header_line_end(buf []u8, at int) int {
 	mut e := at
 	for e + 1 < buf.len {
@@ -18,6 +19,7 @@ pub fn header_line_end(buf []u8, at int) int {
 
 // header_name_matches reports whether the line `buf[at..end]` names `name`,
 // compared case-insensitively and followed by a colon.
+@[direct_array_access]
 pub fn header_name_matches(buf []u8, at int, end int, name string) bool {
 	if end - at < name.len + 1 || buf[at + name.len] != `:` {
 		return false
@@ -27,6 +29,7 @@ pub fn header_name_matches(buf []u8, at int, end int, name string) bool {
 
 // header_value returns the first value of `name` in a raw response header block,
 // trimmed, as a slice into the block.
+@[direct_array_access]
 pub fn header_value(block []u8, name string) ?[]u8 {
 	mut at := 0
 	for at < block.len {
@@ -41,6 +44,7 @@ pub fn header_value(block []u8, name string) ?[]u8 {
 
 // has_header reports whether a raw response header block carries `name`,
 // compared case-insensitively.
+@[direct_array_access]
 pub fn has_header(block []u8, name string) bool {
 	mut at := 0
 	for at < block.len {

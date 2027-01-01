@@ -91,6 +91,7 @@ pub fn has_prefix_fold(raw []u8, prefix string) bool {
 }
 
 // contains_fold reports whether `raw` contains `needle`, ignoring ASCII case.
+@[direct_array_access]
 pub fn contains_fold(raw []u8, needle string) bool {
 	if needle.len > raw.len {
 		return false

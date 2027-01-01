@@ -12,6 +12,7 @@ import vix.url
 // key_eq compares a raw, still percent-encoded key against a plain name,
 // decoding %XX on the fly. It allocates nothing. A malformed escape is compared
 // literally, so such a key stays reachable.
+@[direct_array_access]
 fn key_eq(raw []u8, name string, plus_is_space bool) bool {
 	mut i := 0
 	mut j := 0
@@ -272,6 +273,7 @@ fn parse_float_bytes(data &u8, len int, bits int, decode_escapes bool, plus_is_s
 // find_query_value returns the raw, still percent-encoded value of the first
 // pair whose key matches `name`. The returned slice points into `raw`, so it is
 // valid only as long as `raw` is. The scan allocates nothing.
+@[direct_array_access]
 fn find_query_value(raw []u8, name string) ?[]u8 {
 	mut i := 0
 	for i < raw.len {

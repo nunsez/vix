@@ -82,6 +82,7 @@ fn valid_utf8(data &u8, len int) bool {
 }
 
 // accept checks the bytes of one fragment and keeps the unfinished rune state.
+@[direct_array_access]
 fn (mut state Utf8State) accept(bytes []u8) bool {
 	// Index the slice instead of `for byte in bytes`: the latter compiles to a
 	// bounds-checked `array_get` call per byte, while `bytes[i]` is a direct load
@@ -329,6 +330,7 @@ fn unmask(mut payload []u8, mask []u8) {
 
 // frame_head writes the header of one unmasked server frame into `head` and
 // returns its length. The length uses the shortest canonical form.
+@[direct_array_access]
 fn frame_head(mut head [10]u8, opcode u8, n int) int {
 	head[0] = 0x80 | opcode
 	if n < 126 {

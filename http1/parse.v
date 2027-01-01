@@ -433,6 +433,7 @@ fn chunk_feed(decoder Chunked, buf []u8, limits vix.Limits) !Chunked {
 // parse_chunk_size reads the size field of a chunk size line: hexadecimal digits,
 // then optionally a chunk extension after a semicolon, which no handler sees and
 // which is skipped. A size above `max_length` is refused rather than wrapped.
+@[direct_array_access]
 fn parse_chunk_size(line []u8) !i64 {
 	mut size := i64(0)
 	mut digits := 0

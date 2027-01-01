@@ -219,6 +219,7 @@ pub fn (mut c Request) form_f64(name string) !f64 {
 // find_form_value scans a urlencoded body for the first pair named `name` and
 // decodes only the matched value. The name is compared with its escapes decoded on
 // the fly, so the scan allocates nothing until it finds the field.
+@[direct_array_access]
 fn find_form_value(body string, name string) ?string {
 	mut start := 0
 	for i := 0; i <= body.len; i++ {

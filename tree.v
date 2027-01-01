@@ -146,6 +146,7 @@ fn new_trie() Trie {
 // child returns the static child of `idx` matching `seg`, or -1. It is the only
 // access path to the static children. The key is a view of the path, not a copy:
 // a lookup only reads the bytes, so the match allocates nothing.
+@[direct_array_access]
 fn (t &Trie) child(idx int, seg []u8) int {
 	if seg.len == 0 {
 		return t.nodes[idx].static[''] or { -1 }
@@ -178,6 +179,7 @@ struct MatchResult {
 // the param route serve the methods the static one lacks. A path that exists
 // without a handler for `method` yields `method_not_allowed` with every method
 // the matching branches accept.
+@[direct_array_access]
 fn (t &Trie) match(method Method, path []u8) MatchResult {
 	if path.len == 0 || path[0] != `/` {
 		return MatchResult{ kind: .not_found }
@@ -203,6 +205,7 @@ fn (t &Trie) match(method Method, path []u8) MatchResult {
 // returns the handler index, or -1 when no branch has one; every terminal node
 // it reaches on the way records its methods into `allowed`, so a path that
 // exists without this method becomes a 405 instead of a 404.
+@[direct_array_access]
 fn (t &Trie) walk(idx int, method Method, path []u8, pos int, mut allowed []string) int {
 	mut end := pos
 	for end < path.len && path[end] != `/` {
@@ -243,6 +246,7 @@ fn (t &Trie) walk(idx int, method Method, path []u8, pos int, mut allowed []stri
 // contains_double_slash reports whether `path` has an empty segment in
 // `[pos, path.len)`: a wildcard never spans one, because an empty segment is a
 // route of its own.
+@[direct_array_access]
 fn contains_double_slash(path []u8, pos int) bool {
 	mut at := pos
 	for at + 1 < path.len {
@@ -257,6 +261,7 @@ fn contains_double_slash(path []u8, pos int) bool {
 // settle finishes a branch at `child`: when the segment ends the path it reads
 // the handler of that node, otherwise it keeps descending. A terminal node with
 // no handler for `method` still contributes its methods to `allowed`.
+@[direct_array_access]
 fn (t &Trie) settle(child int, method Method, path []u8, end int, last bool, mut allowed []string) int {
 	if !last {
 		return t.walk(child, method, path, end + 1, mut allowed)
@@ -290,6 +295,7 @@ fn (t &Trie) record_allowed(idx int, mut allowed []string) {
 // a param takes one segment and a wildcard takes the rest. The values are the
 // raw, still encoded segments, under the name the pattern gave them; a slice the
 // caller owns is reused across requests instead of allocating one per match.
+@[direct_array_access]
 fn extract_params(segments []Segment, path []u8, mut params []ParamKV) {
 	mut pos := 1
 	for segment in segments {

@@ -293,6 +293,7 @@ pub fn (mut c Request) body_str() !string {
 // overflowing body is a `400 invalid_body`. It consumes the body like body_str;
 // a buffered body is parsed in place and a streamed one is scanned through a
 // stack word, so neither path copies the body.
+@[direct_array_access]
 pub fn (mut c Request) body_i64() !i64 {
 	c.check_alive('body_i64')
 	if isnil(c.raw) {

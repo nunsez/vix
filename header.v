@@ -129,6 +129,7 @@ struct HeaderLine {
 // `start`. A trailing `\r` is dropped, leading and trailing spaces and tabs of
 // the value are skipped, and a line without a colon or with an empty name is
 // skipped.
+@[direct_array_access]
 fn next_header_line(raw []u8, start int) ?HeaderLine {
 	mut i := start
 	for i < raw.len {
@@ -191,6 +192,7 @@ fn split_headers(raw []u8, mut out []HeaderKV) {
 // find_raw_header returns the value of the first header matching `name`, as a
 // slice into `raw`: no copy, no materialization. Matching is ASCII
 // case-insensitive; the returned slice is valid only as long as `raw` is.
+@[direct_array_access]
 fn find_raw_header(raw []u8, name string) ?[]u8 {
 	mut i := 0
 	for i < raw.len {
@@ -215,6 +217,7 @@ pub fn request_header(raw []u8, name string) string {
 // find_cookie returns the value of a cookie in a raw `Cookie` header value
 // (`a=1; b=2`). Spaces around the name and the value are trimmed, the value is
 // not percent-decoded, and the first match wins.
+@[direct_array_access]
 fn find_cookie(raw string, name string) ?string {
 	mut i := 0
 	for i < raw.len {
