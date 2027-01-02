@@ -34,8 +34,8 @@ fn main() {
 	ctx.add_flow(
 		id:   'openssl'
 		help: 'run the http1 TLS tests with the optional OpenSSL backend'
-		flow: cmd('v', '-d', 'vix_openssl', 'test', 'http1/tls_test.v',
-			'http1/tls_linux_test.v')
+		flow: cmd('v', '-d', 'vix_openssl', 'test', 'src/http1/tls_test.v',
+			'src/http1/tls_linux_test.v')
 	)
 	ctx.add_flow(
 		id:   'check-md'
