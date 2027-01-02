@@ -1,5 +1,6 @@
 module http2
 
+import strings
 import vix.socket_server
 
 fn base64url_value(c u8) int {
@@ -71,6 +72,56 @@ fn (f Factory) upgrade_connection(worker voidptr, mut c socket_server.Connection
 	return new_h2_upgrade_connection(w, mut c, req)
 }
 
+// filter_upgrade_headers removes HTTP/1 connection-specific fields and replaces
+// the framing headers with a canonical Content-Length for the buffered upgrade
+// request body. The result is the raw header block of HTTP/2 stream 1.
+fn filter_upgrade_headers(raw []u8, body_len int, has_body bool) ([]u8, int) {
+	mut out := []u8{}
+	mut count := 0
+	mut at := 0
+	for at < raw.len {
+		mut end := at
+		for end < raw.len && raw[end] != `\n` {
+			end++
+		}
+		mut line_end := end
+		if line_end > at && raw[line_end - 1] == `\r` {
+			line_end--
+		}
+		if line_end > at {
+			mut colon := at
+			for colon < line_end && raw[colon] != `:` {
+				colon++
+			}
+			if colon > at && colon < line_end {
+				name := raw[at..colon].bytestr()
+				skip := strings.equal_fold(name, 'connection')
+					|| strings.equal_fold(name, 'upgrade')
+					|| strings.equal_fold(name, 'http2-settings')
+					|| strings.equal_fold(name, 'keep-alive')
+					|| strings.equal_fold(name, 'proxy-connection')
+					|| strings.equal_fold(name, 'transfer-encoding')
+					|| strings.equal_fold(name, 'content-length')
+				if !skip {
+					out << raw[at..line_end]
+					out << `\r`
+					out << `\n`
+					count++
+				}
+			}
+		}
+		at = if end < raw.len { end + 1 } else { raw.len }
+	}
+	if has_body {
+		out << 'Content-Length: '.bytes()
+		out << body_len.str().bytes()
+		out << `\r`
+		out << `\n`
+		count++
+	}
+	return out, count
+}
+
 fn new_h2_upgrade_connection(worker &H2Worker, mut c socket_server.Connection, req socket_server.UpgradeRequest) !socket_server.Protocol {
 	mut h := new_h2_state(worker, mut c)!
 	h.queue_initial_settings()
@@ -84,12 +135,13 @@ fn new_h2_upgrade_connection(worker &H2Worker, mut c socket_server.Connection, r
 		return error('http2: upgrade settings overflow a stream window')
 	}
 	h.last_stream_id = 1
+	headers, header_count := filter_upgrade_headers(req.headers, req.body.len, req.has_body)
 	head := RequestHead{
 		method:             req.method.bytes()
 		path:               req.path.bytes()
 		query:              req.query.bytes()
-		headers:            req.headers
-		header_count:       req.header_count
+		headers:            headers
+		header_count:       header_count
 		content_length:     i64(req.body.len)
 		has_content_length: req.has_body
 	}

@@ -125,6 +125,10 @@ fn h2_app() !&vix.App {
 				return err
 			}
 		})!
+		r.get('/bad-header', fn (mut c vix.Ctx) ! {
+			c.resp.headers << 'Bad Name: value\r\n'.bytes()
+			c.resp.text('bad')
+		})!
 	})!
 	return app
 }
@@ -1520,6 +1524,74 @@ fn test_h2_headers_on_half_closed_remote_resets_stream() {
 	}
 	assert got_rst
 	assert code == code_stream_closed
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_goaway_refuses_new_streams() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut goaway_payload := []u8{}
+	append_goaway_payload(mut goaway_payload, 0, code_no_error, []u8{})
+	mut goaway := []u8{}
+	append_frame(mut goaway, frame_goaway, 0, 0, goaway_payload)!
+	c.write(goaway)!
+	c.write_headers(1, request_headers('GET', '/hello'), true)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst
+	assert code == code_refused_stream
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_rejects_duplicate_and_disagreeing_host() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	mut headers := request_headers('GET', '/hello')
+	headers << HeaderField{
+		name:  'host'
+		value: 'localhost'
+	}
+	headers << HeaderField{
+		name:  'host'
+		value: 'localhost'
+	}
+	c.write_headers(1, headers, true)!
+	mut code := u32(0)
+	mut got_rst := false
+	for _ in 0 .. 20 {
+		f := c.read_frame()!
+		if f.header.ftype == frame_rst_stream && f.header.stream_id == 1 {
+			code = parse_rst_stream(f.payload)!
+			got_rst = true
+			break
+		}
+	}
+	assert got_rst
+	assert code == code_protocol_error
+	c.close()
+	t.stop()!
+}
+
+fn test_h2_invalid_response_header_is_a_500() {
+	app := h2_app()!
+	mut t := h2_start(app, Options{})!
+	mut c := h2_open(t.addr)!
+	c.write_headers(1, request_headers('GET', '/bad-header'), true)!
+	resp := c.read_response(1)!
+	assert resp.status == 500
+	assert resp.body.bytestr() == 'the response headers are invalid'
 	c.close()
 	t.stop()!
 }

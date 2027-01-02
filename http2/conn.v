@@ -10,9 +10,11 @@ import time
 import vix
 import vix.adapter.kit
 import vix.internal.bytes as vbytes
+import vix.internal.http as ihttp
 import vix.socket_server
 
 const file_chunk_size = 64 * 1024
+const max_header_block_slack = 4096
 
 // H2BodyReader is the streaming request body of one HTTP/2 stream. Reads block
 // on the connection condition until the connection loop appends DATA or ends the
@@ -138,6 +140,13 @@ mut:
 	conn                &H2StreamConn = unsafe { nil }
 }
 
+// can_close reports whether a stream has finished both directions and may be
+// removed from the connection. The caller holds `state.mu`.
+fn (st &H2Stream) can_close() bool {
+	return st.task_done && (st.send_done || st.reset) && (st.remote_closed || st.reset)
+		&& (!st.detached || st.local_closed)
+}
+
 struct RequestHead {
 	method             []u8
 	path               []u8
@@ -201,6 +210,7 @@ mut:
 	closed                   bool
 	goaway_received          bool
 	goaway_sent              bool
+	goaway_last_stream_id    u32
 }
 
 fn new_h2_connection(worker &H2Worker, mut c socket_server.Connection) !socket_server.Protocol {
@@ -249,6 +259,13 @@ fn (mut s H2Conn) is_closing() bool {
 
 fn (s &H2Conn) state_ptr() voidptr {
 	return voidptr(s)
+}
+
+fn (s &H2Conn) header_block_limit() int {
+	if s.max_header_list_size > 1_000_000_000 {
+		return 2_000_000_000
+	}
+	return s.max_header_list_size * 2 + max_header_block_slack
 }
 
 fn (s &H2Conn) is_read_idle() bool {
@@ -364,6 +381,9 @@ fn (mut s H2Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 			}
 			return
 		}
+		if s.is_closing() {
+			break
+		}
 	}
 	remaining := c.filled - consumed
 	if remaining > 0 {
@@ -373,13 +393,7 @@ fn (mut s H2Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 	}
 	c.filled = remaining
 	s.schedule_pending()
-	if !s.is_closing() {
-		s.pump_out(mut c, mut h)
-	} else if c.filled == 0 {
-		// Keep the output path alive when the connection is closing; the loop
-		// finishes it after the GOAWAY frame is flushed.
-		s.pump_out(mut c, mut h)
-	}
+	s.pump_out(mut c, mut h)
 }
 
 fn (mut s H2Conn) on_full(mut c socket_server.Connection, mut h hub.Hub) bool {
@@ -561,7 +575,7 @@ fn (mut s H2Conn) handle_frame(mut c socket_server.Connection, mut h hub.Hub, hd
 			return s.handle_window_update(mut c, mut h, hdr, payload)
 		}
 		frame_rst_stream {
-			code := parse_rst_stream(payload) or {
+			_ := parse_rst_stream(payload) or {
 				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
 			}
 			s.mu.lock()
@@ -580,17 +594,28 @@ fn (mut s H2Conn) handle_frame(mut c socket_server.Connection, mut h hub.Hub, hd
 				return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: RST_STREAM on an idle stream')
 			}
 			s.mu.unlock()
-			_ = code
 			return true
 		}
 		frame_goaway {
 			goaway := parse_goaway(payload) or {
 				return s.fail_connection(mut c, mut h, code_frame_size_error, err.msg())
 			}
-			_ = goaway
 			s.mu.lock()
 			s.goaway_received = true
+			s.goaway_last_stream_id = goaway.last_stream_id
+			mut to_reset := []u32{}
+			for id in s.streams.keys() {
+				if id > goaway.last_stream_id {
+					to_reset << id
+				}
+			}
 			s.mu.unlock()
+			for id in to_reset {
+				s.send_rst_stream(id, code_refused_stream)
+			}
+			if goaway.error_code != code_no_error {
+				return s.fail_connection(mut c, mut h, goaway.error_code, 'http2: peer sent GOAWAY')
+			}
 			return true
 		}
 		frame_priority {
@@ -732,10 +757,15 @@ fn (mut s H2Conn) handle_headers(mut c socket_server.Connection, mut h hub.Hub, 
 		s.send_rst_stream(hdr.stream_id, code_protocol_error)
 		return true
 	}
+	if parsed.fragment.len > s.header_block_limit() {
+		return s.fail_connection(mut c, mut h, code_enhance_your_calm, 'http2: header block is too large')
+	}
 	end_stream := hdr.flags & flag_end_stream != 0
 	s.mu.lock()
 	existing := hdr.stream_id in s.streams
 	last := s.last_stream_id
+	goaway := s.goaway_received
+	goaway_last := s.goaway_last_stream_id
 	s.mu.unlock()
 	if existing {
 		s.mu.lock()
@@ -770,6 +800,13 @@ fn (mut s H2Conn) handle_headers(mut c socket_server.Connection, mut h hub.Hub, 
 	if hdr.stream_id <= last {
 		return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: stream id did not increase')
 	}
+	if goaway && hdr.stream_id > goaway_last {
+		s.mu.lock()
+		s.last_stream_id = hdr.stream_id
+		s.mu.unlock()
+		s.send_rst_stream(hdr.stream_id, code_refused_stream)
+		return true
+	}
 	s.mu.lock()
 	s.last_stream_id = hdr.stream_id
 	if s.active_streams >= s.max_concurrent_streams {
@@ -795,6 +832,12 @@ fn (mut s H2Conn) handle_continuation(mut c socket_server.Connection, mut h hub.
 	if !s.expect_continuation || hdr.stream_id != s.cont_stream_id {
 		s.mu.unlock()
 		return s.fail_connection(mut c, mut h, code_protocol_error, 'http2: unexpected CONTINUATION')
+	}
+	if s.cont_block.len + payload.len > s.header_block_limit() {
+		s.expect_continuation = false
+		s.cont_block = []u8{}
+		s.mu.unlock()
+		return s.fail_connection(mut c, mut h, code_enhance_your_calm, 'http2: header block is too large')
 	}
 	s.cont_block << payload
 	if hdr.flags & flag_end_headers == 0 {
@@ -836,7 +879,7 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 				st.body_end = true
 				st.remote_closed = true
 			}
-			if st.task_done && st.send_done && (!st.detached || st.local_closed) {
+			if st.can_close() {
 				s.close_stream_locked(mut st)
 			} else {
 				s.cond.broadcast()
@@ -883,6 +926,10 @@ fn (mut s H2Conn) start_stream_locked(stream_id u32, head RequestHead, complete 
 	}
 	stream.conn = &H2StreamConn{
 		stream: stream
+		reader: H2BodyReader{
+			stream:  stream
+			timeout: s.limits.request_timeout
+		}
 	}
 	stream.raw.method = head.method
 	stream.raw.path = head.path
@@ -1063,7 +1110,7 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 		st.remote_closed = true
 	}
 	s.cond.broadcast()
-	if end_stream && st.task_done && st.send_done && (!st.detached || st.local_closed) {
+	if end_stream && st.can_close() {
 		s.close_stream_locked(mut st)
 	}
 	s.mu.unlock()
@@ -1120,6 +1167,8 @@ fn parse_request_headers(fields []HeaderField, stream_id u32) !RequestHead {
 	mut path := ''
 	mut scheme := ''
 	mut authority := ''
+	mut authority_seen := false
+	mut host := ''
 	mut seen_regular := false
 	mut regular := []HeaderField{}
 	mut cookies := []string{}
@@ -1153,9 +1202,10 @@ fn parse_request_headers(fields []HeaderField, stream_id u32) !RequestHead {
 					scheme = hf.value
 				}
 				':authority' {
-					if authority != '' {
+					if authority_seen || hf.value == '' {
 						return h2_error(code_protocol_error, stream_id, 'http2: duplicate :authority')
 					}
+					authority_seen = true
 					authority = hf.value
 				}
 				else {
@@ -1178,6 +1228,13 @@ fn parse_request_headers(fields []HeaderField, stream_id u32) !RequestHead {
 			cookies << hf.value
 			continue
 		}
+		if hf.name == 'host' {
+			if host != '' || hf.value == '' {
+				return h2_error(code_protocol_error, stream_id, 'http2: duplicate or empty host')
+			}
+			host = hf.value
+			continue
+		}
 		if hf.name == 'content-length' {
 			n := strconv.parse_int(hf.value.trim_space(), 10, 64) or {
 				return h2_error(code_protocol_error, stream_id, 'http2: invalid content-length')
@@ -1195,6 +1252,18 @@ fn parse_request_headers(fields []HeaderField, stream_id u32) !RequestHead {
 	}
 	if method == '' || path == '' || scheme == '' {
 		return h2_error(code_protocol_error, stream_id, 'http2: missing request pseudo-header')
+	}
+	if !ihttp.is_token(method) || !ihttp.is_token(scheme) {
+		return h2_error(code_protocol_error, stream_id, 'http2: invalid request pseudo-header')
+	}
+	if authority != '' && host != '' && !strings.equal_fold(authority, host) {
+		return h2_error(code_protocol_error, stream_id, 'http2: host and :authority disagree')
+	}
+	if authority == '' {
+		authority = host
+	}
+	if authority == '' {
+		return h2_error(code_protocol_error, stream_id, 'http2: missing :authority or host')
 	}
 	if method == 'CONNECT' {
 		return h2_error(code_protocol_error, stream_id, 'http2: CONNECT is not supported')
@@ -1319,20 +1388,13 @@ fn (mut s H2Conn) abort_task(mut st H2Stream) {
 fn (mut s H2Conn) finish_task(mut st H2Stream) {
 	s.mu.lock()
 	st.task_done = true
-	if st.detached {
-		if st.local_closed && (st.send_done || st.reset) && (st.remote_closed || st.reset) {
-			s.close_stream_locked(mut st)
-		}
-		s.mu.unlock()
-		return
-	}
-	if (st.send_done && st.remote_closed) || st.reset {
+	if st.can_close() {
 		s.close_stream_locked(mut st)
 	}
 	s.mu.unlock()
 }
 
-fn parse_response_headers(block []u8) []HeaderField {
+fn parse_response_headers(block []u8) ![]HeaderField {
 	mut out := []HeaderField{}
 	mut at := 0
 	for at < block.len {
@@ -1352,19 +1414,24 @@ fn parse_response_headers(block []u8) []HeaderField {
 					break
 				}
 			}
-			if colon > at {
-				raw_name := vbytes.trim_space(block[at..colon])
-				if raw_name.len > 0 {
-					name := unsafe { tos(raw_name.data, raw_name.len) }.to_lower()
-					value := vbytes.trim_space(block[colon + 1..line_end]).bytestr()
-					if name != 'connection' && name != 'keep-alive' && name != 'proxy-connection'
-						&& name != 'transfer-encoding' && name != 'upgrade' && name != 'date'
-						&& name != 'content-length' {
-						out << HeaderField{
-							name:  name
-							value: value
-						}
-					}
+			if colon <= at {
+				return error('http2: malformed response header')
+			}
+			raw_name := block[at..colon].bytestr()
+			if raw_name.starts_with(':') || !ihttp.is_token(raw_name) {
+				return error('http2: invalid response header name')
+			}
+			value := vbytes.trim_ows(block[colon + 1..line_end]).bytestr()
+			if has_line_break_bytes(value) {
+				return error('http2: invalid response header value')
+			}
+			name := raw_name.to_lower()
+			if name != 'connection' && name != 'keep-alive' && name != 'proxy-connection'
+				&& name != 'transfer-encoding' && name != 'upgrade' && name != 'date'
+				&& name != 'content-length' {
+				out << HeaderField{
+					name:  name
+					value: value
 				}
 			}
 		}
@@ -1517,7 +1584,7 @@ fn (mut st H2Stream) send_data(payload []u8, end_stream bool) ! {
 	}
 }
 
-fn build_response_fields(status int, block []u8, content_type string, date string, content_length i64, has_length bool) []HeaderField {
+fn build_response_fields(status int, block []u8, content_type string, date string, content_length i64, has_length bool) ![]HeaderField {
 	mut fields := []HeaderField{}
 	fields << HeaderField{
 		name:  ':status'
@@ -1535,7 +1602,7 @@ fn build_response_fields(status int, block []u8, content_type string, date strin
 			value: content_type
 		}
 	}
-	for hf in parse_response_headers(block) {
+	for hf in parse_response_headers(block)! {
 		fields << hf
 	}
 	if has_length {
@@ -1665,10 +1732,24 @@ fn (mut st H2Stream) respond(ctx &vix.Ctx, mut scratch &kit.Worker) {
 			}
 		}
 	}
-	with_body := !kit.bodyless(final_status) && !head_request
 	date := s.date_line()
 	mut fields := build_response_fields(final_status, ctx.resp.headers, content_type, date, length,
-		has_length && !kit.bodyless(final_status))
+		has_length && !kit.bodyless(final_status)) or {
+		eprintln('vix/http2: invalid response header: ${err.msg()}')
+		if file_open {
+			os_file.close()
+			file_open = false
+		}
+		final_status = 500
+		payload = 'the response headers are invalid'.bytes()
+		is_file = false
+		is_stream = false
+		has_length = true
+		length = i64(payload.len)
+		content_type = ''
+		build_response_fields(final_status, []u8{}, '', date, length, true) or { []HeaderField{} }
+	}
+	with_body := !kit.bodyless(final_status) && !head_request
 	if is_file {
 		if plan.accept_ranges {
 			fields << HeaderField{

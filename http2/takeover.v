@@ -10,16 +10,13 @@ import time
 struct H2StreamConn {
 mut:
 	stream        &H2Stream = unsafe { nil }
+	reader        H2BodyReader
 	read_timeout  time.Duration
 	write_timeout time.Duration
 }
 
 fn (mut c H2StreamConn) read(mut buf []u8) !int {
-	mut r := H2BodyReader{
-		stream:  c.stream
-		timeout: c.read_timeout
-	}
-	return r.read(mut buf)
+	return c.reader.read(mut buf)
 }
 
 fn (mut c H2StreamConn) write(data []u8) !int {
@@ -58,7 +55,7 @@ fn (mut c H2StreamConn) close() ! {
 			return
 		}
 		st.send_done = true
-		if st.task_done && st.remote_closed && (!st.detached || st.local_closed) {
+		if st.can_close() {
 			s.close_stream_locked(mut st)
 		}
 		s.mu.unlock()
@@ -82,6 +79,7 @@ fn (mut c H2StreamConn) close() ! {
 
 fn (mut c H2StreamConn) set_read_timeout(d time.Duration) {
 	c.read_timeout = d
+	c.reader.timeout = d
 }
 
 fn (mut c H2StreamConn) set_write_timeout(d time.Duration) {
