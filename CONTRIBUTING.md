@@ -35,7 +35,7 @@ runs the default mode and does not run the suite in other modes. A test that mea
 allocations asks the heap whether it is accounted at all: `-gc none` reports 0 bytes (E85), so
 the measurement would be a false pass and the test skips instead.
 
-`v test .` is recursive and already covers `adapter/`, `middleware/`, `examples/` and
+`v test .` is recursive and already covers `src/adapter/`, `src/middleware/`, `examples/` and
 `benchmarks/`. Do not write `v test ./...` — V does not accept it.
 
 `v build .` fails on a library root by design (`project must include a main module`); build
@@ -43,30 +43,31 @@ an example instead: `v -o bin/hello build examples/hello`.
 
 ## Module layout
 
-Sources live at the **repository root**: `v.mod` says `name: 'vix'` and root files say
-`module vix`. V resolves an import by directory name, so `import vix` from a submodule would
-only find the root when the checkout is itself named `vix`. `vix/alias.v` removes that
-requirement:
+Sources live under `src/`: `v.mod` says `name: 'vix'` and `base_url: 'src'`, and files in
+`src/` say `module vix`. V resolves package sources and submodules relative to `base_url`.
+V resolves an import by directory name, so `import vix` from a submodule would only find the
+root when the checkout is itself named `vix`. `vix/alias.v` removes that requirement:
 
 ```v ignore
-@[alias: '@VMODROOT']
+@[alias: '@VMODROOT/src']
 module vix
 ```
 
 It is the only `vix/` directory allowed, it holds no code, and it makes `import vix` and
-`import vix.test` resolve to the root in any checkout — a worktree, an extracted release
+`import vix.test` resolve to `src/` in any checkout — a worktree, an extracted release
 tarball, a differently named clone.
 
-A subdirectory is a submodule, and its name is both the module name and the import path:
-`middleware/session/` is `module session`, imported as `vix.middleware.session`, and
-`adapter/kit/` is `module kit`, imported as `vix.adapter.kit`. `examples/*` are `module main`:
-they are built, not imported. A subdirectory that would need a different module name is a
-reason to rename the directory, not to add an exception.
+A subdirectory of `src/` is a submodule, and its name is both the module name and the import
+path: `src/middleware/session/` is `module session`, imported as `vix.middleware.session`, and
+`src/adapter/kit/` is `module kit`, imported as `vix.adapter.kit`. `examples/*` are `module
+main` at the repository root: they are built, not imported. A subdirectory that would need a
+different module name is a reason to rename the directory, not to add an exception.
 
 Dependency direction is always inward: adapter → core, middleware → core, never the reverse.
 Submodules cannot reach each other through the root without a cycle, so anything shared lives
-in the root module. New capabilities follow the placement rule in `SPECIFICATION.md` (D280):
-core, transport, `plugin/`, `middleware/`, a standalone submodule, or an example.
+in the root module under `src/`. New capabilities follow the placement rule in
+`SPECIFICATION.md` (D280): core, transport, `src/plugin/`, `src/middleware/`, a standalone
+submodule, or an example.
 
 ## Formatting
 
@@ -165,9 +166,9 @@ The hot path is measured, not guessed. Before touching it:
 A benchmark lives in one of three places, and which one is decided by what it needs to reach:
 
 - **Private internals** — a `*_bench_test.v` in the module that owns the private symbol (the
-  root module for core internals, `middleware/` for a middleware), gated by `VIX_BENCH`, so that
+  root module for core internals, `src/middleware/` for a middleware), gated by `VIX_BENCH`, so that
   `v test .` compiles it and returns without measuring:
-  `env VIX_BENCH=1 v -prod -stats test router_bench_test.v`. A benchmark is never a reason to
+  `env VIX_BENCH=1 v -prod -stats test src/router_bench_test.v`. A benchmark is never a reason to
   make a symbol `pub`.
 - **Public API only** — a program under `benchmarks/` (`module main`), run with
   `v -prod run benchmarks/<name>.v`, which is the command an `E*` entry cites. A helper two
@@ -211,7 +212,7 @@ vix has no mocking layer, and does not need one: a dependency lives in the user'
   for values that belong to one request (a clock, a transaction), never for a dependency.
 - **Handler** — build a small app with a stub route. An `App` is cheap, so a middleware or
   limit test does not need the real controller behind it.
-- **Transport** — implement `vix.Server` and pass it to `App.run`; `server_test.v` does this to
+- **Transport** — implement `vix.Server` and pass it to `App.run`; `src/server_test.v` does this to
   check the adapter contract without a socket.
 
 ## Testing an application

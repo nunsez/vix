@@ -104,7 +104,7 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 ### Fixed
 
 - **`viper` builds on macOS again.** The kTLS source lives in the platform-selected
-  `tls_linux.v` and its body is guarded by `$if !vix_openssl`, so V 0.5.3 does not compile
+  `src/http1/tls_linux.v` and its body is guarded by `$if !vix_openssl`, so V 0.5.3 does not compile
   Linux-only declarations on macOS or in the OpenSSL build.
 
 ## [0.5.0] - 2026-12-28
@@ -245,7 +245,7 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   and allocate nothing per frame; the hub, its maps and slices, `Client` and its buffers live on
   the ordinary heap and are released when the connection finishes, so long echo sessions and
   connection churn keep RSS flat.
-- **Per-connection closures in `viper` and `plugin/ws`.** Callbacks use plain functions and
+- **Per-connection closures in `viper` and `src/plugin/ws`.** Callbacks use plain functions and
   `Handler.data`; attach queues post one persistent wake closure, and `viper` recycles connection
   parsers while detached connections keep a separate `ViperConn` view. `Ws` releases its buffers,
   request snapshot strings and itself after `on_close`.

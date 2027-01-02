@@ -571,8 +571,8 @@ fn test_tls_alpn_h2() {
 	app := h2_app()!
 	mut t := h2_start(app, Options{
 		tls: socket_server.TlsConfig{
-			cert: 'socket_server/testdata/tls_cert.pem'
-			key:  'socket_server/testdata/tls_key.pem'
+			cert: 'src/socket_server/testdata/tls_cert.pem'
+			key:  'src/socket_server/testdata/tls_key.pem'
 		}
 	})!
 	mut c := h2_open_tls(t.addr, ['h2'])!
@@ -1032,8 +1032,8 @@ fn test_tls_alpn_http1_fallback() {
 	app := h2_app()!
 	mut t := h2_start(app, Options{
 		tls: socket_server.TlsConfig{
-			cert: 'socket_server/testdata/tls_cert.pem'
-			key:  'socket_server/testdata/tls_key.pem'
+			cert: 'src/socket_server/testdata/tls_cert.pem'
+			key:  'src/socket_server/testdata/tls_key.pem'
 		}
 	})!
 	host := t.addr.all_before_last(':')
@@ -1077,8 +1077,8 @@ fn test_h2_malformed_preface_closes() {
 	app := h2_app()!
 	mut t := h2_start(app, Options{
 		tls: socket_server.TlsConfig{
-			cert: 'socket_server/testdata/tls_cert.pem'
-			key:  'socket_server/testdata/tls_key.pem'
+			cert: 'src/socket_server/testdata/tls_cert.pem'
+			key:  'src/socket_server/testdata/tls_key.pem'
 		}
 	})!
 	host := t.addr.all_before_last(':')

@@ -23,10 +23,10 @@ mut:
 	stream &sse.Stream = unsafe { nil }
 }
 
-const tls_cert_path = 'socket_server/testdata/tls_cert.pem'
-const tls_key_path = 'socket_server/testdata/tls_key.pem'
-const tls_ec_cert_path = 'socket_server/testdata/tls_ec_cert.pem'
-const tls_ec_key_path = 'socket_server/testdata/tls_ec_key.pem'
+const tls_cert_path = 'src/socket_server/testdata/tls_cert.pem'
+const tls_key_path = 'src/socket_server/testdata/tls_key.pem'
+const tls_ec_cert_path = 'src/socket_server/testdata/tls_ec_cert.pem'
+const tls_ec_key_path = 'src/socket_server/testdata/tls_ec_key.pem'
 const tls_test_file_path = '/tmp/vix_socket_server_tls_test_file.txt'
 
 fn tls_app() !&vix.App {
@@ -312,7 +312,7 @@ fn test_tls_config_validation_errors() ! {
 	mut missing := new_server(socket_server.Options{
 		listen: socket_server.listen_for_test('127.0.0.1:0')
 		tls:    socket_server.TlsConfig{
-			cert: 'socket_server/testdata/missing.pem'
+			cert: 'src/socket_server/testdata/missing.pem'
 			key:  tls_key_path
 		}
 	}.resolved())

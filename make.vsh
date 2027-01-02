@@ -90,21 +90,21 @@ const bench_programs = ['ctx', 'dispatch', 'middleware', 'links', 'scratch', 'e2
 // owns the symbol it measures, so the `-path` mapping of the test flow is needed for the
 // ones outside the root, and `VIX_BENCH` makes a plain `v test .` return without measuring.
 const bench_tests = [
-	'router_bench_test.v',
-	'query_bench_test.v',
-	'error_bench_test.v',
-	'extract_bench_test.v',
-	'json_bench_test.v',
-	'multipart_bench_test.v',
-	'hub/conn_bench_test.v',
-	'adapter/kit/write_bench_test.v',
-	'http1/parse_bench_test.v',
-	'middleware/cors/cors_bench_test.v',
-	'middleware/logger/logger_bench_test.v',
-	'middleware/gzip/gzip_bench_test.v',
-	'middleware/request_id/request_id_bench_test.v',
-	'plugin/assets/assets_bench_test.v',
-	'plugin/validate/validate_bench_test.v',
+	'src/router_bench_test.v',
+	'src/query_bench_test.v',
+	'src/error_bench_test.v',
+	'src/extract_bench_test.v',
+	'src/json_bench_test.v',
+	'src/multipart_bench_test.v',
+	'src/hub/conn_bench_test.v',
+	'src/adapter/kit/write_bench_test.v',
+	'src/http1/parse_bench_test.v',
+	'src/middleware/cors/cors_bench_test.v',
+	'src/middleware/logger/logger_bench_test.v',
+	'src/middleware/gzip/gzip_bench_test.v',
+	'src/middleware/request_id/request_id_bench_test.v',
+	'src/plugin/assets/assets_bench_test.v',
+	'src/plugin/validate/validate_bench_test.v',
 ]
 
 // bench runs every benchmark in the tree and stops at the first failure. The programs

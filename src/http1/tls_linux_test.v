@@ -14,8 +14,8 @@ import vix.socket_server
 @[heap]
 struct TlsLinuxApp {}
 
-const tls_linux_cert = 'socket_server/testdata/tls_cert.pem'
-const tls_linux_key = 'socket_server/testdata/tls_key.pem'
+const tls_linux_cert = 'src/socket_server/testdata/tls_cert.pem'
+const tls_linux_key = 'src/socket_server/testdata/tls_key.pem'
 
 fn tls_linux_addr() !string {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!

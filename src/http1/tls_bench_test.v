@@ -16,8 +16,8 @@ import vix.socket_server
 @[heap]
 struct TlsBenchApp {}
 
-const tls_bench_cert = 'socket_server/testdata/tls_cert.pem'
-const tls_bench_key = 'socket_server/testdata/tls_key.pem'
+const tls_bench_cert = 'src/socket_server/testdata/tls_cert.pem'
+const tls_bench_key = 'src/socket_server/testdata/tls_key.pem'
 
 fn tls_bench_addr() !string {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!

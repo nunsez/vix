@@ -44,10 +44,10 @@ fn main() {
 }
 ```
 
-A clone into `~/.vmodules/vix` is imported as `vix` instead: `vix/alias.v` resolves
-`import vix` to the module root, so the import does not depend on the directory name and a
-worktree or an extracted release tarball works too. The examples in this repository use that
-form: there the checkout is the module.
+A clone into `~/.vmodules/vix` is imported as `vix` instead: `v.mod` declares
+`base_url: 'src'` and `vix/alias.v` resolves `import vix` to the module source root `src/`, so
+the import does not depend on the directory name and a worktree or an extracted release tarball
+works too. The examples in this repository use that form: there the checkout is the module.
 
 ## Quickstart
 
@@ -327,12 +327,12 @@ second set of threads. `ws.new(on_message: ...)` keeps a connection on the worke
 its upgrade; `ws.new_on(loop, on_message: ...)` attaches to a pool the application owns
 instead. Both take the fields of `ws.WsHandler` as named arguments.
 `ws.broadcast(loop, topic, text)` fans out to every loop in the pool.
-`plugin/ws` bounds each message by the handler's `max_message` and bounds the fragments held by
+`src/plugin/ws` bounds each message by the handler's `max_message` and bounds the fragments held by
 one route on a loop to 64 MiB, closing a connection with 1013 when the shared budget is exceeded.
 
 `examples/echo` and `examples/binary` are two protocols on `hub.attach` with no plugin: a line
 protocol and a length-prefixed binary one. Both take the connection, write the switch head
-themselves and hand the socket to the loop — the same three steps `plugin/ws` and `plugin/sse`
+themselves and hand the socket to the loop — the same three steps `src/plugin/ws` and `src/plugin/sse`
 take:
 
 ```v

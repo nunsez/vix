@@ -12,7 +12,7 @@ wrong.
   ambiguous, ask instead of inventing one.
 - Work one task at a time. New capabilities follow the placement rule in `SPECIFICATION.md`
   (D280); do not add a backlog of your own.
-- Do not put domain layers (channels, presence, rooms, jobs) into core or `plugin/`; keep them
+- Do not put domain layers (channels, presence, rooms, jobs) into core or `src/plugin/`; keep them
   in `examples/` or a separate library.
 
 ## Where to look
@@ -43,10 +43,11 @@ it instead of copying it here.
 
 ## Module layout
 
-Sources live at the repository root (`module vix`); subdirectories are submodules
-(`adapter/kit/` → `module kit`, imported as `vix.adapter.kit`). `vix/` holds exactly one
-file, `alias.v`, which aliases the import path `vix` to `@VMODROOT` (D75). It carries no code:
-adding a `.v` file to it makes the module import itself.
+Sources live under `src/` (`module vix`, declared by `base_url: 'src'` in `v.mod`);
+subdirectories of `src/` are submodules (`src/adapter/kit/` → `module kit`, imported as
+`vix.adapter.kit`). `vix/` holds exactly one file, `alias.v`, which aliases the import path
+`vix` to `@VMODROOT/src` (D290). It carries no code: adding a `.v` file to it makes the module
+import itself.
 
 ## Gate
 
@@ -58,10 +59,10 @@ do not restate the commands or their caveats here.
 | Change | Check |
 | --- | --- |
 | docs only (`.md`) | `v check-md .` |
-| `ctx.v`, `resp_head.v`, `response.v`, `chain.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
-| `tree.v`, `router.v`, `route.v` | `v test .`, plus `env VIX_BENCH=1 v -prod -stats test router_bench_test.v` |
-| `group.v`, `pipeline.v` | `v test .`, plus `v -prod run benchmarks/middleware.v` |
-| `middleware/` | `v test .` |
+| `src/ctx.v`, `src/resp_head.v`, `src/response.v`, `src/chain.v` | `v test .`, plus `v -prod run benchmarks/ctx.v` |
+| `src/tree.v`, `src/router.v`, `src/route.v` | `v test .`, plus `env VIX_BENCH=1 v -prod -stats test src/router_bench_test.v` |
+| `src/group.v`, `src/pipeline.v` | `v test .`, plus `v -prod run benchmarks/middleware.v` |
+| `src/middleware/` | `v test .` |
 | anything touching the hot path | a benchmark run, with the number recorded as `E*` |
 
 A regression over 20% in a benchmark blocks the change. Where a benchmark lives is decided by
