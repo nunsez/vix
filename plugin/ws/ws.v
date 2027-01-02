@@ -1096,16 +1096,12 @@ fn (mut sq WsShardQueue) drain(mut h hub.Hub) {
 }
 
 // attach prepares a reused `Ws` object for `item` on the loop and attaches it.
+// A free-list entry was released by `free_self`, so replacing the whole value
+// resets every field and cannot leave a field added later stale.
 fn (mut sq WsShardQueue) attach(mut h hub.Hub, item WsAttach) {
 	mut w := if sq.free.len > 0 { sq.free.pop() } else { &Ws{} }
-	w.client = unsafe { nil }
-	w.close_code = 0
-	w.close_reason = ''
-	if w.close_reason_storage != '' {
-		vheap.release_string(w.close_reason_storage)
-		w.close_reason_storage = ''
-	}
 	unsafe {
+		*w = Ws{}
 		w.request = item.request
 	}
 	w.handler = item.handler
@@ -1116,16 +1112,9 @@ fn (mut sq WsShardQueue) attach(mut h hub.Hub, item WsAttach) {
 			ws_default_max_message
 		}
 	}
-	w.pending = []u8{}
-	w.out_limit = 0
 	w.last_active = time.sys_mono_now()
-	w.closed = false
-	w.released = false
 	w.budget = sq.budget
 	w.owner = sq
-	w.fragment_held = 0
-	w.attaching = false
-	w.close_called = false
 	attach_ws(mut h, item.conn, w)
 }
 
