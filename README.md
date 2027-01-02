@@ -16,6 +16,44 @@ vix is designed around a few ideas:
 - **Measured, not guessed.** Performance claims live in `SPECIFICATION.md` as measured facts,
   each with the command that produced it.
 
+## Contents
+
+- [Scope](#scope)
+- [Install](#install)
+- [Quickstart](#quickstart)
+- [Methods and HEAD](#methods-and-head)
+- [Things that bite](#things-that-bite)
+- [Reading a body](#reading-a-body)
+- [Writing a response](#writing-a-response)
+- [Streaming and server-sent events](#streaming-and-server-sent-events)
+- [Long-lived connections](#long-lived-connections)
+  - [WebSocket](#websocket)
+  - [Hub event streams](#hub-event-streams)
+- [Request ids](#request-ids)
+- [Logging](#logging)
+- [Compression](#compression)
+- [Security headers](#security-headers)
+- [CORS](#cors)
+- [Rate limiting](#rate-limiting)
+- [Trailing slashes](#trailing-slashes)
+- [Timeouts](#timeouts)
+- [Static files](#static-files)
+- [Sessions](#sessions)
+- [Auth](#auth)
+- [Configuration](#configuration)
+- [Deployment](#deployment)
+  - [The client address](#the-client-address)
+- [Background work](#background-work)
+- [Errors](#errors)
+- [Panic recovery](#panic-recovery)
+- [Testing](#testing)
+- [Route table](#route-table)
+- [Validation](#validation)
+- [OpenAPI](#openapi)
+- [Utilities](#utilities)
+- [Status](#status)
+- [Documentation](#documentation)
+
 ## Scope
 
 vix is a thin HTTP framework: the core, transports and optional plugins cover request handling,
