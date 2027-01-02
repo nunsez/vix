@@ -5,7 +5,7 @@ serves files, so security reports are taken seriously.
 
 ## Supported versions
 
-Security fixes are made for the latest released minor line (`0.6.x` while `0.6.0` is the current
+Security fixes are made for the latest released minor line (`0.7.x` while `0.7.0` is the current
 release). Older versions are not patched; upgrade to the latest release before reporting an issue
 that may already be fixed.
 

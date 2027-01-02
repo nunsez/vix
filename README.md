@@ -1098,7 +1098,7 @@ constraints. Output is JSON only; callbacks, webhooks and links are out of scope
 
 ## Status
 
-`0.6.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
+`0.7.0`. The core (routing, groups and pipelines, middleware, `Ctx`, responses, the request
 body, limits, shutdown and the in-process test client), the framework's own `http1` HTTP/1.1
 server with native TLS, HTTP/2, and the `http1`/`http2` transports (serializer, file and stream
 responses), the middleware packages (logger, request ids, CORS, timeout, session, CSRF, auth,

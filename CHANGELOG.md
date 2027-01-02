@@ -7,10 +7,28 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Changes are recorded under *Unreleased* and move under a version when it is released.
 
-## [Unreleased]
+## [0.7.0] - 2027-01-02
 
 ### Added
 
+- **HTTP/2 transport (`vix.http2`).** A dependency-free implementation of frames and HPACK with
+  multiplexing, per-stream and connection flow control, consumer-driven receive backpressure,
+  SETTINGS/PING/WINDOW_UPDATE/RST_STREAM/GOAWAY/CONTINUATION, trailers, header and body limits,
+  streaming request bodies and `Stream`/`File` responses. It serves h2 over TLS ALPN, h2c prior
+  knowledge and `Upgrade: h2c` with stream 1 takeover, and routes request tasks through the
+  `vix.TaskExecutor` seam so they can migrate across threads (D252, D254, D255, D288).
+- **Transport split into `vix.socket_server`, `vix.http1` and `vix.http2`.** `socket_server` owns
+  listeners, loops, TLS/ALPN, buffers, timeouts and lifecycle through a protocol seam; `http1`
+  and `http2` own their protocol handling (D249).
+- **Unix listeners and configurable ALPN.** `socket_server.Address` is `Tcp | Unix`; TCP accepts
+  port 0 for an ephemeral port, Unix supports `unlink_existing` and removes only the socket it
+  created, and `TlsConfig.alpn` is a configured list defaulting to `['http/1.1']` for `http1`
+  and `['h2', 'http/1.1']` for a TLS-enabled `http2` (D250, D251).
+- **`vix.plugin.validate`.** Attribute-based DTO validation from JSON, query strings and forms:
+  `Required`, `Min`/`Max`, `MinLen`/`MaxLen`, `Email`, `Custom`, `SameAs`, `RequiredIf`, `OneOf`,
+  `UUID`, `URL` and `Pattern`. It validates nested and optional containers, cross-field rules and
+  repeated/indexed query and form keys, supports per-request message resolvers and reports
+  failures as 422 `validation_failed` with structured field errors (D270).
 - **`HEAD` falls back to the `GET` route by default.** The dispatcher lists `HEAD` in `Allow`
   and routes `HEAD` to the `GET` handler unless an explicit `HEAD` route exists; set
   `Options.head_to_get: false` to require an explicit route (D258).
@@ -28,6 +46,13 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   `doc.schema[T]` field metadata, nested `components.schemas` refs, nullable optional fields,
   standard `RequiredIf` conditionals, `Document.write` serving the JSON, with
   `examples/openapi` (D273, supersedes D272).
+- **Background services.** `App.services(list ...Service)` registers named services with
+  `start()`/`stop(timeout)` hooks; `run` starts them after the hub and before transports accept,
+  stops started services in reverse order inside the shutdown deadline, and rejects empty or
+  duplicate names (D279).
+- **Ranged file bodies across transports.** `Range`/`If-Range` handling is shared by HTTP/1 and
+  HTTP/2 with sendfile slices, `File.range`/`Response.file_range`, `Accept-Ranges` policy and
+  `416` parity; overflowing range bounds saturate, and `File` streaming seeks once (D276–D278).
 - **Standard headers in `HeaderName`.** Adds `retry_after` and the standard security headers
   `content_security_policy`, `permissions_policy`, `referrer_policy`,
   `strict_transport_security`, `x_content_type_options` and `x_frame_options`.
@@ -39,9 +64,20 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
 
 ### Changed
 
+- **Transport configuration lives in the constructor.** `socket_server.TlsConfig` groups TLS
+  settings under `Options.tls`, `http1.new` takes `socket_server.Options`, and `http2.Options`
+  embeds it. `vix.Options.addr`, `VIX_ADDR` and `App.listen` are removed; listener addresses are
+  passed only to the transport constructor (D256, D257).
 - **`Options.trusted_proxy` is optional.** Leaving it unset preserves the configured list, while
   an explicit empty slice clears it; `Options.from_lookup` now also rejects a negative
   `shutdown_timeout` set in code (D284).
+- **Sources moved under `src/`.** `v.mod` declares `base_url: 'src'` and `vix/alias.v` aliases
+  the `vix` import path to `src/`, keeping the module independent of the checkout name (D290).
+- **Examples use `http1`.** Every example builds against the supported transports instead of
+  the removed `adapter.fast`, and the examples are covered by tests.
+- **Project scope and documentation.** `vix` is defined as a thin HTTP framework with optional
+  plugins and middleware; `ROADMAP.md` is retired and `SECURITY.md` documents supported versions
+  and vulnerability reporting (D280, D281).
 
 ### Fixed
 
@@ -49,11 +85,28 @@ Changes are recorded under *Unreleased* and move under a version when it is rele
   checked as base64url before decoding, response header rewrites stay in bounds for a malformed
   header block, `find_cookie` trims tabs as well as spaces, and the test client keeps same-name
   cookies on different paths (D286).
+- **Request and response hardening.** Custom response header names must be HTTP tokens and
+  transport headers are skipped before value validation; chunked request bodies exclude framing
+  overhead from `max_body_size`; session TTLs below one second fail, `MemoryStore.new` returns
+  an error, revoked signatures are capped and `auth.logout` rotates the CSRF token; expired
+  request accessors fail instead of reading stale data, and invalid response headers downgrade
+  to a 500 before headers are sent (D287, D288).
+- **HTTP/2 protocol hardening.** A received GOAWAY records `last_stream_id` and refuses higher
+  streams with REFUSED_STREAM; accumulated HEADERS/CONTINUATION fragments are bounded; request
+  headers reject duplicate, empty or mismatched `:authority`/`host` and invalid methods or
+  schemes; h2c upgrades strip connection-specific headers and replace framing with a canonical
+  `Content-Length`; body and flow-control waits use timed channels instead of 1 ms polling, and
+  frame serialization failures close the connection (D288, D289).
+- **Linux kTLS TLS fixes.** `TlsConn` captures the negotiated ALPN before kTLS releases the
+  mbedTLS context, and kTLS RX no longer enables opportunistic zero-copy padding, so two TLS
+  records in one receive no longer corrupt plaintext.
 
 ### Removed
 
 - **`vix.adapter.fast` and the `fasthttp` transport.** The legacy adapter, its tests and
   benchmarks are removed; `http1` and `http2` are the supported transports (D278).
+- **`viper`.** The monolithic transport is replaced by `socket_server`, `http1` and `http2`
+  (D249).
 
 ## [0.6.0] - 2026-12-31
 
