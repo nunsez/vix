@@ -73,15 +73,14 @@ fn (mut r H2BodyReader) read(mut buf []u8) !int {
 			return io.Eof{}
 		}
 		if deadline > 0 {
-			if i64(time.sys_mono_now()) >= deadline {
+			remaining := deadline - i64(time.sys_mono_now())
+			if remaining <= 0 {
 				s.mu.unlock()
 				return error('http2: request timeout')
 			}
-			s.mu.unlock()
-			time.sleep(time.millisecond)
-			s.mu.lock()
+			_ := s.wait_locked(remaining)
 		} else {
-			s.cond.wait()
+			_ := s.wait_locked(0)
 		}
 	}
 	return 0
@@ -176,7 +175,7 @@ mut:
 	loop_ptr                voidptr
 	wake                    socket_server.ConnectionWake
 	mu                      sync.Mutex
-	cond                    &sync.Cond = unsafe { nil }
+	waiters                 []chan bool
 	date                    kit.DateCache
 	decoder                 HpackDecoder
 	encoder                 HpackEncoder
@@ -243,11 +242,64 @@ fn new_h2_state(worker &H2Worker, mut c socket_server.Connection) !&H2Conn {
 		out_pending:            []u8{cap: 4096}
 		out_spare:              []u8{cap: 4096}
 	}
-	s.cond = sync.new_cond(&s.mu)
 	s.decoder = new_hpack_decoder()
 	s.decoder.set_max_table_size(s.header_table_size)
 	s.encoder = new_hpack_encoder()
 	return s
+}
+
+// wait_locked waits for a connection state change with `s.mu` held. It releases
+// the mutex while waiting and reacquires it before returning. A positive
+// timeout_ns bounds the wait without polling; zero waits until broadcast.
+fn (mut s H2Conn) wait_locked(timeout_ns i64) bool {
+	ch := chan bool{cap: 1}
+	s.waiters << ch
+	s.mu.unlock()
+	mut timed_out := false
+	if timeout_ns > 0 {
+		timeout := time.Duration(timeout_ns)
+		select {
+			_ := <-ch {
+				timed_out = false
+			}
+			timeout {
+				timed_out = true
+			}
+		}
+	} else {
+		_ := <-ch
+	}
+	s.mu.lock()
+	for i in 0 .. s.waiters.len {
+		if s.waiters[i] == ch {
+			s.waiters.delete(i)
+			break
+		}
+	}
+	ch.close()
+	return timed_out
+}
+
+// broadcast_locked wakes every waiter. The caller holds `s.mu`.
+fn (mut s H2Conn) broadcast_locked() {
+	for i in 0 .. s.waiters.len {
+		mut waiter := s.waiters[i]
+		if !waiter.closed {
+			waiter <- true
+		}
+	}
+	s.waiters.clear()
+}
+
+// queue_frame_locked appends one frame to the connection output queue. The
+// caller holds `s.mu`; a serialization failure is reported and logged instead of
+// silently dropped.
+fn (mut s H2Conn) queue_frame_locked(ftype u8, flags u8, stream_id u32, payload []u8) bool {
+	append_frame(mut s.out_pending, ftype, flags, stream_id, payload) or {
+		eprintln('vix/http2: cannot serialize frame: ${err.msg()}')
+		return false
+	}
+	return true
 }
 
 fn (mut s H2Conn) is_closing() bool {
@@ -290,7 +342,7 @@ fn (mut s H2Conn) on_close(mut c socket_server.Connection) {
 		st.reset = true
 		st.body_end = true
 	}
-	s.cond.broadcast()
+	s.broadcast_locked()
 	s.mu.unlock()
 }
 
@@ -347,7 +399,10 @@ fn (mut s H2Conn) on_data(mut c socket_server.Connection, mut h hub.Hub) ! {
 		consumed = client_preface.len
 		s.preface_done = true
 		if !s.initial_settings_queued {
-			s.queue_initial_settings()
+			if !s.queue_initial_settings() {
+				s.fail_connection(mut c, mut h, code_internal_error, 'http2: cannot queue initial settings')
+				return
+			}
 		}
 	}
 	for {
@@ -425,7 +480,7 @@ fn (mut s H2Conn) on_full(mut c socket_server.Connection, mut h hub.Hub) bool {
 	return true
 }
 
-fn (mut s H2Conn) queue_initial_settings() {
+fn (mut s H2Conn) queue_initial_settings() bool {
 	mut payload := []u8{}
 	settings := [
 		Setting{
@@ -451,11 +506,13 @@ fn (mut s H2Conn) queue_initial_settings() {
 	]
 	append_settings_payload(mut payload, settings)
 	s.mu.lock()
+	mut queued := true
 	if !s.initial_settings_queued {
 		s.initial_settings_queued = true
-		append_frame(mut s.out_pending, frame_settings, 0, 0, payload) or {}
+		queued = s.queue_frame_locked(frame_settings, 0, 0, payload)
 	}
 	s.mu.unlock()
+	return queued
 }
 
 fn (mut s H2Conn) fail_connection(mut c socket_server.Connection, mut h hub.Hub, code u32, msg string) bool {
@@ -465,7 +522,7 @@ fn (mut s H2Conn) fail_connection(mut c socket_server.Connection, mut h hub.Hub,
 		s.goaway_sent = true
 		mut payload := []u8{}
 		append_goaway_payload(mut payload, s.last_processed_stream_id, code, msg.bytes())
-		append_frame(mut s.out_pending, frame_goaway, 0, 0, payload) or {}
+		_ = s.queue_frame_locked(frame_goaway, 0, 0, payload)
 		for id in s.streams.keys() {
 			mut st := s.streams[id] or { continue }
 			if isnil(st) {
@@ -476,7 +533,7 @@ fn (mut s H2Conn) fail_connection(mut c socket_server.Connection, mut h hub.Hub,
 			st.body_end = true
 			st.send_done = true
 		}
-		s.cond.broadcast()
+		s.broadcast_locked()
 	}
 	s.mu.unlock()
 	c.closing = true
@@ -487,7 +544,9 @@ fn (mut s H2Conn) send_rst_stream(stream_id u32, code u32) {
 	mut payload := []u8{}
 	append_rst_stream_payload(mut payload, code)
 	s.mu.lock()
-	append_frame(mut s.out_pending, frame_rst_stream, 0, stream_id, payload) or {}
+	if !s.queue_frame_locked(frame_rst_stream, 0, stream_id, payload) {
+		s.closing = true
+	}
 	if stream_id in s.streams {
 		mut st := s.streams[stream_id] or { unsafe { &H2Stream(nil) } }
 		if !isnil(st) {
@@ -495,7 +554,7 @@ fn (mut s H2Conn) send_rst_stream(stream_id u32, code u32) {
 			st.body_aborted = true
 			st.body_end = true
 			st.send_done = true
-			s.cond.broadcast()
+			s.broadcast_locked()
 			s.close_stream_locked(mut st)
 		}
 	}
@@ -547,7 +606,7 @@ fn (mut s H2Conn) close_stream_locked(mut st H2Stream) {
 	if st.id in s.streams {
 		s.streams.delete(st.id)
 	}
-	s.cond.broadcast()
+	s.broadcast_locked()
 }
 
 fn (mut s H2Conn) handle_frame(mut c socket_server.Connection, mut h hub.Hub, hdr FrameHeader, payload []u8) bool {
@@ -586,7 +645,7 @@ fn (mut s H2Conn) handle_frame(mut c socket_server.Connection, mut h hub.Hub, hd
 					st.body_aborted = true
 					st.body_end = true
 					st.send_done = true
-					s.cond.broadcast()
+					s.broadcast_locked()
 					s.close_stream_locked(mut st)
 				}
 			} else if hdr.stream_id > s.last_stream_id {
@@ -661,7 +720,7 @@ fn (mut s H2Conn) apply_peer_settings_locked(settings []Setting) bool {
 						return false
 					}
 				}
-				s.cond.broadcast()
+				s.broadcast_locked()
 			}
 			setting_max_frame_size {
 				s.peer_max_frame_size = int(setting.value)
@@ -721,7 +780,7 @@ fn (mut s H2Conn) handle_window_update(mut c socket_server.Connection, mut h hub
 			s.mu.unlock()
 			return s.fail_connection(mut c, mut h, code_flow_control_error, 'http2: connection window overflow')
 		}
-		s.cond.broadcast()
+		s.broadcast_locked()
 		s.mu.unlock()
 		return true
 	}
@@ -737,7 +796,7 @@ fn (mut s H2Conn) handle_window_update(mut c socket_server.Connection, mut h hub
 			s.send_rst_stream(hdr.stream_id, code_flow_control_error)
 			return true
 		}
-		s.cond.broadcast()
+		s.broadcast_locked()
 		s.mu.unlock()
 		return true
 	}
@@ -882,7 +941,7 @@ fn (mut s H2Conn) finish_headers(stream_id u32, trailers bool, end_stream bool, 
 			if st.can_close() {
 				s.close_stream_locked(mut st)
 			} else {
-				s.cond.broadcast()
+				s.broadcast_locked()
 			}
 		}
 		s.mu.unlock()
@@ -1014,7 +1073,7 @@ fn (mut s H2Conn) fail_connection_plain(code u32, msg string) bool {
 		s.goaway_sent = true
 		mut payload := []u8{}
 		append_goaway_payload(mut payload, s.last_processed_stream_id, code, msg.bytes())
-		append_frame(mut s.out_pending, frame_goaway, 0, 0, payload) or {}
+		_ = s.queue_frame_locked(frame_goaway, 0, 0, payload)
 		for id in s.streams.keys() {
 			mut st := s.streams[id] or { continue }
 			if isnil(st) {
@@ -1025,7 +1084,7 @@ fn (mut s H2Conn) fail_connection_plain(code u32, msg string) bool {
 			st.body_end = true
 			st.send_done = true
 		}
-		s.cond.broadcast()
+		s.broadcast_locked()
 	}
 	s.mu.unlock()
 	s.wake.wake()
@@ -1109,7 +1168,7 @@ fn (mut s H2Conn) handle_data(mut c socket_server.Connection, mut h hub.Hub, hdr
 		st.body_end = true
 		st.remote_closed = true
 	}
-	s.cond.broadcast()
+	s.broadcast_locked()
 	if end_stream && st.can_close() {
 		s.close_stream_locked(mut st)
 	}
@@ -1369,12 +1428,14 @@ fn (mut s H2Conn) abort_task(mut st H2Stream) {
 		if !s.closed && !s.closing && !st.reset && !st.send_done {
 			mut payload := []u8{}
 			append_rst_stream_payload(mut payload, code_cancel)
-			append_frame(mut s.out_pending, frame_rst_stream, 0, st.id, payload) or {}
+			if !s.queue_frame_locked(frame_rst_stream, 0, st.id, payload) {
+				s.closing = true
+			}
 			wake = true
 		}
 		st.reset = true
 		st.send_done = true
-		s.cond.broadcast()
+		s.broadcast_locked()
 		if st.id in s.streams {
 			s.close_stream_locked(mut st)
 		}
@@ -1537,15 +1598,14 @@ fn (mut st H2Stream) send_data(payload []u8, end_stream bool) ! {
 				return error('http2: stream is closed')
 			}
 			if deadline > 0 {
-				if i64(time.sys_mono_now()) >= deadline {
+				remaining := deadline - i64(time.sys_mono_now())
+				if remaining <= 0 {
 					s.mu.unlock()
 					return error('http2: write timeout')
 				}
-				s.mu.unlock()
-				time.sleep(time.millisecond)
-				s.mu.lock()
+				_ := s.wait_locked(remaining)
 			} else {
-				s.cond.wait()
+				_ := s.wait_locked(0)
 			}
 		}
 		if s.closed || s.closing || st.reset || st.send_done {

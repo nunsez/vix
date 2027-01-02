@@ -124,7 +124,9 @@ fn filter_upgrade_headers(raw []u8, body_len int, has_body bool) ([]u8, int) {
 
 fn new_h2_upgrade_connection(worker &H2Worker, mut c socket_server.Connection, req socket_server.UpgradeRequest) !socket_server.Protocol {
 	mut h := new_h2_state(worker, mut c)!
-	h.queue_initial_settings()
+	if !h.queue_initial_settings() {
+		return error('http2: cannot queue initial settings')
+	}
 	settings := parse_settings(req.settings)!
 	for setting in settings {
 		validate_setting(setting)!

@@ -44,7 +44,7 @@ fn (mut c H2StreamConn) close() ! {
 		return
 	}
 	st.local_closed = true
-	s.cond.broadcast()
+	s.broadcast_locked()
 	if s.closed || s.closing || st.reset || st.closed || st.send_done {
 		s.mu.unlock()
 		return

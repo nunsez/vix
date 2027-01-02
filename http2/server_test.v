@@ -4,7 +4,6 @@ import io
 import net
 import os
 import net.mbedtls
-import sync
 import sync.stdatomic
 import time
 import vix
@@ -949,7 +948,6 @@ fn test_abort_task_resets_incomplete_stream() {
 		executor: vix.ThreadExecutor{}
 		streams:  map[u32]&H2Stream{}
 	}
-	s.cond = sync.new_cond(&s.mu)
 	mut st := &H2Stream{
 		id:      3
 		state:   s
