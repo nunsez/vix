@@ -231,8 +231,11 @@ pub fn request_header(raw []u8, name string) string {
 // find_cookie returns the value of a cookie in a raw `Cookie` header value
 // (`a=1; b=2`). Spaces and tabs around the name and the value are trimmed, the
 // value is not percent-decoded, and the first match wins.
+// find_cookie returns the value of a cookie in a borrowed `Cookie` header
+// value. The result is a view into `raw`; the caller copies it when it must
+// outlive the header block.
 @[direct_array_access]
-fn find_cookie(raw string, name string) ?string {
+fn find_cookie_bytes(raw []u8, name string) ?[]u8 {
 	mut i := 0
 	for i < raw.len {
 		start := i
@@ -252,11 +255,19 @@ fn find_cookie(raw string, name string) ?string {
 		for kend > kstart && (raw[kend - 1] == ` ` || raw[kend - 1] == `\t`) {
 			kend--
 		}
-		if raw[kstart..kend] == name {
+		if vbytes.equal(raw[kstart..kend], name) {
 			if eq < 0 {
 				return none
 			}
-			return raw[eq + 1..i].trim_space()
+			mut vstart := eq + 1
+			for vstart < i && (raw[vstart] == ` ` || raw[vstart] == `\t`) {
+				vstart++
+			}
+			mut vend := i
+			for vend > vstart && (raw[vend - 1] == ` ` || raw[vend - 1] == `\t`) {
+				vend--
+			}
+			return raw[vstart..vend]
 		}
 		if i < raw.len {
 			i++

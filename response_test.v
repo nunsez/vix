@@ -641,3 +641,17 @@ fn test_bytes_view_borrows_the_body_and_resets() {
 	c.resp.reset()
 	assert c.resp.body is Text
 }
+
+fn test_close_connection_parses_the_connection_token() {
+	mut c := Ctx{}
+	c.resp.headers << 'Connection: keep-alive\r\n'.bytes()
+	assert !c.resp.closes_connection()
+	c.resp.close_connection()
+	assert c.resp.closes_connection()
+	assert c.resp.header_values(.connection) == ['keep-alive', 'close']
+	mut d := Ctx{}
+	d.resp.headers << 'Connection: Upgrade, close\r\n'.bytes()
+	assert d.resp.closes_connection()
+	d.resp.close_connection()
+	assert d.resp.header_values(.connection) == ['Upgrade, close']
+}

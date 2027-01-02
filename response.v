@@ -284,14 +284,22 @@ pub fn (mut c Response) not_modified() {
 // response-side form of the transport's own `Connection: close` decision and is
 // ignored by protocols that do not have that header.
 pub fn (mut c Response) close_connection() {
-	if !ihttp.has_header(c.headers, 'connection') {
+	if !c.closes_connection() {
 		c.headers << 'Connection: close\r\n'.bytes()
 	}
 }
 
-// closes_connection reports whether the response carries `Connection: close`.
+// closes_connection reports whether the response carries a `Connection` header
+// with the `close` token. Other tokens such as `keep-alive` do not close it.
 pub fn (c &Response) closes_connection() bool {
-	return ihttp.has_header(c.headers, 'connection')
+	for value in header_values(c.headers, 'connection') {
+		for part in value.split(',') {
+			if strings.equal_fold(part.trim_space(), 'close') {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // file sets a body the adapter sends from disk. The content type is guessed from

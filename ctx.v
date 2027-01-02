@@ -275,6 +275,7 @@ pub fn (mut r Request) shorten_deadline(d time.Duration) time.Duration {
 // wins. The lookup scans the raw query and allocates nothing when the value
 // needs no decoding.
 pub fn (c &Request) query(name string) string {
+	c.check_alive('query')
 	if isnil(c.raw) {
 		return ''
 	}
@@ -285,6 +286,7 @@ pub fn (c &Request) query(name string) string {
 // query_raw returns the first raw, still encoded query value for name, or none
 // when it is absent or empty. It allocates nothing.
 fn (c &Request) query_raw(name string) ?[]u8 {
+	c.check_alive('query_raw')
 	if isnil(c.raw) {
 		return none
 	}
@@ -325,6 +327,7 @@ pub fn (c &Request) query_i64(name string) !i64 {
 // query_string returns the whole raw query, copied. A request without a query
 // and a request with an empty query both return `''`.
 pub fn (c &Request) query_string() string {
+	c.check_alive('query_string')
 	if isnil(c.raw) {
 		return ''
 	}
@@ -341,6 +344,7 @@ pub fn (c &Request) query_string() string {
 // alone, because an empty query is not a target. A context with no request
 // behind it returns `''`.
 pub fn (mut c Request) target() string {
+	c.check_alive('target')
 	path := c.path()
 	if path == '' {
 		return ''
@@ -352,6 +356,7 @@ pub fn (mut c Request) target() string {
 // method returns the request method, resolved once by the dispatcher before the
 // chain runs. A context that was never dispatched reports `.get`.
 pub fn (c &Request) method() Method {
+	c.check_alive('method')
 	return c.method
 }
 
@@ -360,12 +365,14 @@ pub fn (c &Request) method() Method {
 // line or a metric needs: the concrete path has one value per request, the
 // pattern has one per route.
 pub fn (c &Request) route() string {
+	c.check_alive('route')
 	return c.route
 }
 
 // param returns the decoded value of a path parameter filled by the router, or
 // `''` when the parameter is absent.
 pub fn (c &Request) param(name string) string {
+	c.check_alive('param')
 	for p in c.params {
 		if p.key == name {
 			return percent_decode(p.value.str, p.value.len, false)
@@ -417,6 +424,7 @@ pub fn (c &Request) query_f64(name string) !f64 {
 // param_raw returns the raw path parameter value for name, or none when it is
 // absent. It allocates nothing.
 fn (c &Request) param_raw(name string) ?string {
+	c.check_alive('param_raw')
 	for p in c.params {
 		if p.key == name {
 			return p.value
@@ -509,6 +517,7 @@ pub fn (mut c Request) header(name HeaderName) string {
 // copies only the matched value, so it does not materialize the full list; once
 // `headers()` has built the list, it reads that instead of scanning again.
 pub fn (mut c Request) header_custom(name string) string {
+	c.check_alive('header_custom')
 	if isnil(c.raw) {
 		return ''
 	}
@@ -530,6 +539,7 @@ pub fn (mut c Request) header_custom(name string) string {
 // Keys and values are copied, so the result does not alias the raw request
 // buffer; `reset` clears the list before the next request.
 pub fn (mut c Request) headers() []HeaderKV {
+	c.check_alive('headers')
 	c.materialize_headers()
 	return c.headers
 }
@@ -545,13 +555,16 @@ pub fn (mut c Request) cookie(name string) string {
 // absent. A cookie with an empty value is `some('')`. Cookie values are not
 // percent-decoded.
 pub fn (mut c Request) cookie_opt(name string) ?string {
-	value := find_cookie(c.header(.cookie), name) or { return none }
-	return value
+	c.check_alive('cookie_opt')
+	raw := c.raw_header('cookie')
+	value := find_cookie_bytes(raw, name) or { return none }
+	return value.bytestr()
 }
 
 // path returns the request path, copied once per request and cached. A context
 // with no request behind it, such as a zero value in a unit test, returns `''`.
 pub fn (mut c Request) path() string {
+	c.check_alive('path')
 	if !c.path_ready {
 		if isnil(c.raw) {
 			return ''
