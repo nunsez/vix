@@ -105,9 +105,9 @@ pub fn new(opts LogOpts) vix.Middleware {
 	}
 	emit := opts.sink
 	header := opts.request_id_header
-	mut out := opts.out
-	return vix.middleware(fn [emit, header, mut out] (next vix.Handler) vix.Handler {
-		return fn [emit, header, mut out, next] (mut c vix.Ctx) ! {
+	out := opts.out
+	return vix.middleware(fn [emit, header, out] (next vix.Handler) vix.Handler {
+		return fn [emit, header, out, next] (mut c vix.Ctx) ! {
 			start := time.sys_mono_now()
 			mut entry := LogEntry{
 				method:    c.req.method().str()
@@ -124,7 +124,8 @@ pub fn new(opts LogOpts) vix.Middleware {
 					entry.status = 500
 					entry.error = msg
 					log_finish(mut entry, c, header, start)
-					emit(&entry, mut out)
+					mut writer := out
+					emit(&entry, mut writer)
 					panic(msg)
 				}
 			}
@@ -132,13 +133,15 @@ pub fn new(opts LogOpts) vix.Middleware {
 				entry.status = log_status(err)
 				entry.error = err.msg()
 				log_finish(mut entry, c, header, start)
-				emit(&entry, mut out)
+				mut writer := out
+				emit(&entry, mut writer)
 				return err
 			}
 			entry.status = c.resp.status
 			entry.bytes = log_body_bytes(c)
 			log_finish(mut entry, c, header, start)
-			emit(&entry, mut out)
+			mut writer := out
+			emit(&entry, mut writer)
 		}
 	})
 }
