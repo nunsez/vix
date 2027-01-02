@@ -5,6 +5,7 @@ import regex
 import strconv
 import sync
 import vix
+import vix.url
 
 // Required marks a field as mandatory. JSON checks key presence, query/form
 // check the parameter, and `validate` rejects an empty string, an empty array
@@ -1471,7 +1472,7 @@ fn is_uuid_like(value string) bool {
 			if value[i] != `-` {
 				return false
 			}
-		} else if hex_val(value[i]) == 255 {
+		} else if url.hex_val(value[i]) == 255 {
 			return false
 		}
 	}
@@ -2024,7 +2025,7 @@ fn (mut s JsonTreeScanner) read_key() string {
 fn parse_hex4(raw string, start int) u32 {
 	mut code := u32(0)
 	for j in 0 .. 4 {
-		code = code << 4 | u32(hex_val(raw[start + j]))
+		code = code << 4 | u32(url.hex_val(raw[start + j]))
 	}
 	return code
 }
@@ -2142,8 +2143,8 @@ fn percent_decode(raw string, plus_as_space bool) string {
 	for i < raw.len {
 		b := raw[i]
 		if b == `%` && i + 2 < raw.len {
-			hi := hex_val(raw[i + 1])
-			lo := hex_val(raw[i + 2])
+			hi := url.hex_val(raw[i + 1])
+			lo := url.hex_val(raw[i + 2])
 			if hi != 255 && lo != 255 {
 				out << (hi << 4 | lo)
 				i += 3
@@ -2158,15 +2159,6 @@ fn percent_decode(raw string, plus_as_space bool) string {
 		i++
 	}
 	return out.bytestr()
-}
-
-fn hex_val(c u8) u8 {
-	return match c {
-		`0`...`9` { c - `0` }
-		`a`...`f` { c - `a` + 10 }
-		`A`...`F` { c - `A` + 10 }
-		else { u8(255) }
-	}
 }
 
 fn bind_fields[T](_ T, data map[string][]string, prefix string, mut errs []Issue) T {
