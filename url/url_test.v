@@ -84,3 +84,48 @@ fn test_local_path_refuses_a_non_local_value() {
 		assert local_path(raw) == none, 'accepted "${raw}"'
 	}
 }
+
+fn test_percent_decode_decodes_escapes_and_plus() {
+	assert percent_decode('a%20b', false) == 'a b'
+	assert percent_decode('a+b', true) == 'a b'
+	assert percent_decode('a+b', false) == 'a+b'
+	assert percent_decode('a%zz%2', true) == 'a%zz%2'
+	assert percent_decode('', true) == ''
+}
+
+fn test_parse_query_keeps_wire_order_and_skips_empty_names() {
+	parsed := parse_query('a=1&a=2&b=x+y&flag=&bad=%zz&=ignored')
+	a := parsed['a'] or { []string{} }
+	assert a == ['1', '2']
+	assert (parsed['b'] or { []string{} }) == ['x y']
+	assert (parsed['flag'] or { []string{} }) == ['']
+	assert (parsed['bad'] or { []string{} }) == ['%zz']
+	assert '' !in parsed
+}
+
+fn test_parse_int_is_strict_and_decodes_escapes() {
+	assert parse_int('42', 32, false, false)? == 42
+	assert parse_int('-9223372036854775808', 64, false, false)? == i64(-9223372036854775807) - 1
+	assert parse_int('2147483648', 32, false, false) == none
+	assert parse_int('1_0', 32, false, false) == none
+	assert parse_int('%2D7', 32, true, false)? == -7
+	assert parse_int('%2B7', 32, true, true)? == 7
+	assert parse_int('+7', 32, true, true) == none
+}
+
+fn test_parse_uint_is_strict_and_bounds() {
+	assert parse_uint('12', 32, false, false)? == 12
+	assert parse_uint('4294967295', 32, false, false)? == 4294967295
+	assert parse_uint('4294967296', 32, false, false) == none
+	assert parse_uint('-1', 32, false, false) == none
+	assert parse_uint('+1', 32, false, false) == none
+	assert parse_uint('1_0', 32, false, false) == none
+}
+
+fn test_parse_float_is_finite_and_strict() {
+	assert parse_float('1.5', 64, false, false)? == 1.5
+	assert parse_float('1%2E5', 64, true, true)? == 1.5
+	assert parse_float('1_0', 64, false, false) == none
+	assert parse_float('NaN', 64, false, false) == none
+	assert parse_float('1e40', 32, false, false) == none
+}

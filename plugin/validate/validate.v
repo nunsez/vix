@@ -387,7 +387,7 @@ pub fn json[T](mut req vix.Request) !T {
 // and field rules. Conversion failures and rule failures share the 422
 // validation_failed shape.
 pub fn (s Set) query[T](req &vix.Request) !T {
-	data := parse_query(req.query_string())
+	data := url.parse_query(req.query_string())
 	mut errs := []Issue{}
 	value := bind_fields[T]($zero(T), data, '', mut errs)
 	validate_value[T](value, '', s.custom, s.patterns, mut errs)!
@@ -2110,57 +2110,6 @@ fn (mut s JsonTreeScanner) read_string() string {
 	return ''
 }
 
-fn parse_query(raw string) map[string][]string {
-	mut out := map[string][]string{}
-	mut start := 0
-	for i := 0; i <= raw.len; i++ {
-		if i < raw.len && raw[i] != `&` {
-			continue
-		}
-		if i > start {
-			pair := raw[start..i]
-			eq := pair.index_u8(`=`)
-			name := if eq < 0 {
-				percent_decode(pair, true)
-			} else {
-				percent_decode(pair[..eq], true)
-			}
-			value := if eq < 0 { '' } else { percent_decode(pair[eq + 1..], true) }
-			if name != '' {
-				mut values := out[name] or { []string{} }
-				values << value
-				out[name] = values
-			}
-		}
-		start = i + 1
-	}
-	return out
-}
-
-fn percent_decode(raw string, plus_as_space bool) string {
-	mut out := []u8{cap: raw.len}
-	mut i := 0
-	for i < raw.len {
-		b := raw[i]
-		if b == `%` && i + 2 < raw.len {
-			hi := url.hex_val(raw[i + 1])
-			lo := url.hex_val(raw[i + 2])
-			if hi != 255 && lo != 255 {
-				out << (hi << 4 | lo)
-				i += 3
-				continue
-			}
-		}
-		if b == `+` && plus_as_space {
-			out << ` `
-		} else {
-			out << b
-		}
-		i++
-	}
-	return out.bytestr()
-}
-
 fn bind_fields[T](_ T, data map[string][]string, prefix string, mut errs []Issue) T {
 	mut out := $zero(T)
 	$if T is $struct {
@@ -2387,43 +2336,11 @@ fn parse_bool(raw string) !bool {
 }
 
 fn parse_int_bits(raw string, bits int) !i64 {
-	if raw == '' {
-		return error('not an integer')
-	}
-	mut negative := false
-	mut digits := raw
-	if raw[0] == `-` {
-		negative = true
-		digits = raw[1..]
-	} else if raw[0] == `+` {
-		digits = raw[1..]
-	}
-	if digits == '' {
-		return error('not an integer')
-	}
-	magnitude := strconv.parse_uint(digits, 10, 64) or { return error('not an integer') }
-	max_positive := if bits == 64 {
-		u64(0x7fffffffffffffff)
-	} else {
-		(u64(1) << (bits - 1)) - 1
-	}
-	if negative {
-		if magnitude > max_positive + 1 {
-			return error('not an integer')
-		}
-		if magnitude == u64(1) << 63 {
-			return i64(-9223372036854775807) - 1
-		}
-		return -i64(magnitude)
-	}
-	if magnitude > max_positive {
-		return error('not an integer')
-	}
-	return i64(magnitude)
+	return url.parse_int(raw, bits, false, false) or { return error('not an integer') }
 }
 
 fn parse_uint_bits(raw string, bits int) !u64 {
-	return strconv.parse_uint(raw, 10, bits) or { return error('not an unsigned integer') }
+	return url.parse_uint(raw, bits, false, false) or { return error('not an unsigned integer') }
 }
 
 fn parse_signed[F](_ F, raw string) !F {
@@ -2477,7 +2394,12 @@ fn parse_unsigned[F](_ F, raw string) !F {
 }
 
 fn parse_float[F](_ F, raw string) !F {
-	value := strconv.atof64(raw) or { return error('not a number') }
+	mut value := f64(0)
+	$if F is ?f32 || F is f32 {
+		value = url.parse_float(raw, 32, false, false) or { return error('not a number') }
+	} $else {
+		value = url.parse_float(raw, 64, false, false) or { return error('not a number') }
+	}
 	$if F is ?f32 {
 		return ?f32(f32(value))
 	} $else $if F is ?f64 {

@@ -1,7 +1,5 @@
 module vix
 
-import math
-import strconv
 import vix.url
 
 // This file holds the URL-level primitives used by the request accessors:
@@ -47,232 +45,40 @@ fn key_eq(raw []u8, name string, plus_is_space bool) bool {
 }
 
 // percent_decode decodes percent escapes and, when `plus_is_space` is set, `+`
-// to a space. It reads `len` bytes from `data`, which is either an adapter
-// slice or the bytes of a string, so neither caller copies the value before
-// decoding it. A value without escapes is copied once; a value with escapes is
-// decoded into one buffer. A malformed escape stays literal, so no byte is ever
-// lost. `data` is not retained and the result never aliases it.
+// to a space. It reads borrowed adapter bytes without copying them first and
+// returns an owned string; the canonical implementation lives in `vix.url`.
 fn percent_decode(data &u8, len int, plus_is_space bool) string {
 	if len <= 0 {
 		return ''
 	}
-	mut escaped := false
-	unsafe {
-		for i in 0 .. len {
-			b := data[i]
-			if b == `%` || (plus_is_space && b == `+`) {
-				escaped = true
-				break
-			}
-		}
-	}
-	if !escaped {
-		return unsafe { data.vstring_with_len(len) }.clone()
-	}
-	buf := unsafe { malloc_noscan(len + 1) }
-	mut n := 0
-	mut i := 0
-	for i < len {
-		b := unsafe { data[i] }
-		if b == `%` && i + 2 < len {
-			h := url.hex_val(unsafe { data[i + 1] })
-			l := url.hex_val(unsafe { data[i + 2] })
-			if h != 255 && l != 255 {
-				unsafe {
-					buf[n] = h << 4 | l
-				}
-				n++
-				i += 3
-				continue
-			}
-		}
-		unsafe {
-			buf[n] = if plus_is_space && b == `+` { ` ` } else { b }
-		}
-		n++
-		i++
-	}
-	unsafe {
-		buf[n] = 0
-		return tos(buf, n)
-	}
+	return url.percent_decode(unsafe { data.vstring_with_len(len) }, plus_is_space)
 }
 
-// parse_int_bytes parses a strict signed decimal integer from bytes. With
-// decode_escapes it decodes percent escapes on the fly; plus_is_space also turns
-// `+` into a space (query form decoding). It accepts the decimal syntax of
-// strconv.parse_int(decoded, 10, bits) and rejects missing digits, trailing
-// bytes, underscores and signed overflow; it allocates nothing.
+// parse_int_bytes parses a strict signed decimal integer from borrowed bytes.
+// The canonical implementation lives in `vix.url`.
 fn parse_int_bytes(data &u8, len int, bits int, decode_escapes bool, plus_is_space bool) ?i64 {
 	if len <= 0 {
 		return none
 	}
-	cutoff := u64(1) << u64(bits - 1)
-	mut limit := cutoff - 1
-	mut neg := false
-	mut started := false
-	mut digits := 0
-	mut mag := u64(0)
-	mut i := 0
-	for i < len {
-		mut b := unsafe { data[i] }
-		if decode_escapes && b == `%` && i + 2 < len {
-			h := url.hex_val(unsafe { data[i + 1] })
-			l := url.hex_val(unsafe { data[i + 2] })
-			if h != 255 && l != 255 {
-				b = h << 4 | l
-				i += 3
-			} else {
-				i++
-			}
-		} else {
-			i++
-			if plus_is_space && b == `+` {
-				b = ` `
-			}
-		}
-		if !started {
-			started = true
-			if b == `+` {
-				continue
-			}
-			if b == `-` {
-				neg = true
-				limit = cutoff
-				continue
-			}
-		}
-		if b < `0` || b > `9` {
-			return none
-		}
-		d := u64(b - `0`)
-		if mag > limit / 10 || (mag == limit / 10 && d > limit % 10) {
-			return none
-		}
-		mag = mag * 10 + d
-		digits++
-	}
-	if digits == 0 {
-		return none
-	}
-	if neg {
-		if mag == cutoff {
-			return -i64(mag - 1) - 1
-		}
-		return -i64(mag)
-	}
-	return i64(mag)
+	return url.parse_int(unsafe { data.vstring_with_len(len) }, bits, decode_escapes, plus_is_space)
 }
 
-// parse_uint_bytes parses a strict unsigned decimal integer from bytes with the
-// same on-the-fly decoding as parse_int_bytes. Signs, underscores, missing
-// digits, trailing bytes and overflow are rejected; it allocates nothing.
+// parse_uint_bytes parses a strict unsigned decimal integer from borrowed bytes.
+// The canonical implementation lives in `vix.url`.
 fn parse_uint_bytes(data &u8, len int, bits int, decode_escapes bool, plus_is_space bool) ?u64 {
 	if len <= 0 {
 		return none
 	}
-	max_val := if bits == 64 { max_u64 } else { (u64(1) << u64(bits)) - 1 }
-	mut mag := u64(0)
-	mut digits := 0
-	mut i := 0
-	for i < len {
-		mut b := unsafe { data[i] }
-		if decode_escapes && b == `%` && i + 2 < len {
-			h := url.hex_val(unsafe { data[i + 1] })
-			l := url.hex_val(unsafe { data[i + 2] })
-			if h != 255 && l != 255 {
-				b = h << 4 | l
-				i += 3
-			} else {
-				i++
-			}
-		} else {
-			i++
-			if plus_is_space && b == `+` {
-				b = ` `
-			}
-		}
-		if b < `0` || b > `9` {
-			return none
-		}
-		d := u64(b - `0`)
-		if mag > (max_val - d) / 10 {
-			return none
-		}
-		mag = mag * 10 + d
-		digits++
-	}
-	if digits == 0 {
-		return none
-	}
-	return mag
+	return url.parse_uint(unsafe { data.vstring_with_len(len) }, bits, decode_escapes, plus_is_space)
 }
 
-// parse_float_string parses an already decoded strict finite decimal float
-// with strconv.atof64. It rejects underscores, NaN/Infinity and, when bits is
-// 32, values outside the f32 range.
-fn parse_float_string(s string, bits int) ?f64 {
-	if s.contains_u8(`_`) {
-		return none
-	}
-	v := strconv.atof64(s) or { return none }
-	if !math.is_finite(v) {
-		return none
-	}
-	if bits == 64 {
-		return v
-	}
-	if v > f64(math.max_f32) || v < -f64(math.max_f32) {
-		return none
-	}
-	return f64(f32(v))
-}
-
-// parse_float_bytes parses a strict float from raw bytes, decoding escapes on
-// the fly when requested. The common no-escape path borrows the raw bytes and
-// the short escaped path decodes into a stack buffer, so neither allocates.
+// parse_float_bytes parses a strict finite decimal float from borrowed bytes.
+// The canonical implementation lives in `vix.url`.
 fn parse_float_bytes(data &u8, len int, bits int, decode_escapes bool, plus_is_space bool) ?f64 {
 	if len <= 0 {
 		return none
 	}
-	mut escaped := false
-	if decode_escapes {
-		unsafe {
-			for i in 0 .. len {
-				b := data[i]
-				if b == `%` || (plus_is_space && b == `+`) {
-					escaped = true
-					break
-				}
-			}
-		}
-	}
-	if !escaped {
-		return parse_float_string(unsafe { data.vstring_with_len(len) }, bits)
-	}
-	if len > 128 {
-		return parse_float_string(percent_decode(data, len, plus_is_space), bits)
-	}
-	mut buf := [128]u8{}
-	mut n := 0
-	mut i := 0
-	for i < len {
-		b := unsafe { data[i] }
-		if b == `%` && i + 2 < len {
-			h := url.hex_val(unsafe { data[i + 1] })
-			l := url.hex_val(unsafe { data[i + 2] })
-			if h != 255 && l != 255 {
-				buf[n] = h << 4 | l
-				n++
-				i += 3
-				continue
-			}
-		}
-		buf[n] = if plus_is_space && b == `+` { ` ` } else { b }
-		n++
-		i++
-	}
-	return parse_float_string(unsafe { tos(&buf[0], n) }, bits)
+	return url.parse_float(unsafe { data.vstring_with_len(len) }, bits, decode_escapes, plus_is_space)
 }
 
 // find_query_value returns the raw, still percent-encoded value of the first
